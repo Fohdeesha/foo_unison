@@ -53,6 +53,8 @@ Not planned: syncing other foobar2000 settings, syncing over the internet, trans
 | 18 | After a split | foobar2000 switches to the local copy. |
 | 19 | Two-machine tests | A second test PC is available and scripts can be run on it. It is a PC in real use with its own foobar2000, which is never touched. |
 
+| 20 | Windows Firewall off, stopped or disabled | The component must still work, and must never hang or fail to install because of the firewall (section 6.3). |
+
 Earlier, in his own words: followers match "by playlist display name, since the backend names wont be the same on
 other foobars"; "all foobars have access to the same network drivem, so file paths will be the same"; the component
 "needs to be very lightweight and effiicent though, takign it easy on disk acticity, cpu, etc"; later "slaves push
@@ -204,9 +206,28 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
 
 ### 6.3 Windows Firewall
 
-The main PC must accept inbound UDP and TCP on its port. Windows asks the user the first time foobar2000 listens; the
-component cannot answer for them. The settings page shows "listening on port N, followers connected: K" so a blocked
-port is noticeable, and the README explains the prompt. Followers need nothing.
+Requirement (Jon, 2026-11-26): the component must work the same whether Windows Firewall is on, switched off, or its
+service is stopped or disabled. He has seen programs that ask about the firewall lock up or refuse to install on such
+systems.
+
+So the component has nothing to do with the firewall at all:
+
+- It never calls a firewall interface (`INetFwPolicy2`, `INetFwMgr`), never runs `netsh`, never queries or starts the
+  firewall service, never asks for elevation. It only opens ordinary sockets.
+- Installing the component and starting foobar2000 with it open no socket: the role is off until the user picks one.
+- Every socket call is non-blocking and every failure (`WSAStartup`, `socket`, `bind`, `listen`, `setsockopt`,
+  `WSAAsyncSelect`, `connect`, `sendto`) is handled: the reason is shown in the settings page and the console, the
+  role stays chosen, and it tries again on a slow timer (30 s). No message box, no wait, nothing that can hold up
+  foobar2000's start or exit.
+- Where the firewall is on, Windows itself shows its "allow access" prompt the first time foobar2000 listens. That
+  prompt belongs to Windows, comes after `listen` has already returned, and the component neither waits for it nor
+  knows its answer. Until it is allowed, followers simply do not get through; the settings page shows "listening on
+  port N, followers connected: K" so that is noticeable, and the README explains it.
+- Followers only make outgoing connections and need nothing.
+
+The three machines looked at on 2026-11-26 (Jon's desktop, the build VM, the second test PC) all have the firewall
+service running with every profile switched off, so "switched off" is the everyday test condition. "On" and "service
+disabled" need a machine put into that state on purpose (15.2, scenario 15).
 
 ## 7. Main role
 
@@ -392,7 +413,9 @@ These are requirements, checked in milestone 6.
 | Main PC lost playlists (crash without autosave, restored backup) | Deletions above the threshold wait for an answer (8.7); content changes are applied. |
 | Wrong key | REFUSED 2; the follower shows "key refused" and retries only every 30 s. |
 | Version mismatch | REFUSED 1; shown in the settings page with both versions. |
-| Port in use on the main PC | Not serving; reason shown in the settings page and console. |
+| Port in use on the main PC | Not serving; reason shown in the settings page and console; tried again every 30 s. |
+| Firewall service stopped or disabled, or any socket call failing | Never a hang or a message box. If sockets work, the component works; if a call fails, the reason is shown and it retries every 30 s. |
+| Firewall on and the prompt unanswered or refused | The main PC shows "listening" with no followers connected; followers keep retrying quietly. |
 | A track's file is missing on the follower | The entry stays in the playlist, as it would in foobar2000. |
 | Two playlists with one name on the main PC | Both sync; ids keep them apart. First pairing by name takes them in order. |
 | A playlist call is refused (modal loop elsewhere, shutdown) | Stop the pass, retry on the next tick; give up at shutdown. |
@@ -482,6 +505,13 @@ Scenarios:
     (this is the test that proves the test). No disk writes during an idle hour. Fallback save.
 13. The same DLL in a 1.6.20 rig carrying the 2020 runtime files.
 14. Install from the packaged `.fb2k-component` through foobar2000's own component installer, on 1.6.20 and 2.26.3.
+15. The firewall in each state, on the main PC and on the follower in turn: profiles switched off (the usual state of
+    the test machines); profiles on with no rule for foobar2000 (the Windows prompt appears, is left unanswered, then
+    refused, then allowed); the firewall service (`MpsSvc`) stopped and set to disabled, also with the Base Filtering
+    Engine stopped. In every state: install the package, start foobar2000, choose each role, open and close the
+    settings page, exit. Passing means no hang, no error box, start and exit times as without the component, and sync
+    working wherever Windows lets the traffic through. Changing a machine's firewall state is asked of Jon first
+    (section 19) and put back afterwards.
 
 ### 15.3 Two machines
 
@@ -510,7 +540,7 @@ x86 and 2.26.3 x64, a commit, and a short report of what was seen and what was n
 | 1 | Settings storage, preferences page skeleton, autosave | scenario 12 |
 | 2 | Core: codec, protocol, sessions, manifest diff, mirror plan | 15.1 in full |
 | 3 | Test driver component and rig scripts; main role with discovery answers and serving | a scripted test client built on the core fetches every playlist from a real main rig; scenario 11 |
-| 4 | Follower role: discovery, connect, create, update, rename, delete mirrors, tag loading, ignore list, autoplaylist skip | scenarios 1 to 4, 9, 10; then 15.3 |
+| 4 | Follower role: discovery, connect, create, update, rename, delete mirrors, tag loading, ignore list, autoplaylist skip | scenarios 1 to 4, 9, 10, 15; then 15.3 |
 | 5 | Local edits split off, local deletes, clash window, deletion guard | scenarios 5 to 8 |
 | 6 | Settings page complete, states and errors shown, Sync now, README; efficiency budget measured; the walk | section 11 numbers; 15.4; all scenarios once more on the final package |
 | 7 | Later: follower push (section 17) | its own plan |
@@ -558,4 +588,6 @@ Small experiments for milestone 0, with the probe's method. Each one decides a d
 - The words shown for the two roles, and the component's display name. Asked before the settings page is built.
 - The first version number. Asked before the first packaged build.
 - The licence, and whether there is a GitHub repository.
+- Which machine may have its firewall switched on, and its firewall service disabled (that needs a restart), for
+  scenario 15, and when. All three known machines run with the firewall profiles off.
 - For the later push feature: the questions in section 17.
