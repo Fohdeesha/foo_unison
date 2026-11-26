@@ -35,7 +35,7 @@ function Write-Step($text) {
 
 function Invoke-Remote($command) {
     if ($Quiet) {
-        & ssh @sshOptions $target $command | Where-Object { $_ -match 'FAIL|RESULT|TIMEOUT|finished|warning|error|tests, |leftover|^----|note:' } | Out-Host
+        & ssh @sshOptions $target $command | Where-Object { $_ -match 'FAIL|RESULT|TIMEOUT|finished|warning|error|tests, |leftover' } | Out-Host
     } else {
         & ssh @sshOptions $target $command | Out-Host
     }

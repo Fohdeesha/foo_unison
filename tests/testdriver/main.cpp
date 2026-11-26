@@ -1,5 +1,7 @@
 #include <SDK/foobar2000.h>
 
+#include <ws2tcpip.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -272,11 +274,338 @@ void CALLBACK close_modal(HWND, UINT, UINT_PTR timer, DWORD) {
 	KillTimer(nullptr, timer);
 	g_modal_timer = 0;
 	const HWND box = FindWindowW(L"#32770", kModalTitle);
-	if (box) PostMessageW(box, WM_COMMAND, IDOK, 0);
+	if (box) PostMessageW(box, WM_CLOSE, 0, 0);
+}
+
+constexpr UINT kListenerMessage = WM_APP + 1;
+constexpr UINT kClientMessage = WM_APP + 2;
+constexpr UINT kServerMessage = WM_APP + 3;
+constexpr UINT kDatagramMessage = WM_APP + 4;
+constexpr size_t kSendChunk = 65536;
+constexpr size_t kReadBudget = 262144;
+
+struct SocketProbe {
+	SOCKET listener = INVALID_SOCKET;
+	SOCKET client = INVALID_SOCKET;
+	SOCKET server = INVALID_SOCKET;
+	size_t total = 0;
+	size_t sent = 0;
+	size_t received = 0;
+	t_uint32 hash_sent = 2166136261u;
+	t_uint32 hash_received = 2166136261u;
+	int would_block = 0;
+	int write_events = 0;
+	int read_events = 0;
+	int messages = 0;
+	int messages_in_modal = 0;
+	double started = 0;
+	double finished = 0;
+	double last_message = 0;
+	double max_gap = 0;
+	double max_handler = 0;
+	std::string state = "idle";
+};
+
+HWND g_probe_window = nullptr;
+SocketProbe g_socket_probe;
+SOCKET g_datagram_socket = INVALID_SOCKET;
+std::vector<std::string> g_datagrams;
+std::string g_load_state = "idle";
+unsigned g_load_code = 0;
+double g_load_started = 0;
+double g_load_finished = 0;
+metadb_handle_list g_load_items;
+
+int select_events(SOCKET socket, HWND window, UINT message, long events) {
+#pragma warning(suppress : 4996)
+	return WSAAsyncSelect(socket, window, message, events);
+}
+
+void hash_bytes(t_uint32& hash, const char* data, size_t size) {
+	for (size_t i = 0; i < size; ++i) {
+		hash ^= static_cast<t_uint8>(data[i]);
+		hash *= 16777619u;
+	}
+}
+
+void close_socket(SOCKET& socket) {
+	if (socket != INVALID_SOCKET) closesocket(socket);
+	socket = INVALID_SOCKET;
+}
+
+void finish_socket_probe(const std::string& state) {
+	SocketProbe& probe = g_socket_probe;
+	probe.state = state;
+	probe.finished = now_ms();
+	close_socket(probe.listener);
+	close_socket(probe.client);
+	close_socket(probe.server);
+}
+
+void pump_send() {
+	SocketProbe& probe = g_socket_probe;
+	static std::vector<char> chunk(kSendChunk);
+	while (probe.sent < probe.total) {
+		const size_t count = (std::min)(kSendChunk, probe.total - probe.sent);
+		for (size_t i = 0; i < count; ++i) chunk[i] = static_cast<char>(((probe.sent + i) * 131 + 7) & 0xFF);
+		const int result = send(probe.client, chunk.data(), static_cast<int>(count), 0);
+		if (result == SOCKET_ERROR) {
+			if (WSAGetLastError() == WSAEWOULDBLOCK) {
+				++probe.would_block;
+				return;
+			}
+			finish_socket_probe("send failed " + number(WSAGetLastError()));
+			return;
+		}
+		hash_bytes(probe.hash_sent, chunk.data(), static_cast<size_t>(result));
+		probe.sent += static_cast<size_t>(result);
+	}
+	shutdown(probe.client, SD_SEND);
+}
+
+void pump_receive() {
+	SocketProbe& probe = g_socket_probe;
+	static std::vector<char> buffer(kSendChunk);
+	size_t budget = kReadBudget;
+	while (budget > 0) {
+		const int result = recv(probe.server, buffer.data(), static_cast<int>(buffer.size()), 0);
+		if (result > 0) {
+			hash_bytes(probe.hash_received, buffer.data(), static_cast<size_t>(result));
+			probe.received += static_cast<size_t>(result);
+			budget -= (std::min)(budget, static_cast<size_t>(result));
+			continue;
+		}
+		if (result == 0) {
+			finish_socket_probe(probe.received == probe.total && probe.hash_received == probe.hash_sent ? "done" : "closed early");
+			return;
+		}
+		if (WSAGetLastError() == WSAEWOULDBLOCK) return;
+		finish_socket_probe("recv failed " + number(WSAGetLastError()));
+		return;
+	}
+}
+
+void read_datagrams() {
+	for (;;) {
+		char buffer[2048];
+		sockaddr_in from = {};
+		int from_size = sizeof(from);
+		const int result = recvfrom(g_datagram_socket, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &from_size);
+		if (result == SOCKET_ERROR) return;
+		char address[64] = {};
+		inet_ntop(AF_INET, &from.sin_addr, address, sizeof(address));
+		if (g_datagrams.size() < 1000) g_datagrams.push_back(std::string(address) + ":" + number(ntohs(from.sin_port)) + "\t" + escape(std::string(buffer, static_cast<size_t>(result)).c_str()));
+	}
+}
+
+LRESULT CALLBACK probe_window_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
+	if (message < kListenerMessage || message > kDatagramMessage) return DefWindowProcW(window, message, w, l);
+	if (message == kDatagramMessage) {
+		if (g_datagram_socket != INVALID_SOCKET) read_datagrams();
+		return 0;
+	}
+	SocketProbe& probe = g_socket_probe;
+	if (probe.state != "running") return 0;
+	const double entered = now_ms();
+	if (probe.last_message > 0) probe.max_gap = (std::max)(probe.max_gap, entered - probe.last_message);
+	++probe.messages;
+	if (g_modal_depth > 0) ++probe.messages_in_modal;
+	const WORD event = WSAGETSELECTEVENT(l);
+	const WORD error = WSAGETSELECTERROR(l);
+	if (error != 0) {
+		finish_socket_probe("event " + number(event) + " failed " + number(error));
+	} else if (message == kListenerMessage && event == FD_ACCEPT) {
+		probe.server = accept(probe.listener, nullptr, nullptr);
+		if (probe.server == INVALID_SOCKET) finish_socket_probe("accept failed " + number(WSAGetLastError()));
+		else if (select_events(probe.server, window, kServerMessage, FD_READ | FD_CLOSE) != 0) finish_socket_probe("select on accepted socket failed");
+	} else if (message == kClientMessage && (event == FD_CONNECT || event == FD_WRITE)) {
+		if (event == FD_WRITE) ++probe.write_events;
+		pump_send();
+	} else if (message == kServerMessage && (event == FD_READ || event == FD_CLOSE)) {
+		++probe.read_events;
+		pump_receive();
+	}
+	const double left = now_ms();
+	probe.last_message = left;
+	probe.max_handler = (std::max)(probe.max_handler, left - entered);
+	return 0;
+}
+
+void ensure_probe_window() {
+	if (g_probe_window) return;
+	WSADATA data;
+	if (WSAStartup(MAKEWORD(2, 2), &data) != 0) throw std::runtime_error("WSAStartup failed");
+	WNDCLASSW window_class = {};
+	window_class.lpfnWndProc = &probe_window_proc;
+	window_class.hInstance = core_api::get_my_instance();
+	window_class.lpszClassName = L"unison-testdriver-probe";
+	RegisterClassW(&window_class);
+	g_probe_window = CreateWindowExW(0, window_class.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, core_api::get_my_instance(), nullptr);
+	if (!g_probe_window) throw std::runtime_error("could not create the probe window");
+}
+
+void start_socket_probe(size_t total) {
+	ensure_probe_window();
+	finish_socket_probe("idle");
+	g_socket_probe = SocketProbe();
+	SocketProbe& probe = g_socket_probe;
+	probe.total = total;
+	probe.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	probe.client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (probe.listener == INVALID_SOCKET || probe.client == INVALID_SOCKET) throw std::runtime_error("socket failed");
+	sockaddr_in address = {};
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(probe.listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) throw std::runtime_error("bind failed");
+	int size = sizeof(address);
+	if (getsockname(probe.listener, reinterpret_cast<sockaddr*>(&address), &size) != 0) throw std::runtime_error("getsockname failed");
+	if (select_events(probe.listener, g_probe_window, kListenerMessage, FD_ACCEPT) != 0) throw std::runtime_error("select on listener failed");
+	if (listen(probe.listener, 4) != 0) throw std::runtime_error("listen failed");
+	if (select_events(probe.client, g_probe_window, kClientMessage, FD_CONNECT | FD_WRITE | FD_CLOSE) != 0) throw std::runtime_error("select on client failed");
+	probe.state = "running";
+	probe.started = now_ms();
+	if (connect(probe.client, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
+		finish_socket_probe("connect failed " + number(WSAGetLastError()));
+	}
 }
 
 std::map<std::string, Handler> make_handlers() {
 	std::map<std::string, Handler> handlers;
+
+	handlers["sockprobe"] = [](const Args& args, std::string& out) {
+		if (arg(args, 0) == "start") {
+			start_socket_probe(index_arg(args, 1));
+			return;
+		}
+		const SocketProbe& probe = g_socket_probe;
+		const double end = probe.finished > 0 ? probe.finished : now_ms();
+		out += "state\t" + probe.state + "\n";
+		out += "total\t" + number(static_cast<long long>(probe.total)) + "\n";
+		out += "sent\t" + number(static_cast<long long>(probe.sent)) + "\n";
+		out += "received\t" + number(static_cast<long long>(probe.received)) + "\n";
+		out += std::string("hash_match\t") + (probe.hash_sent == probe.hash_received ? "1" : "0") + "\n";
+		out += "elapsed_ms\t" + milliseconds(end - probe.started) + "\n";
+		out += "would_block\t" + number(probe.would_block) + "\n";
+		out += "write_events\t" + number(probe.write_events) + "\n";
+		out += "read_events\t" + number(probe.read_events) + "\n";
+		out += "messages\t" + number(probe.messages) + "\n";
+		out += "messages_in_modal\t" + number(probe.messages_in_modal) + "\n";
+		out += "max_handler_ms\t" + milliseconds(probe.max_handler) + "\n";
+		out += "max_gap_ms\t" + milliseconds(probe.max_gap) + "\n";
+		out += "modal_depth\t" + number(g_modal_depth) + "\n";
+	};
+
+	handlers["udpprobe"] = [](const Args& args, std::string& out) {
+		const std::string& mode = arg(args, 0);
+		if (mode == "listen") {
+			ensure_probe_window();
+			close_socket(g_datagram_socket);
+			g_datagrams.clear();
+			g_datagram_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+			if (g_datagram_socket == INVALID_SOCKET) throw std::runtime_error("socket failed");
+			const BOOL on = TRUE;
+			if (setsockopt(g_datagram_socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&on), sizeof(on)) != 0) throw std::runtime_error("SO_REUSEADDR failed");
+			sockaddr_in address = {};
+			address.sin_family = AF_INET;
+			address.sin_addr.s_addr = htonl(INADDR_ANY);
+			address.sin_port = htons(static_cast<u_short>(index_arg(args, 1)));
+			if (bind(g_datagram_socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+				const int error = WSAGetLastError();
+				close_socket(g_datagram_socket);
+				throw std::runtime_error("bind failed " + number(error));
+			}
+			if (select_events(g_datagram_socket, g_probe_window, kDatagramMessage, FD_READ) != 0) throw std::runtime_error("select failed");
+		} else if (mode == "send") {
+			ensure_probe_window();
+			const SOCKET sender = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+			if (sender == INVALID_SOCKET) throw std::runtime_error("socket failed");
+			const BOOL on = TRUE;
+			setsockopt(sender, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&on), sizeof(on));
+			sockaddr_in address = {};
+			address.sin_family = AF_INET;
+			if (inet_pton(AF_INET, arg(args, 1).c_str(), &address.sin_addr) != 1) {
+				closesocket(sender);
+				throw std::runtime_error("bad address");
+			}
+			address.sin_port = htons(static_cast<u_short>(index_arg(args, 2)));
+			const std::string& text = arg(args, 3);
+			const int result = sendto(sender, text.data(), static_cast<int>(text.size()), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+			const int error = result == SOCKET_ERROR ? WSAGetLastError() : 0;
+			closesocket(sender);
+			out += "sendto\t" + number(result) + "\terror\t" + number(error) + "\n";
+		} else if (mode == "read") {
+			for (const std::string& line : g_datagrams) out += line + "\n";
+			g_datagrams.clear();
+		} else {
+			close_socket(g_datagram_socket);
+		}
+	};
+
+	handlers["loadinfo"] = [](const Args& args, std::string& out) {
+		if (arg(args, 0) == "start") {
+			g_load_items.remove_all();
+			playlist_manager::get()->playlist_get_all_items(playlist_arg(args, 1), g_load_items);
+			g_load_state = "running";
+			g_load_started = now_ms();
+			auto done = fb2k::makeCompletionNotify([](unsigned code) {
+				g_load_code = code;
+				g_load_finished = now_ms();
+				g_load_state = "done";
+			});
+			const std::string mode = args.size() > 2 ? args[2] : "default";
+			t_uint32 flags = metadb_io_v2::op_flag_background | metadb_io_v2::op_flag_delay_ui | metadb_io_v2::op_flag_no_errors;
+			if (mode == "silent") flags |= metadb_io_v2::op_flag_silent;
+			if (mode != "spawn") {
+				metadb_io_v2::get()->load_info_async(g_load_items, metadb_io::load_info_default, core_api::get_main_window(), flags, done);
+				return;
+			}
+			auto task = metadb_io_v4::get()->spawn_load_info(g_load_items, metadb_io::load_info_default, flags, done);
+			if (task.is_empty()) {
+				g_load_state = "done";
+				g_load_finished = now_ms();
+				out += "spawn\tnothing to do\n";
+				return;
+			}
+			task->on_init(core_api::get_main_window());
+			fb2k::splitTask([task] {
+				bool aborted = false;
+				try {
+					threaded_process_status status;
+					task->run(status, fb2k::mainAborter());
+				} catch (...) {
+					aborted = true;
+				}
+				fb2k::inMainThread([task, aborted] {
+					task->on_done(core_api::get_main_window(), aborted);
+				});
+			});
+			return;
+		}
+		size_t loaded = 0;
+		for (size_t i = 0; i < g_load_items.get_count(); ++i) if (g_load_items[i]->is_info_loaded()) ++loaded;
+		const double end = g_load_state == "done" ? g_load_finished : now_ms();
+		out += "state\t" + g_load_state + "\n";
+		out += "code\t" + number(g_load_code) + "\n";
+		out += "items\t" + number(static_cast<long long>(g_load_items.get_count())) + "\n";
+		out += "loaded\t" + number(static_cast<long long>(loaded)) + "\n";
+		out += "elapsed_ms\t" + milliseconds(end - g_load_started) + "\n";
+	};
+
+	handlers["duplicate"] = [](const Args& args, std::string& out) {
+		auto manager = playlist_manager_v4::get();
+		const size_t source = playlist_arg(args, 0);
+		metadb_handle_list items;
+		manager->playlist_get_all_items(source, items);
+		pfc::array_t<t_uint8, pfc::alloc_fast_aggressive> side;
+		{
+			stream_writer_buffer_append_ref_t<pfc::array_t<t_uint8, pfc::alloc_fast_aggressive>> writer(side);
+			manager->playlist_get_sideinfo(source, &writer, fb2k::noAbort);
+		}
+		stream_reader_memblock_ref reader(side);
+		const size_t index = manager->create_playlist_ex(arg(args, 1).c_str(), SIZE_MAX, SIZE_MAX, items, &reader, fb2k::noAbort);
+		if (index == SIZE_MAX) throw std::runtime_error("create_playlist_ex refused");
+		out += number(static_cast<long long>(index)) + "\tsideinfo_bytes\t" + number(static_cast<long long>(side.get_size())) + "\n";
+	};
 
 	handlers["info"] = [](const Args&, std::string& out) {
 		out += std::string("core\t") + core_version_info::g_get_version_string() + "\n";
@@ -584,6 +913,11 @@ public:
 		if (g_poll_timer) KillTimer(nullptr, g_poll_timer);
 		g_poll_timer = 0;
 		g_recorder.reset();
+		g_load_items.remove_all();
+		finish_socket_probe("idle");
+		close_socket(g_datagram_socket);
+		if (g_probe_window) DestroyWindow(g_probe_window);
+		g_probe_window = nullptr;
 		std::error_code error;
 		std::filesystem::remove(g_folder / L"ready", error);
 	}

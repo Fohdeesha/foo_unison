@@ -83,6 +83,18 @@ reference folder `extras/sdk-probe/` (not part of the repository); `extras/RESEA
 | Non-ASCII playlist names and file names pass through unchanged | read back |
 | After a kill, 1.6.20 starts with a dialog "foobar2000 was terminated abnormally last time" and waits for a click | screenshot; removing `profile\running` avoids it in tests |
 | A /MD build crashes foobar2000 where a 2020 Visual C++ runtime is loaded, unless `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR` is defined for every file | crash report; same code ran with the define |
+| Writing a playlist property fires no playlist callback, on 1.6.20 and 2.26.3 | event recorder, 0 events |
+| A property written to an otherwise unchanged playlist is saved by `main_saveconfig()` on 1.6.20 and is lost by a kill without it; 2.26.3 saves it by itself | kill, restart, read back |
+| `main_saveconfig()` returns true from a timer handler and while a modal box is open (with and without `modal_dialog_scope`); about 20 ms on 1.6.20 | called from the test driver's timer |
+| A playlist copied through its side info (`playlist_get_sideinfo`, `create_playlist_ex`) carries the source's properties | copy read back, both generations |
+| A removed playlist goes to foobar2000's recycler and is restored from it with its entries and its properties | `recycler_restore`, read back, both generations |
+| `WSAAsyncSelect` sockets on a message-only window work in 1.6.20 and 2.26.3: 4 MB over loopback in 27 to 46 ms, intact, also while a modal box or a menu is open. A send loop that runs until the socket would block held the thread for up to 26 ms | probe in the test driver |
+| Three instances on one machine can bind one UDP port with `SO_REUSEADDR`; a limited and a directed broadcast reach all three, a unicast datagram reaches only the first that bound | probe, 1.6.20 with 2.26.3 x86 and x64 |
+| Making 40,000 handles from distinct paths (4.7 MB of path text) takes 115 to 120 ms; inserting them takes 1 to 3 ms | timed in the test driver |
+| `load_info_async` with the background, delayed-window and no-error flags shows a "Processing Files" window once a call runs longer than about half a second, on both generations. `op_flag_silent` (2.x only) shows none; the task from `metadb_io_v4::spawn_load_info` run on a worker shows none on either | 6,000 files, 1.3 to 1.9 s, window titles polled |
+| The core's own generated playlist is named "Library Viewer Selection" in 1.6.20 and 2.26.3; "Selection" comes from foo_facets | strings in the binaries |
+| 1.6.20's default interface has no "Duplicate playlist"; 2.26.3's has | strings in the binaries |
+| A package is installed with `foobar2000.exe /addcomponent <file>`; only the DLL for the running architecture is extracted, to `user-components\foo_unison` or `user-components-x64\foo_unison` in the profile | install scenario |
 
 Jon's own 1.x profile (read only, 2026-11-26): 112 playlists, 8.9 MB of playlist files, the largest 3.6 MB; one
 playlist named "Selection".
@@ -112,7 +124,8 @@ Two layers:
 - **host**: the foobar2000 component. Reads and changes playlists through the SDK, owns the sockets and timers, shows
   the settings page, and feeds the core.
 
-**Threads (plan's choice):** everything runs on foobar2000's main thread. Sockets are non-blocking and report through
+**Threads (plan's choice):** everything runs on foobar2000's main thread, with one exception: reading tags of new
+tracks, which is foobar2000's own load task run on a short-lived worker (8.3). Sockets are non-blocking and report through
 window messages (`WSAAsyncSelect`) to one hidden message-only window that also owns the timers. Reasons: every
 playlist call must be on the main thread anyway; the measured cost of reading, hashing and applying playlists is a
 few milliseconds; with no worker thread there is nothing to lock, nothing to join at exit and no way to block
@@ -121,7 +134,9 @@ shutdown on a stalled socket. Rules that keep this safe:
 - no blocking call on the main thread: no blocking `connect`, `send`, `recv`, no name lookup. A host name typed by
   hand is resolved in a short worker (`fb2k::splitTask`) that posts the address back.
 - no single step may hold the main thread for long: one playlist is read, sent or applied per message, then control
-  returns to the message loop.
+  returns to the message loop. Within a playlist the work is capped per message too: at most 256 KiB sent or
+  received, and at most 4,000 handles made (a send loop without a cap held the thread for 26 ms; 40,000 handles take
+  about 118 ms).
 - a timer or socket message can arrive while another component runs a modal loop. Every playlist change the
   component makes checks the result of the call; on refusal it stops and retries on the next timer tick.
 - playlist changes are never made from inside a playlist callback. Callbacks only set flags and start timers.
@@ -161,6 +176,8 @@ follower (reserved for section 17).
   5 s, 15 s and then every 30 s. Before each query it first tries a plain TCP connect to the last address that
   worked, which also covers networks where broadcast does not pass.
 - IPv4 only in version 1.
+- Several instances on one machine (the test rigs) all receive a broadcast query, because every main PC binds with
+  `SO_REUSEADDR`; a query sent to one address reaches only one of them, so rigs give each main PC its own TCP port.
 
 ```
 query     "FUNI" | kind=1 | proto_major | nonce[8]
@@ -268,7 +285,9 @@ Then, for every mirror of this main PC whose id is not in the manifest: it was d
 - If it has unsplit local edits, split them off first (8.5).
 - If this manifest would delete 5 or more mirrors, or more than a quarter of all mirrors (plan's reading of "a
   quarter": strictly more than 25 percent, counted before deleting), delete none of them and ask (8.7).
-- Otherwise delete it.
+- Otherwise delete it. The mirror tag is removed first: foobar2000 keeps removed playlists in its recycler and
+  restores them with their properties, so a playlist the user brings back that way is an ordinary playlist and is
+  not deleted again.
 
 A playlist with an ignored name is never adopted, renamed, changed or deleted by the follower, whatever the main PC
 says.
@@ -278,11 +297,15 @@ says.
 - Decode the entries. Compare with the mirror's current entries: keep the common leading and trailing runs, remove
   the middle, insert the new middle at that position. An append therefore only inserts; a small edit touches few
   items; selection and playback elsewhere in the playlist are not disturbed.
-- Handles for new entries come from `metadb::handle_create(path, subsong)` with the path exactly as received.
+- Handles for new entries come from `metadb::handle_create(path, subsong)` with the path exactly as received, at
+  most 4,000 per message.
 - No undo point is made for these changes.
 - After the change, update the mirror tag (hash, name).
-- New entries whose tags are not known are queued for `metadb_io_v2::load_info_async` with the background,
-  delayed-window and no-error-popup flags, 500 at a time, one batch at a time. A setting turns this off.
+- New entries whose tags are not known are queued and read 500 at a time, one batch at a time, with no window: the
+  task from `metadb_io_v4::spawn_load_info` (there since 1.5) is started on the main thread, run on a worker made
+  with `fb2k::splitTask`, and finished on the main thread. Its abort flag is set at `initquit::on_quit`.
+  `load_info_async` is not used: it shows a "Processing Files" window whenever a batch takes over half a second. A
+  setting turns tag reading off.
 - While the component changes playlists, a guard flag is set; callbacks seen under the guard are its own and are
   ignored.
 
@@ -313,7 +336,8 @@ The copy is the follower's own playlist from then on. It is never changed or del
 A follower deletes a mirror (`on_playlists_removing` reads the tag before it is gone):
 
 - default: the id goes on the "not wanted here" list with its name; the settings page lists it with a "Mirror again"
-  button.
+  button. If the user restores the playlist from foobar2000's recycler it comes back with its tag; a tagged mirror
+  that exists takes the id off the list again.
 - with "Deleted mirrors come back" ticked: nothing is remembered, and the next manifest pass recreates it.
 
 ### 8.6 Clashes (same name, other tracks, first pairing)
@@ -353,7 +377,8 @@ the rest of the manifest is applied.
 - Fallback: if no save of this kind happened for M minutes (default 60, 0 turns it off), save once. This catches
   settings changes that no callback reports.
 - Nothing is saved while nothing changed, apart from the fallback. No save is started during shutdown.
-- Changes the follower role makes count as changes, so synced playlists are saved by the same rule.
+- Changes the follower role makes count as changes, so synced playlists are saved by the same rule. The component
+  marks the flag itself whenever it writes a playlist property, because property writes fire no callback.
 
 ## 10. Settings
 
@@ -365,7 +390,7 @@ Stored as legacy `cfg_var` objects (target 80), one GUID each; seen to persist o
 | This PC's name | computer name | page |
 | TCP port (main) | 47816 | page |
 | Network key | empty | page |
-| Ignore list, one name per line | Selection, Library Viewer Selection (others: section 18) | page |
+| Ignore list, one name per line | Selection, Library Viewer Selection | page |
 | Followed main PC: id, name, last address | none | page (list + manual address) |
 | Deleted mirrors come back | off | page |
 | "Not wanted here" list | empty | page (list + Mirror again) |
@@ -567,25 +592,34 @@ Reserved now so it needs no protocol break:
 
 ## 18. Check before relying on it
 
-Small experiments for milestone 0, with the probe's method. Each one decides a detail above.
+Small experiments for milestone 0, with the probe's method. Each one decides a detail above. They were run on
+2026-11-26 with `tests/rigs/checks.ps1` in 1.6.20, 2.26.3 x86 and 2.26.3 x64; the facts are in section 3, and each
+item says what it answered and what is still open.
 
 1. Does duplicating a playlist in foobar2000 copy its properties? (Decides whether the duplicate-id rules of
-   section 5 ever trigger.) On 1.6.20 and 2.26.3.
+   section 5 ever trigger.) Answer: a copy made through the side info carries them, so the rules are needed. Open:
+   the "Duplicate playlist" entry of 2.26.3's own interface was not exercised.
 2. Does a property written to a playlist that is otherwise unchanged get saved by `main_saveconfig()` on 1.x, and at
-   all on 2.x without an exit?
+   all on 2.x without an exit? Answer: yes to both.
 3. Is a playlist removed with `remove_playlists` recoverable through foobar2000's own "restore deleted playlist"?
-   (Decides how the README words deletions.)
+   Answer: yes, with its properties, which is why 8.2 removes the tag first.
 4. Does `main_saveconfig()` run safely from a `WM_TIMER` handler, and what does it return during a modal dialog?
-5. The exact names foobar2000 and common components give generated playlists, for the default ignore list: Album
-   List's default in a fresh 1.6.20 and 2.26.3, and Jon's own ("Selection" was seen in his profile; which component
-   makes it was not established).
+   Answer: it ran and returned true in both.
+5. The exact names foobar2000 and common components give generated playlists, for the default ignore list. Answer:
+   "Library Viewer Selection" is the core's; "Selection" in Jon's profile is foo_facets'.
 6. `WSAAsyncSelect` sockets on a message-only window inside foobar2000 on 1.6.20 and 2.x: accept, connect, partial
-   sends of a 4 MB transfer, behaviour while a menu or modal dialog is open.
-7. UDP broadcast between two foobar2000 instances on one machine with `SO_REUSEADDR` (needed for the rigs).
+   sends of a 4 MB transfer, behaviour while a menu or modal dialog is open. Answer: all work; the work per message
+   is capped (section 4).
+7. UDP broadcast between two foobar2000 instances on one machine with `SO_REUSEADDR` (needed for the rigs). Answer:
+   broadcasts reach every instance, a unicast datagram only one.
 8. How long `load_info_async` takes for a few thousand files on the real network drive, and whether a visible
-   progress window ever appears with the chosen flags.
-9. Whether a playlist callback registered at run time on 1.x sees any event for a property write.
-10. A 4 MB playlist transfer and apply on a follower: longest main-thread stall.
+   progress window ever appears with the chosen flags. Answer: a window does appear with those flags, so 8.3
+   changed. Open: the timing on the real network drive; the build VM cannot reach it, so it is measured on the
+   second test PC in milestone 4.
+9. Whether a playlist callback registered at run time on 1.x sees any event for a property write. Answer: none.
+10. A 4 MB playlist transfer and apply on a follower: longest main-thread stall. Answer so far: the parts were timed
+    (118 ms for 40,000 handles unless split, 3 ms to insert them, 26 ms for an uncapped send step). Open: the whole
+    path in the real follower, measured in milestone 4.
 
 ## 19. Open, for Jon
 

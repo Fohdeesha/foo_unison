@@ -45,9 +45,7 @@ try {
         Add-RigComponent $rig (Join-Path $bin "$($definition.platform)\foo_unison_testdriver.dll")
         $started = Start-Rig $rig
         Assert-Rig ($started -ge 0) "started ($started ms)"
-        Start-Sleep -Seconds 2
-        Write-RigWindows $rig 'after first start'
-        if (Invoke-RigButton $rig 'Quick Appearance Setup' 'OK') { Write-Rig '  closed Quick Appearance Setup'; Start-Sleep -Seconds 1 }
+        Assert-Rig (Close-RigFirstRunDialog $rig) 'closed the first-run appearance dialog'
         $firstId = $rig.Process.Id
 
         Start-Process $rig.Exe -ArgumentList '/addcomponent', "`"$package`"" -WorkingDirectory $rig.Dir

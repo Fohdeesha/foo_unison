@@ -108,6 +108,20 @@ public static class RigWindows {
         return true;
     }
 
+    public static bool Post(uint process, string titlePart, uint message, long w, long l) {
+        var window = FindWindow(process, titlePart);
+        if (window == IntPtr.Zero) return false;
+        return PostMessage(window, message, new IntPtr(w), new IntPtr(l));
+    }
+
+    public static int CountClass(uint process, string className) {
+        int count = 0;
+        foreach (var window in TopLevel(process)) {
+            if (string.Equals(Class(window), className, StringComparison.OrdinalIgnoreCase)) count++;
+        }
+        return count;
+    }
+
     public static bool Activate(uint process, string titlePart) {
         var window = FindWindow(process, titlePart);
         return window != IntPtr.Zero && SetForegroundWindow(window);
@@ -177,6 +191,20 @@ function Invoke-RigButton {
     param($Rig, [string]$TitlePart, [string]$Button)
     foreach ($id in (Get-RigProcessIds $Rig)) {
         if ([RigWindows]::ClickButton($id, $TitlePart, $Button)) { return $true }
+    }
+    return $false
+}
+
+function Close-RigFirstRunDialog {
+    param($Rig, [int]$TimeoutSeconds = 5)
+    $title = 'Quick Appearance Setup'
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $pressed = $false
+    while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        $open = (Get-RigDialogTitles $Rig) -contains $title
+        if ($pressed -and -not $open) { return $true }
+        if ($open) { $pressed = (Invoke-RigButton $Rig $title 'OK') -or $pressed }
+        Start-Sleep -Milliseconds 200
     }
     return $false
 }
