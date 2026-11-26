@@ -4,11 +4,16 @@ param(
     [string]$Tree = 'working',
     [switch]$Build,
     [switch]$Package,
+    [string]$BuildArguments = '',
+    [string]$Script = '',
+    [string]$ScriptArguments = '',
     [string[]]$Rig = @(),
     [string]$RigArguments = '',
     [int]$RigTimeoutSeconds = 600,
     [switch]$Clean,
     [switch]$Quiet,
+    [int]$WaitMinutes = 45,
+    [int]$YieldSeconds = 90,
     [string]$VmHost = '192.168.1.93',
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\egm-vm-testing.key'),
     [string]$LockFolder = 'C:\work\LOCKS',
@@ -35,7 +40,7 @@ function Write-Step($text) {
 
 function Invoke-Remote($command) {
     if ($Quiet) {
-        & ssh @sshOptions $target $command | Where-Object { $_ -match 'FAIL|RESULT|TIMEOUT|finished|warning|error|tests, |leftover' } | Out-Host
+        & ssh @sshOptions $target $command | Where-Object { $_ -match 'FAIL|RESULT|TIMEOUT|finished|warning|error|tests, |leftover| size |CAUGHT|MISSED|DID NOT BUILD|NOT RUN' } | Out-Host
     } else {
         & ssh @sshOptions $target $command | Out-Host
     }
@@ -73,6 +78,17 @@ function Exit-Locks {
         Write-Step "lock $name released"
     }
     $script:held = @()
+}
+
+function Get-YieldRest {
+    $last = Get-ChildItem $LockFolder -Directory -Filter 'win-build.released-foo_unison-*' -ErrorAction SilentlyContinue | ForEach-Object {
+        $when = [datetime]::MinValue
+        if ([datetime]::TryParseExact($_.Name.Substring($_.Name.Length - 11), 'MMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$when)) { $when }
+    } | Sort-Object | Select-Object -Last 1
+    if (-not $last) { return 0 }
+    $rest = [int]($YieldSeconds - ((Get-Date) - $last).TotalSeconds)
+    if ($rest -gt 0 -and $rest -le $YieldSeconds) { return $rest }
+    return 0
 }
 
 function Send-Tree {
@@ -140,15 +156,38 @@ try {
     Write-Step ("VM disk free: {0:N1} GB" -f $free)
     if ($free -lt $MinimumFreeGb) { throw "the VM has under $MinimumFreeGb GB free" }
 
-    Enter-Lock 'win-build' 'build and tests'
-    if ($Rig.Count -gt 0) { Enter-Lock 'win-desktop' 'foobar2000 test installs on the desktop' }
+    $deadline = (Get-Date).AddMinutes($WaitMinutes)
+    $told = $false
+    for (;;) {
+        $rest = Get-YieldRest
+        if ($rest -gt 0) {
+            Write-Step "leaving the VM to others for $rest s after this project's last turn"
+            Start-Sleep -Seconds $rest
+        }
+        try {
+            Enter-Lock 'win-build' 'build and tests'
+            if ($Rig.Count -gt 0) { Enter-Lock 'win-desktop' 'foobar2000 test installs on the desktop' }
+            break
+        } catch {
+            foreach ($name in $held) { Remove-Item (Join-Path $LockFolder $name) -Recurse -Force }
+            $held = @()
+            if ((Get-Date) -ge $deadline) { throw }
+            if (-not $told) { Write-Step "waiting up to $WaitMinutes min: $($_.Exception.Message)"; $told = $true }
+            Start-Sleep -Seconds 20
+        }
+    }
 
     Send-Tree
     if ($Build) {
         Write-Step 'building on the VM'
-        $arguments = if ($Package) { '-Package' } else { '' }
+        $arguments = if ($Package) { "-Package $BuildArguments" } else { $BuildArguments }
         $code = Invoke-Remote "powershell -NoProfile -ExecutionPolicy Bypass -File $remote\tools\build.ps1 $arguments"
         if ($code -ne 0) { $failed = $true; Write-Step "build failed ($code)" }
+    }
+    if (-not $failed -and $Script) {
+        Write-Step "running $Script on the VM"
+        $code = Invoke-Remote "powershell -NoProfile -ExecutionPolicy Bypass -File $remote\$Script $ScriptArguments"
+        if ($code -ne 0) { $failed = $true; Write-Step "$Script failed ($code)" }
     }
     if (-not $failed -and $Rig.Count -gt 0) {
         Send-Cache

@@ -88,7 +88,7 @@ reference folder `extras/sdk-probe/` (not part of the repository); `extras/RESEA
 | `main_saveconfig()` returns true from a timer handler and while a modal box is open (with and without `modal_dialog_scope`); about 20 ms on 1.6.20 | called from the test driver's timer |
 | A playlist copied through its side info (`playlist_get_sideinfo`, `create_playlist_ex`) carries the source's properties | copy read back, both generations |
 | A removed playlist goes to foobar2000's recycler and is restored from it with its entries and its properties | `recycler_restore`, read back, both generations |
-| `WSAAsyncSelect` sockets on a message-only window work in 1.6.20 and 2.26.3: 4 MB over loopback in 27 to 46 ms, intact, also while a modal box or a menu is open. A send loop that runs until the socket would block held the thread for up to 26 ms | probe in the test driver |
+| `WSAAsyncSelect` sockets on a message-only window work in 1.6.20 and 2.26.3: 4 MB over loopback in 27 to 46 ms, intact, also while a modal box or a menu is open. A send loop that runs until the socket would block held the thread for up to 26 ms. Measured, but no longer what the component does: sockets live on a worker thread (section 4) | probe in the test driver |
 | Three instances on one machine can bind one UDP port with `SO_REUSEADDR`; a limited and a directed broadcast reach all three, a unicast datagram reaches only the first that bound | probe, 1.6.20 with 2.26.3 x86 and x64 |
 | Making 40,000 handles from distinct paths (4.7 MB of path text) takes 115 to 120 ms; inserting them takes 1 to 3 ms | timed in the test driver |
 | `load_info_async` with the background, delayed-window and no-error flags shows a "Processing Files" window once a call runs longer than about half a second, on both generations. `op_flag_silent` (2.x only) shows none; the task from `metadb_io_v4::spawn_load_info` run on a worker shows none on either | 6,000 files, 1.3 to 1.9 s, window titles polled |
@@ -118,30 +118,46 @@ playlist named "Selection".
         autosave (1.x only, any role)                 autosave (1.x only, any role)
 ```
 
-Two layers:
+Three layers:
 
-- **core**: plain C++20, no foobar2000 SDK, no windows. Message encoding, the two session state machines, the
-  manifest diff, the mirror plan, the split and clash rules. It takes bytes and events in and gives bytes and actions
-  out; it never touches a socket or a playlist itself. Everything in it is unit-tested without foobar2000.
-- **host**: the foobar2000 component. Reads and changes playlists through the SDK, owns the sockets and timers, shows
-  the settings page, and feeds the core.
+- **core**: plain C++20, no foobar2000 SDK, no windows, no sockets, no threads. Message encoding, the two session
+  state machines, the manifest diff, the mirror plan, the split and clash rules. It takes bytes and events in and
+  gives bytes and actions out. Everything in it is unit-tested without foobar2000.
+- **net**: plain C++20 and Winsock, no foobar2000 SDK. One worker thread that owns every socket and every timer,
+  and three objects on top of it: the server a main PC runs, the client a follower runs, and the finder that asks
+  the LAN for main PCs. It is tested by its own program with real sockets and threads, outside foobar2000.
+- **host**: the foobar2000 component. Reads and changes playlists through the SDK, shows the settings page, and
+  connects the other two.
 
-**Threads (plan's choice):** everything runs on foobar2000's main thread, with one exception: reading tags of new
-tracks, which is foobar2000's own load task run on a short-lived worker (8.3). Sockets are non-blocking and report through
-window messages (`WSAAsyncSelect`) to one hidden message-only window that also owns the timers. Reasons: every
-playlist call must be on the main thread anyway; the measured cost of reading, hashing and applying playlists is a
-few milliseconds; with no worker thread there is nothing to lock, nothing to join at exit and no way to block
-shutdown on a stalled socket. Rules that keep this safe:
+**Threads (Jon, 2026-11-26: "Change to a worker thread no 1990s fake windows thoroughly test for locks issues races
+etc").** The component creates no window of any kind. It has two threads of its own making: the network thread
+below, and foobar2000's tag-reading task for new tracks (8.3), which is short-lived.
 
-- no blocking call on the main thread: no blocking `connect`, `send`, `recv`, no name lookup. A host name typed by
-  hand is resolved in a short worker (`fb2k::splitTask`) that posts the address back.
-- no single step may hold the main thread for long: one playlist is read, sent or applied per message, then control
-  returns to the message loop. Within a playlist the work is capped per message too: at most 256 KiB sent or
-  received, and at most 4,000 handles made (a send loop without a cap held the thread for 26 ms; 40,000 handles take
-  about 118 ms).
-- a timer or socket message can arrive while another component runs a modal loop. Every playlist change the
-  component makes checks the result of the call; on refusal it stops and retries on the next timer tick.
+- **The network thread** waits on socket events (`WSAEventSelect`) and a wake event in one
+  `WaitForMultipleObjects` call, with the time-out set to the nearest deadline; while nothing is due it does not
+  wake. Sockets are non-blocking. The session state machines of the core run on this thread, so reading, parsing,
+  hashing a playlist that is being sent, and writing never run on foobar2000's main thread.
+- **Each object is touched by one thread only.** The main thread gives the network thread work by putting a command
+  into a queue (the one lock in the design, held only to add or take commands) and setting the wake event. The
+  network thread hands results to the main thread with foobar2000's main-thread callback queue
+  (`main_thread_callback_manager::add_callback`, what `fb2k::inMainThread` uses). Data crosses by value or as
+  immutable shared objects. Neither thread ever waits for the other, with two bounded exceptions on the main
+  thread: destroying a server, client or finder waits up to 2 s for the network thread to close its sockets, and
+  stopping the thread at exit waits up to 3 s. The network thread makes no call that can block, so both return in
+  milliseconds; if the thread ever failed to stop it is left behind and the console says so, instead of holding up
+  the exit.
+- **Nothing arrives after it was cancelled.** Every hand-over to the main thread carries a token that the owner
+  clears when it is destroyed, when the thread is stopped, when a timer is cancelled or replaced, and when a
+  follower starts a new connection; a result whose token is cleared is dropped unrun.
+- **Timers** (autosave, the main PC's scan delay, retries) are kept by the network thread and fire on the main
+  thread through the same hand-over.
+- no blocking call on the main thread: no `connect`, `send`, `recv`, no name lookup.
+- no single step may hold the main thread for long: one playlist is read or applied per step, then control returns
+  to the message loop; at most 4,000 handles are made per step (40,000 take about 118 ms).
+- a hand-over can run while another component runs a modal loop. Every playlist change the component makes checks
+  the result of the call; on refusal it stops and retries later.
 - playlist changes are never made from inside a playlist callback. Callbacks only set flags and start timers.
+- an exception in a step on the main thread is caught, written to the console, and the step is skipped.
 
 ## 5. Identity and the data that travels
 
@@ -151,13 +167,17 @@ shutdown on a stalled socket. Rules that keep this safe:
   `P_MAIN_ID`), given the first time the main role sees the playlist. If two playlists carry the same id (the user
   duplicated one), the one at the lower index keeps it and the other gets a new id.
 - **Mirror tag (follower)**: a persistent property (`P_MIRROR`) on each mirror: format version, main instance id,
-  playlist id, the content hash last applied, the name last applied. It is saved by foobar2000 together with the
-  playlist's contents, so the two cannot disagree after a crash. If two follower playlists carry the same mirror tag,
-  the lower index stays the mirror and the tag is removed from the other.
-- **Entry**: the exact path string from `metadb_handle::get_path()` plus the subsong index.
-- **Content hash**: the first 16 bytes of SHA-256 over all entries in order (for each: length-prefixed path, subsong).
-  The name is not part of it. SHA-256 and HMAC come from Windows (`bcrypt.dll`), behind a small interface so the core
-  tests can use them too.
+  playlist id, the content hash last applied, the name last applied, and two marks about content the component knows
+  is not the applied one: "needs content" (set just before the component replaces entries, and after a split until
+  the mirror is put back) and the hash of the content last split off into a local copy. It is saved by foobar2000
+  together with the playlist's contents, so the two cannot disagree after a crash. If two follower playlists carry
+  the same mirror tag, the lower index stays the mirror and the tag is removed from the other.
+- **Entry**: the exact path string from `metadb_handle::get_path()` plus the subsong index. A path is 1 to 32,768
+  bytes and holds no zero byte; a playlist holding anything else is not shared, and the main PC says so in the
+  console.
+- **Content hash**: the first 16 bytes of SHA-256 over all entries in order; for each entry the path length as a
+  varint, the path bytes, and the subsong as four little-endian bytes. The name is not part of it. SHA-256 and HMAC
+  come from Windows (`bcrypt.dll`), behind a small interface so the core tests can use them too.
 - **Manifest**: the main PC's list of synced playlists: id, name, entry count, content hash, in tab order, with a
   generation number that rises with every change.
 
@@ -191,10 +211,17 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
 
 - The main PC listens on TCP 47816 by default (a setting). If the port is taken it says so in the settings page and
   the console and does not serve. At most 16 followers at a time.
-- A follower connects out, and the connection stays open. Either side sends a ping after 30 s of silence and drops
-  the connection after 90 s without any frame.
-- Frame: `length u32 | type u8 | payload`, little-endian, payload at most 1 MiB. Numbers inside payloads are
-  little-endian; "varint" is the usual 7-bits-per-byte form.
+- A follower connects out, and the connection stays open. The follower sends a ping whenever it has sent nothing for
+  30 s and the main PC answers each one, so both sides see a frame at least every 30 s and an idle connection costs
+  one ping and one pong per 30 s. Each side drops the connection after 90 s without any frame. A side that has not
+  finished the greeting within 10 s is dropped. A follower gives up a playlist request that makes no progress for
+  60 s.
+- Frame: `length u32 | type u8 | payload`, little-endian; the length counts the payload only, at most 1 MiB. Numbers
+  inside payloads are little-endian; "varint" is the usual 7-bits-per-byte form, in its shortest encoding. A name is
+  a u16 length and that many bytes, at most 1,024. A frame of an unknown type, a payload that is too short or has
+  bytes left over, and any value outside its limit close the connection.
+- Limits: 16,384 playlists in a manifest, 1,000,000 entries and 256 MiB of path text in a playlist, 8 requests
+  waiting on the main PC, 2 MiB of unsent answers per follower.
 
 | Type | Direction | Payload |
 |---|---|---|
@@ -214,14 +241,20 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
   `proof_m = HMAC-SHA256(key, "M" | nonce_f | nonce_m | main_id | follower_id)`. With an empty key on the main PC the
   proofs are not checked. A follower with a key set refuses a main PC whose proof is wrong. The key itself never
   travels. Playlist data is not encrypted. The key is stored as plain text in foobar2000's configuration.
-- Versions: the major number must match or the main PC answers REFUSED 1; the lower minor number is used.
+- Versions: the major number must match or the main PC answers REFUSED 1; the lower minor number is used. A
+  follower that sees another major number in the CHALLENGE closes the connection itself and shows both versions.
+- A follower that connects to an address and finds another main PC's id in the CHALLENGE than the one it follows
+  closes the connection and goes on looking.
 - Entries inside PLAYLIST_PART are front-coded, because neighbouring tracks share most of their path:
   `shared varint | rest_len varint | rest bytes | subsong varint`, where `shared` is the number of leading bytes equal
   to the previous entry's path. The byte stream runs across parts; a part is at most 256 KiB.
 - The main PC builds a playlist's bytes when it is asked, from the live playlist, and keeps nothing afterwards. The
   hash in PLAYLIST_PART is the hash of what was sent; if the playlist changed since the manifest, the follower simply
   ends up with the newer state and the next manifest agrees.
-- A follower asks for one playlist at a time.
+- A follower asks for one playlist at a time, checks that the parts arrive in order with one id, hash and entry
+  count, and takes the playlist only if the entries it decoded hash to the hash that was sent.
+- A changed manifest is sent only when nothing else is waiting to be sent to that follower, so a slow follower gets
+  the latest one and not a pile of old ones, and a manifest never lands inside a playlist transfer.
 
 ### 6.3 Windows Firewall
 
@@ -235,7 +268,7 @@ So the component has nothing to do with the firewall at all:
   firewall service, never asks for elevation. It only opens ordinary sockets.
 - Installing the component and starting foobar2000 with it open no socket: the role is off until the user picks one.
 - Every socket call is non-blocking and every failure (`WSAStartup`, `socket`, `bind`, `listen`, `setsockopt`,
-  `WSAAsyncSelect`, `connect`, `sendto`) is handled: the reason is shown in the settings page and the console, the
+  `WSAEventSelect`, `connect`, `sendto`) is handled: the reason is shown in the settings page and the console, the
   role stays chosen, and it tries again on a slow timer (30 s). No message box, no wait, nothing that can hold up
   foobar2000's start or exit.
 - Where the firewall is on, Windows itself shows its "allow access" prompt the first time foobar2000 listens. That
@@ -276,11 +309,20 @@ here" list:
 
 1. **A mirror with this id exists.** If its name differs from the entry's name and the user did not rename it
    (8.5), rename it. If its applied hash differs from the entry's hash, fetch and apply (8.3).
-2. **No mirror, and no local playlist has that name.** Create a playlist at the end, fetch, apply, tag it.
-3. **No mirror, and a local untagged playlist has that name.**
-   - It is an autoplaylist or locked: leave it alone and go to case 2 (two playlists then share the name).
+2. **No mirror with this id, but a mirror of this main PC with this name whose own id is no longer in the manifest.**
+   The main PC gave the playlist a new id (it lost its ids: on 1.x a kill before the next save loses them, as does a
+   restored profile). The mirror is kept and takes the new id; content is fetched only if the hash differs. Where
+   several share the name, one whose applied hash equals the entry's is preferred. The same pairing by name keeps an
+   entry of the "not wanted here" list attached to its playlist. A playlist deleted on the main PC and replaced by
+   another of the same name within one manifest ends the same way as a delete and a create would.
+3. **No mirror, and no local playlist has that name.** Create a playlist at the end, fetch, apply, tag it.
+4. **No mirror, and a local untagged playlist has that name.**
+   - It is an autoplaylist or locked: leave it alone and go to case 3 (two playlists then share the name).
    - Its content hash equals the entry's hash: adopt it (write the tag).
    - Otherwise it is a **clash**: nothing happens to it until Jon decides (8.6).
+   Where several playlists share the name, entries and local playlists pair in order: a local playlist that is
+   waiting for a decision is not offered to the next entry of that name. A playlist tagged as a mirror of another
+   main PC counts as untagged here.
 
 Then, for every mirror of this main PC whose id is not in the manifest: it was deleted on the main PC.
 
@@ -289,7 +331,11 @@ Then, for every mirror of this main PC whose id is not in the manifest: it was d
   quarter": strictly more than 25 percent, counted before deleting), delete none of them and ask (8.7).
 - Otherwise delete it. The mirror tag is removed first: foobar2000 keeps removed playlists in its recycler and
   restores them with their properties, so a playlist the user brings back that way is an ordinary playlist and is
-  not deleted again.
+  not deleted again. If foobar2000 refuses the removal, the tag is put back and the deletion is tried again later.
+- Once a question about deletions is open it stays open until it is answered or nothing is missing any more, even
+  if fewer playlists are missing by then. An answer covers the playlists that were listed; ones that go missing
+  afterwards are judged afresh.
+- With few mirrors the quarter rule asks about single deletions: one of three is more than a quarter.
 
 A playlist with an ignored name is never adopted, renamed, changed or deleted by the follower, whatever the main PC
 says.
@@ -301,8 +347,13 @@ says.
   items; selection and playback elsewhere in the playlist are not disturbed.
 - Handles for new entries come from `metadb::handle_create(path, subsong)` with the path exactly as received, at
   most 4,000 per message.
+- The handles are made first, over as many messages as it takes. The change itself is one step: mark the tag
+  "needs content", remove and insert, write the tag with the new hash. A kill inside that step leaves a mirror that
+  is marked, so after a restart it is fetched again and not taken for an edit. If the playlist changed while the
+  handles were being made, the difference is worked out again.
+- Before content is applied, and before a mirror is deleted, the mirror is checked for an edit that was not split
+  off yet (8.5), so an update from the main PC never overwrites one.
 - No undo point is made for these changes.
-- After the change, update the mirror tag (hash, name).
 - New entries whose tags are not known are queued and read 500 at a time, one batch at a time, with no window: the
   task from `metadb_io_v4::spawn_load_info` (there since 1.5) is started on the main thread, run on a worker made
   with `fb2k::splitTask`, and finished on the main thread. Its abort flag is set at `initquit::on_quit`.
@@ -325,13 +376,15 @@ edits). On the timer, for each edited mirror:
 
 1. If its content hash equals the tag's hash and its name equals the tag's name, the user undid the edit: nothing to
    do.
-2. If its content equals the last copy split from it, nothing to do.
-3. Otherwise create a new playlist directly after the mirror holding the mirror's current entries, with no tag.
-   Its name is the user's new name if they renamed the mirror, else "Name (local)"; if that name exists, "Name
-   (local 2)", "Name (local 3)" and so on.
-4. If the mirror was the active playlist, make the new copy active.
-5. Put the mirror back: rename it to the tag's name if needed, and fetch and apply the main PC's content. If there is
-   no connection, the mirror stays as it is and is put back after the next connect.
+2. If its content equals the last copy split from it (the hash kept in the tag), nothing to do.
+3. Otherwise, if the user renamed the mirror, rename it back to the tag's name first; if foobar2000 refuses that,
+   nothing else is done and it is tried again later, so a refusal can never produce copy after copy.
+4. Create a new playlist directly after the mirror holding the mirror's current entries, with no tag. It is made
+   from the mirror's own track handles, in one step. Its name is the user's new name if they renamed the mirror,
+   else "Name (local)"; if that name exists, "Name (local 2)", "Name (local 3)" and so on.
+5. If the mirror was the active playlist, make the new copy active.
+6. Record the copied content's hash in the tag, mark the tag "needs content", and fetch and apply the main PC's
+   content. If there is no connection, the mirror stays as it is and is put back after the next connect.
 
 The copy is the follower's own playlist from then on. It is never changed or deleted by the component.
 
@@ -408,8 +461,8 @@ The page (Preferences, under Tools) is a plain Win32 dialog resource implementin
 Reset, dark mode on 2.x through `fb2k::CCoreDarkModeHooks` (needs no extra library; does nothing on 1.x). It shows:
 the role; for main, "listening on port N, K followers connected" or the error; for follower, the discovered main PCs
 with a Refresh button, a manual address box, the state ("connected to X, 87 playlists mirrored, last change 14:02"),
-a **Sync now** button, and the waiting decisions. Sync now reconnects if needed, asks for the manifest again and
-re-checks every mirror.
+a **Sync now** button, and the waiting decisions. Sync now drops the connection and connects again, which brings a
+fresh manifest, and re-checks every mirror against it.
 
 Console: one line for each connect, disconnect, refusal with its reason, and each sync pass with counts ("3 updated,
 1 created, 0 deleted"). Per-message detail only with the verbose switch.
@@ -453,11 +506,16 @@ These are requirements, checked in milestone 6.
 
 ```
 src/core/            model, codec, protocol, hash interface, sessions, manifest diff, mirror plan, ignore list
-src/host/            component entry, settings, playlist host, callbacks, sockets and timers, roles, autosave,
-                     preferences page, decision windows, crypto (bcrypt), log, resources
+src/net/             the network thread, and the server, client and finder that run on it; no SDK
+src/host/            component entry, settings, playlist host, callbacks, roles, autosave, preferences page,
+                     decision windows, crypto (bcrypt), log, resources
 tests/core_tests/    console program, own small test runner
+tests/net_tests/     console program: the network thread with real sockets and threads on loopback
 tests/testdriver/    foo_unison_testdriver: a test-only component that performs scripted playlist edits and dumps
                      playlists to a file; never packaged
+tests/client/        unison_client: a console program built on the core that plays a follower against a real main
+                     PC (discover, fetch everything, watch) and misbehaves on purpose (garbage, silence, floods,
+                     seventeen connections); never packaged
 tests/rigs/          PowerShell scenarios that set up portable installs and drive them; Rig.psm1 holds what they share
 tools/build.ps1      builds SDK libraries, core, component (Win32 and x64), tests; checks the DLL's size, imports
                      and export; packages
@@ -504,6 +562,24 @@ machines driven against each other in memory, including refusals, ping timeouts 
 position of a playlist transfer; manifest diff; the mirror plan against a fake playlist host for every case of 8.2 to
 8.7 and section 12; the ignore list; naming of local copies; the deletion threshold at its edges (4, 5, 25 percent,
 just over).
+
+### 15.1b Network tests (no foobar2000)
+
+A second console program, Win32 and x64, runs the network thread with real sockets on loopback and a queue that
+stands in for foobar2000's main thread. Every test runs under a watchdog that ends the program and names the test
+if it does not finish, so a deadlock is a failure and not a hang. Every callback checks that it runs on the main
+thread and that its object still exists. They cover: commands in order and from many threads at once; timers (not
+early, once, replaced, cancelled, set again from their own callback, cancelled after being handed over); 300 starts
+and stops; stopping while other threads post; nothing handed over after a stop; a worker that does not stop in time
+is reported and not waited for; the socket limit; the handshake, the manifest and playlists of 0 to 250,000 entries
+compared entry by entry; the key in every combination; 16 followers and the 17th; 24 arriving at once; followers
+that leave politely, abruptly, silently; a main PC closed in the middle of a transfer; a follower that asks and
+stops reading; garbage, oversized, early and half messages; a port nobody listens on and an address that never
+answers; forty reconnects in a row; discovery (found, key flag, nothing there, junk, the answer rate limit);
+objects destroyed inside their own callbacks; the thread stopped before its users; processor time of 16 idle
+followers; the time every kind of shutdown takes; handle counts over 210 connect and leave cycles; and a
+randomized run of followers connecting, asking, leaving, the main PC changing its list and restarting, and
+abusive connections, with fixed seeds and one new seed each run (printed, and settable with `UNISON_NET_SEED`).
 
 ### 15.2 Rigs (real foobar2000)
 
@@ -610,8 +686,8 @@ item says what it answered and what is still open.
 5. The exact names foobar2000 and common components give generated playlists, for the default ignore list. Answer:
    "Library Viewer Selection" is the core's; "Selection" in Jon's profile is foo_facets'.
 6. `WSAAsyncSelect` sockets on a message-only window inside foobar2000 on 1.6.20 and 2.x: accept, connect, partial
-   sends of a 4 MB transfer, behaviour while a menu or modal dialog is open. Answer: all work; the work per message
-   is capped (section 4).
+   sends of a 4 MB transfer, behaviour while a menu or modal dialog is open. Answer: all work. Not used since
+   2026-11-26: sockets and timers moved to a worker thread on Jon's word (section 4).
 7. UDP broadcast between two foobar2000 instances on one machine with `SO_REUSEADDR` (needed for the rigs). Answer:
    broadcasts reach every instance, a unicast datagram only one.
 8. How long `load_info_async` takes for a few thousand files on the real network drive, and whether a visible

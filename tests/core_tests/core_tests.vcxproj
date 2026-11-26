@@ -27,15 +27,27 @@
   <ItemDefinitionGroup>
     <Link>
       <SubSystem>Console</SubSystem>
-      <AdditionalDependencies>unison_core.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>unison_core.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="test.cpp" />
+    <ClCompile Include="support.cpp" />
+    <ClCompile Include="..\..\src\host\platform_win.cpp" />
     <ClCompile Include="autosave_policy_tests.cpp" />
     <ClCompile Include="bytes_tests.cpp" />
+    <ClCompile Include="entry_codec_tests.cpp" />
+    <ClCompile Include="fakes.cpp" />
+    <ClCompile Include="follower_engine_tests.cpp" />
+    <ClCompile Include="main_engine_tests.cpp" />
+    <ClCompile Include="messages_tests.cpp" />
+    <ClCompile Include="mirror_tests.cpp" />
+    <ClCompile Include="platform_tests.cpp" />
+    <ClCompile Include="session_tests.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="fakes.h" />
+    <ClInclude Include="support.h" />
     <ClInclude Include="test.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

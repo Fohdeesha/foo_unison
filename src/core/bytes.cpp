@@ -44,11 +44,15 @@ Bytes ByteWriter::take() {
 	return result;
 }
 
+bool ByteReader::fail(bool out_of_data) {
+	if (!m_failed) m_ran_out = out_of_data;
+	m_failed = true;
+	return false;
+}
+
 bool ByteReader::take(std::size_t count) {
-	if (m_failed || count > remaining()) {
-		m_failed = true;
-		return false;
-	}
+	if (m_failed) return false;
+	if (count > remaining()) return fail(true);
 	return true;
 }
 
@@ -88,22 +92,13 @@ bool ByteReader::varint(std::uint64_t& value) {
 	std::uint64_t result = 0;
 	std::size_t used = 0;
 	for (;;) {
-		if (used == kMaxVarintBytes || m_pos + used >= m_data.size()) {
-			m_failed = true;
-			return false;
-		}
+		if (m_pos + used >= m_data.size()) return fail(true);
 		const std::uint8_t byte = m_data[m_pos + used];
-		if (used == kMaxVarintBytes - 1 && byte > 1) {
-			m_failed = true;
-			return false;
-		}
+		if (used == kMaxVarintBytes - 1 && byte > 1) return fail(false);
 		result |= static_cast<std::uint64_t>(byte & 0x7F) << (7 * used);
 		++used;
 		if ((byte & 0x80) == 0) {
-			if (byte == 0 && used > 1) {
-				m_failed = true;
-				return false;
-			}
+			if (byte == 0 && used > 1) return fail(false);
 			break;
 		}
 	}

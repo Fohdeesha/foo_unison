@@ -1,0 +1,146 @@
+#pragma once
+
+#include "core/follower_engine.h"
+#include "core/main_engine.h"
+#include "core/session.h"
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace fakes {
+
+struct MainList {
+	std::string name;
+	std::vector<unison::Entry> entries;
+	bool autoplaylist = false;
+	std::optional<unison::Id> id;
+};
+
+class MainSide : public unison::MainHost {
+public:
+	std::vector<MainList> playlists;
+	bool refuse_ids = false;
+	int id_writes = 0;
+	int entry_reads = 0;
+
+	std::size_t count() override { return playlists.size(); }
+	unison::MainPlaylist describe(std::size_t index) override;
+	std::vector<unison::Entry> entries(std::size_t index) override;
+	bool set_id(std::size_t index, const unison::Id& id) override;
+
+	MainList* find(const std::string& name);
+};
+
+struct LocalList {
+	std::string name;
+	std::vector<unison::Entry> entries;
+	bool locked = false;
+	bool autoplaylist = false;
+	std::optional<unison::MirrorTag> tag;
+	bool made_by_user = true;
+	bool ever_tagged = false;
+};
+
+struct Removed {
+	LocalList playlist;
+	std::size_t index = 0;
+};
+
+class FollowerSide : public unison::PlaylistHost {
+public:
+	std::vector<LocalList> playlists;
+	std::optional<std::size_t> active_index;
+	std::vector<unison::Entry> prepared;
+	std::vector<Removed> recycler;
+	std::vector<std::string> violations;
+
+	bool refuse_create = false;
+	bool refuse_copy = false;
+	bool refuse_rename = false;
+	bool refuse_remove = false;
+	bool refuse_replace = false;
+	bool refuse_prepare = false;
+	bool refuse_tag = false;
+	bool break_replace = false;
+	bool allow_user_playlist_changes = false;
+
+	int creates = 0;
+	int copies = 0;
+	int renames = 0;
+	int removes = 0;
+	int replaces = 0;
+	int tag_writes = 0;
+	int entry_reads = 0;
+	int prepares = 0;
+	std::size_t largest_prepare = 0;
+	std::size_t last_first = 0;
+	std::size_t last_removed = 0;
+	std::size_t last_inserted = 0;
+
+	std::size_t count() override { return playlists.size(); }
+	unison::LocalPlaylist describe(std::size_t index) override;
+	std::vector<unison::Entry> entries(std::size_t index) override;
+	std::optional<std::size_t> create(std::string_view name, std::size_t position) override;
+	std::optional<std::size_t> create_copy(std::size_t source, std::string_view name, std::size_t position) override;
+	bool rename(std::size_t index, std::string_view name) override;
+	bool remove(std::size_t index) override;
+	bool prepare(std::span<const unison::Entry> entries) override;
+	void discard_prepared() override { prepared.clear(); }
+	unison::ReplaceResult replace_range(std::size_t index, std::size_t first, std::size_t removed) override;
+	bool set_tag(std::size_t index, const unison::MirrorTag* tag) override;
+	std::optional<std::size_t> active() override { return active_index; }
+	void activate(std::size_t index) override { active_index = index; }
+
+	int changes() const { return creates + copies + renames + removes + replaces + tag_writes; }
+	LocalList* find(const std::string& name);
+	std::optional<std::size_t> index_of(const std::string& name) const;
+	int count_named(const std::string& name) const;
+	std::vector<std::string> names() const;
+
+private:
+	void check_owned(std::size_t index, const char* what);
+};
+
+struct World {
+	unison::Platform& platform;
+	std::uint64_t now = 1000;
+	unison::Id main_id;
+	MainSide main_side;
+	unison::MainEngine main_engine;
+	std::unique_ptr<unison::MainSession> main_session;
+	FollowerSide follower_side;
+	unison::FollowerEngine follower_engine;
+	std::unique_ptr<unison::FollowerSession> follower_session;
+	unison::FollowerSettings settings;
+	unison::SyncCounts counts;
+	std::vector<std::string> log;
+	int fetches = 0;
+	int manifests = 0;
+	int most_prepares_in_a_step = 0;
+	bool approve_deletions = false;
+
+	World();
+	World(const World&) = delete;
+	World& operator=(const World&) = delete;
+
+	void connect();
+	void disconnect();
+	void reconfigure();
+	bool turn();
+	void run();
+	void settle();
+
+	void main_add(const std::string& name, std::vector<unison::Entry> entries);
+	void main_changed(const std::string& name);
+	void main_structure_changed();
+	void user_edit(const std::string& name, std::vector<unison::Entry> entries);
+	void user_rename(const std::string& name, const std::string& new_name);
+	void user_remove(const std::string& name);
+	void user_restore();
+	void answer_deletions(bool delete_them);
+	std::string mirrors_differ();
+};
+
+}

@@ -2,7 +2,9 @@
 param(
     [string[]]$Platforms = @('Win32', 'x64'),
     [switch]$Package,
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [string[]]$Only = @(),
+    [string]$TestFilter = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +16,8 @@ $logs = Join-Path $build 'logs'
 $sdk = Join-Path $root 'third_party\foobar2000-sdk'
 $sdkDefine = '/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR'
 $sizeLimit = 400KB
+$Only = @($Only | ForEach-Object { $_ -split '[,+]' } | Where-Object { $_ })
+$Platforms = @($Platforms | ForEach-Object { $_ -split '[,+]' } | Where-Object { $_ })
 $allowedImports = @(
     '^shared\.dll$', '^kernel32\.dll$', '^user32\.dll$', '^gdi32\.dll$', '^advapi32\.dll$', '^ole32\.dll$',
     '^oleaut32\.dll$', '^shell32\.dll$', '^shlwapi\.dll$', '^comctl32\.dll$', '^ws2_32\.dll$', '^bcrypt\.dll$',
@@ -89,11 +93,15 @@ function Build-Sdk($platform, $stamp) {
 function Build-Own($platform) {
     $projects = @(
         @{ name = 'unison_core'; path = 'src\core\unison_core.vcxproj' },
+        @{ name = 'unison_net'; path = 'src\net\unison_net.vcxproj' },
         @{ name = 'core_tests'; path = 'tests\core_tests\core_tests.vcxproj' },
+        @{ name = 'net_tests'; path = 'tests\net_tests\net_tests.vcxproj' },
         @{ name = 'foo_unison'; path = 'src\host\foo_unison.vcxproj' },
-        @{ name = 'foo_unison_testdriver'; path = 'tests\testdriver\foo_unison_testdriver.vcxproj' }
+        @{ name = 'foo_unison_testdriver'; path = 'tests\testdriver\foo_unison_testdriver.vcxproj' },
+        @{ name = 'unison_client'; path = 'tests\client\unison_client.vcxproj' }
     )
     foreach ($project in $projects) {
+        if ($Only.Count -gt 0 -and $Only -notcontains $project.name) { continue }
         Write-Step "$($project.name) $platform"
         $warnings = Invoke-MSBuild (Join-Path $root $project.path) $platform $project.name @("/p:UnisonBuildDir=$build/", '/t:Rebuild')
         $script:report += "$($project.name) $platform warnings $warnings"
@@ -122,16 +130,18 @@ function Test-Binary($platform) {
     $script:report += "foo_unison.dll $platform exports $($exports -join ', ')"
 }
 
-function Invoke-CoreTests($platform) {
-    $exe = Join-Path $build "bin\$platform\core_tests.exe"
-    $log = Join-Path $logs "core_tests-$platform.txt"
-    Write-Step "core tests $platform"
-    $output = @(& $exe)
+function Invoke-Tests($platform, $name) {
+    if ($Only.Count -gt 0 -and $Only -notcontains $name) { return }
+    $exe = Join-Path $build "bin\$platform\$name.exe"
+    $log = Join-Path $logs "$name-$platform.txt"
+    Write-Step "$name $platform"
+    $started = Get-Date
+    if ($TestFilter) { $output = @(& $exe $TestFilter) } else { $output = @(& $exe) }
     $code = $LASTEXITCODE
     Set-Content -Path $log -Value $output -Encoding utf8
     $output | Where-Object { $_ -notmatch '^ok ' } | Out-Host
-    if ($code -ne 0) { throw "core tests failed for $platform (exit $code), see $log" }
-    $script:report += "core_tests $platform " + ($output | Select-Object -Last 1)
+    if ($code -ne 0) { throw "$name failed for $platform (exit $code), see $log" }
+    $script:report += "$name $platform " + ($output | Select-Object -Last 1) + (' in {0:N0} s' -f ((Get-Date) - $started).TotalSeconds)
 }
 
 function Get-VersionText {
@@ -207,8 +217,11 @@ try {
     foreach ($platform in $Platforms) {
         Build-Sdk $platform $stamp
         Build-Own $platform
-        Test-Binary $platform
-        if (-not $SkipTests) { Invoke-CoreTests $platform }
+        if ($Only.Count -eq 0 -or $Only -contains 'foo_unison') { Test-Binary $platform }
+        if (-not $SkipTests) {
+            Invoke-Tests $platform 'core_tests'
+            Invoke-Tests $platform 'net_tests'
+        }
     }
     if ($Package) { New-Package }
     Set-Content -Path (Join-Path $build 'report.txt') -Value $report -Encoding utf8

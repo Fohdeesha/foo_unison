@@ -27,10 +27,26 @@
   <ItemGroup>
     <ClCompile Include="autosave_policy.cpp" />
     <ClCompile Include="bytes.cpp" />
+    <ClCompile Include="entry_codec.cpp" />
+    <ClCompile Include="follower_engine.cpp" />
+    <ClCompile Include="main_engine.cpp" />
+    <ClCompile Include="messages.cpp" />
+    <ClCompile Include="mirror.cpp" />
+    <ClCompile Include="model.cpp" />
+    <ClCompile Include="platform.cpp" />
+    <ClCompile Include="session.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="autosave_policy.h" />
     <ClInclude Include="bytes.h" />
+    <ClInclude Include="entry_codec.h" />
+    <ClInclude Include="follower_engine.h" />
+    <ClInclude Include="main_engine.h" />
+    <ClInclude Include="messages.h" />
+    <ClInclude Include="mirror.h" />
+    <ClInclude Include="model.h" />
+    <ClInclude Include="platform.h" />
+    <ClInclude Include="session.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

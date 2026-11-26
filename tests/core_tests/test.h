@@ -13,11 +13,23 @@ struct Registrar {
 
 void fail(const char* file, int line, const std::string& what);
 
+template <typename T>
+concept Printable = requires(std::ostream& out, const T& value) { out << value; };
+
+template <typename T>
+void describe(std::ostream& out, const T& value) {
+	if constexpr (Printable<T>) out << value;
+	else out << "a value that cannot be printed";
+}
+
 template <typename A, typename B>
 void check_equal(const A& a, const B& b, const char* a_text, const char* b_text, const char* file, int line) {
 	if (a == b) return;
 	std::ostringstream text;
-	text << a_text << " == " << b_text;
+	text << a_text << " == " << b_text << ": ";
+	describe(text, a);
+	text << " against ";
+	describe(text, b);
 	fail(file, line, text.str());
 }
 

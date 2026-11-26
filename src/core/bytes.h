@@ -14,6 +14,10 @@ using ByteView = std::span<const std::uint8_t>;
 
 inline constexpr std::size_t kMaxVarintBytes = 10;
 
+inline ByteView as_bytes(std::string_view text) {
+	return ByteView(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+}
+
 class ByteWriter {
 public:
 	ByteWriter() = default;
@@ -55,13 +59,16 @@ public:
 	std::size_t position() const { return m_pos; }
 	bool at_end() const { return m_pos == m_data.size(); }
 	bool failed() const { return m_failed; }
+	bool ran_out() const { return m_failed && m_ran_out; }
 
 private:
 	bool take(std::size_t count);
+	bool fail(bool out_of_data);
 
 	ByteView m_data;
 	std::size_t m_pos = 0;
 	bool m_failed = false;
+	bool m_ran_out = false;
 };
 
 std::size_t varint_size(std::uint64_t value);
