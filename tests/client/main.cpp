@@ -142,6 +142,34 @@ struct Wire {
 		}
 	}
 
+	template <typename A, typename B>
+	int take_either(A& a, B& b) {
+		for (std::size_t i = 0; i < events.size(); ++i) {
+			if (A* found = std::get_if<A>(&events[i])) {
+				a = std::move(*found);
+				events.erase(events.begin() + static_cast<std::ptrdiff_t>(i));
+				return 1;
+			}
+			if (B* found = std::get_if<B>(&events[i])) {
+				b = std::move(*found);
+				events.erase(events.begin() + static_cast<std::ptrdiff_t>(i));
+				return 2;
+			}
+		}
+		return 0;
+	}
+
+	template <typename A, typename B>
+	int wait_for_either(int timeout_ms, A& a, B& b) {
+		const std::uint64_t deadline = now_ms() + static_cast<std::uint64_t>(timeout_ms);
+		for (;;) {
+			const int taken = take_either(a, b);
+			if (taken != 0) return taken;
+			if (now_ms() >= deadline) return 0;
+			if (!pump(200)) return take_either(a, b);
+		}
+	}
+
 	std::string close_text() const {
 		for (const auto& event : events) {
 			if (const auto* closed = std::get_if<SessionClosed>(&event)) return std::string(describe(closed->reason)) + (closed->detail.empty() ? "" : " (" + closed->detail + ")");
@@ -228,12 +256,13 @@ int fetch(int argc, char** argv) {
 			return 6;
 		}
 		PlaylistReceived received;
-		if (!wire.wait_for(60000, received)) {
-			PlaylistGone gone;
-			if (wire.wait_for(10, gone)) {
-				out << "G\t" << index++ << "\t" << escape(entry.name) << "\n";
-				continue;
-			}
+		PlaylistGone gone;
+		const int answer = wire.wait_for_either(60000, received, gone);
+		if (answer == 2) {
+			out << "G\t" << index++ << "\t" << escape(entry.name) << "\n";
+			continue;
+		}
+		if (answer != 1) {
 			std::printf("result\tplaylist did not arrive\t%s\n", wire.close_text().c_str());
 			return 7;
 		}

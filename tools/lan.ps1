@@ -80,7 +80,7 @@ function Send-Text($target, $local, $remotePath) {
 }
 
 try {
-    $running = @((Get-Remote $follower '(Get-Process | Where-Object { $_.SessionId -ne 0 } | Select-Object -ExpandProperty Name | Sort-Object -Unique) -join ","') -join '' -split ',')
+    $running = @((Get-Remote $follower '(Get-Process | Where-Object { $_.SessionId -ne 0 } | Select-Object -ExpandProperty Name | Sort-Object -Unique) -join '';''') -join '' -split ';')
     $busy = @($running | Where-Object { $name = $_; @($busyPrograms | Where-Object { $name -like "$_*" }).Count -gt 0 })
     if ($busy.Count -gt 0) { throw "the second PC is in use ($($busy -join ', ') running); nothing was started there" }
     Write-Step "the second PC runs none of: $($busyPrograms -join ', ')"
@@ -149,7 +149,7 @@ try {
     Write-Host $_.ScriptStackTrace
 } finally {
     try {
-        $left = (Get-Remote $follower "Unregister-ScheduledTask -TaskName foo_unison-lan -Confirm:`$false -ErrorAction SilentlyContinue; Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object { `$_.Path -and `$_.Path.StartsWith('$far') } | Stop-Process -Force; Start-Sleep -Seconds 1; if (Test-Path $far) { Remove-Item $far -Recurse -Force }; ""folder left: `$(Test-Path $far); task left: `$([bool](Get-ScheduledTask -TaskName foo_unison-lan -ErrorAction SilentlyContinue))""") -join ' '
+        $left = (Get-Remote $follower "Unregister-ScheduledTask -TaskName foo_unison-lan -Confirm:`$false -ErrorAction SilentlyContinue; Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object { `$_.Path -and `$_.Path.StartsWith('$far') } | Stop-Process -Force; Start-Sleep -Seconds 1; if (Test-Path $far) { Remove-Item $far -Recurse -Force }; 'folder left: ' + (Test-Path $far) + '; task left: ' + [bool](Get-ScheduledTask -TaskName foo_unison-lan -ErrorAction SilentlyContinue)") -join ' '
         Write-Step "second PC cleaned up ($left)"
         if ($left -match 'True') { $failed = $true }
     } catch {

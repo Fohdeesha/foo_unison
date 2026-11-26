@@ -103,8 +103,11 @@ try {
     $seen = @{}
     $inStep = $false
     $difference = 'never compared'
+    $longestRound = 0
+    $rounds = 0
     while ($watch.Elapsed.TotalSeconds -lt 420 -and -not $inStep) {
         Start-Sleep -Seconds 2
+        $roundStarted = $watch.Elapsed.TotalSeconds
         $truth = Get-Truth
         if (-not $truth) { $difference = 'the main PC could not be read'; continue }
         $expected = Get-Keys $truth
@@ -125,7 +128,10 @@ try {
             }
         }
         if ($all -and $phases -eq 6) { $inStep = $true }
+        $rounds++
+        $longestRound = [math]::Max($longestRound, $watch.Elapsed.TotalSeconds - $roundStarted)
     }
+    Note ("{0} comparison rounds, the longest {1:N1} s: a phase is seen at most that long plus 2 s after the follower has it" -f $rounds, $longestRound)
     Assert-Rig $inStep "both followers hold exactly what the main PC shares after its six rounds of edits ($([math]::Round($watch.Elapsed.TotalSeconds)) s)$(if (-not $inStep) { ': ' + $difference })"
     foreach ($rig in $rigs) {
         $own = @((Read-Lists (Invoke-Driver $rig 'dump' @($mirrorProperty) 120)) | Where-Object { $_.Name -eq 'Mine' -and -not $_.Mirror })
