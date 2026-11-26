@@ -3,3 +3,4 @@
 *.ico binary
 *.fpl binary
 *.fb2k-component binary
+third_party/** -text
