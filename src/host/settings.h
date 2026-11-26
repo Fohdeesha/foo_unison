@@ -1,12 +1,58 @@
 #pragma once
 
 #include "core/autosave_policy.h"
+#include "core/model.h"
+
+#include <string>
+#include <vector>
 
 namespace unison::settings {
+
+enum class Role : std::uint32_t { off = 0, main = 1, follower = 2 };
+
+struct Sync {
+	Role role = Role::off;
+	std::string name;
+	std::uint16_t port = kDefaultPort;
+	std::string key;
+	std::string ignore_text;
+
+	friend bool operator==(const Sync&, const Sync&) = default;
+};
+
+struct Follow {
+	Id main_id;
+	std::string main_name;
+	std::string address;
+	bool deleted_mirrors_return = false;
+	bool read_tags = true;
+
+	friend bool operator==(const Follow&, const Follow&) = default;
+};
+
+struct NotWantedItem {
+	Id id;
+	std::string name;
+};
+
+inline constexpr const char* kDefaultIgnoreText = "Selection\r\nLibrary Viewer Selection";
+
+Follow follow();
+void set_follow(const Follow& value);
+std::vector<NotWantedItem> not_wanted();
+void set_not_wanted(const std::vector<NotWantedItem>& value);
 
 AutosaveSettings autosave();
 void set_autosave(const AutosaveSettings& value);
 
+Sync sync();
+void set_sync(const Sync& value);
+Sync sync_defaults();
+std::vector<std::string> ignore_names();
+
+Id instance_id();
+std::string computer_name();
+std::uint16_t discovery_port();
 bool verbose_log();
 
 }

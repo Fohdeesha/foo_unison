@@ -152,8 +152,11 @@ below, and foobar2000's tag-reading task for new tracks (8.3), which is short-li
 - **Timers** (autosave, the main PC's scan delay, retries) are kept by the network thread and fire on the main
   thread through the same hand-over.
 - no blocking call on the main thread: no `connect`, `send`, `recv`, no name lookup.
-- no single step may hold the main thread for long: one playlist is read or applied per step, then control returns
-  to the message loop; at most 4,000 handles are made per step (40,000 take about 118 ms).
+- no single step may hold the main thread for long: one playlist is read or applied per step; at most 4,000
+  handles are made per step (40,000 take about 118 ms). Steps run back to back for at most 8 ms plus the step in
+  progress; then the next one is started by a 1 ms timer of the network thread, so the message loop gets its turn
+  between slices. (Steps handed over one after another without that pause held the main thread for 0.2 s while
+  20,000 tracks were replaced.)
 - a hand-over can run while another component runs a modal loop. Every playlist change the component makes checks
   the result of the call; on refusal it stops and retries later.
 - playlist changes are never made from inside a playlist callback. Callbacks only set flags and start timers.
@@ -335,7 +338,8 @@ Then, for every mirror of this main PC whose id is not in the manifest: it was d
 - Once a question about deletions is open it stays open until it is answered or nothing is missing any more, even
   if fewer playlists are missing by then. An answer covers the playlists that were listed; ones that go missing
   afterwards are judged afresh.
-- With few mirrors the quarter rule asks about single deletions: one of three is more than a quarter.
+- With few mirrors the quarter rule asks about single deletions: one of three is more than a quarter. Jon, 2026-11-26:
+  "Keep asking".
 
 A playlist with an ignored name is never adopted, renamed, changed or deleted by the follower, whatever the main PC
 says.
@@ -356,7 +360,9 @@ says.
 - No undo point is made for these changes.
 - New entries whose tags are not known are queued and read 500 at a time, one batch at a time, with no window: the
   task from `metadb_io_v4::spawn_load_info` (there since 1.5) is started on the main thread, run on a worker made
-  with `fb2k::splitTask`, and finished on the main thread. Its abort flag is set at `initquit::on_quit`.
+  with `fb2k::splitTask`, and finished on the main thread. Its abort flag is set at `initquit::on_quit`. Tracks are
+  handed to it in batches of 500 without asking each handle whether its tags are known: on 2.26.3 that question
+  (`is_info_loaded`) cost 2.2 s of main thread per 20,000 new tracks; the load itself skips known ones.
   `load_info_async` is not used: it shows a "Processing Files" window whenever a batch takes over half a second. A
   setting turns tag reading off.
 - While the component changes playlists, a guard flag is set; callbacks seen under the guard are its own and are
@@ -408,6 +414,11 @@ settings page while any are open ("3 playlists are waiting for your decision"). 
 Until a choice is applied, that playlist is not touched and that id is not mirrored. The window is not modal and
 never opens from inside a callback.
 
+As built: one window, "Unison: playlists waiting for a decision", holds the clashes with their three choices, the
+deletion question of 8.7, and the "not mirrored on this PC" list with **Mirror again**. It opens from the
+**Decisions** button of the settings page and never by itself (Jon, 2026-11-26: "Only from the page"), so it
+cannot interrupt a fullscreen program; the page and the console say when a decision is waiting.
+
 ### 8.7 Many deletions at once
 
 A window: "The main PC removed N playlists: [names]. Delete them here too?" with **Delete them** and **Keep them**.
@@ -448,7 +459,7 @@ Stored as legacy `cfg_var` objects (target 80), one GUID each; seen to persist o
 | Ignore list, one name per line | Selection, Library Viewer Selection | page |
 | Followed main PC: id, name, last address | none | page (list + manual address) |
 | Deleted mirrors come back | off | page |
-| "Not wanted here" list | empty | page (list + Mirror again) |
+| "Not wanted here" list | empty | decisions window (list + Mirror again) |
 | Read tags of new tracks in the background | on | page |
 | Autosave on | on | page |
 | Autosave minutes | 5 | page |
@@ -477,10 +488,24 @@ These are requirements, checked in milestone 6.
 | Main PC, connected follower, idle | one ping and pong per 30 s |
 | Follower without a main PC | one small UDP datagram and one TCP attempt per 30 s |
 | Main PC after an edit | re-hash only the playlists that changed, once per 2 to 10 s of editing |
-| Any step on the main thread | under 20 ms for a 20,000-entry playlist |
+| Any step on the main thread | under 30 ms for a 20,000-entry playlist (first set at 20 ms; Jon accepted the measured 22 to 27 ms, 2026-11-26) |
 | Memory held while idle | under 1 MB beyond the DLL itself; no playlist copies kept |
 | Disk | only foobar2000's own saving: at exit, and by autosave under its rule |
 | DLL size | under 400 KB per architecture |
+
+Measured on the build VM, 2026-11-26 (scenario `budget`, foobar2000 1.6.20 and 2.26.3 x64, verbose log on):
+
+| What | Seen |
+|---|---|
+| Main PC and follower connected, two idle minutes | 0 ms of processor time each, no console line |
+| Main PC: reading and hashing one playlist of 20,000 tracks | 16 to 25 ms per step |
+| Follower: the step that replaces tracks in a mirror of 20,000 (one appended, one removed, all reversed) | 22 to 27 ms |
+| Follower: longest pause of the main thread while 20,000 tracks were replaced | 32 to 42 ms |
+| Follower: first sync of 120,000 tracks in 6 playlists | no step of 15 ms or more |
+| DLL | 321,536 bytes (Win32), 392,192 (x64) |
+
+The step that replaces tracks reads the mirror once (20,000 paths), hashes it and replaces the range; that is the
+22 to 27 ms.
 
 ## 12. When things go wrong
 
@@ -701,9 +726,10 @@ item says what it answered and what is still open.
 
 ## 19. Open, for Jon
 
-- The words shown for the two roles, and the component's display name. Asked before the settings page is built.
-- The first version number. Asked before the first packaged build.
+- (Answered 2026-11-26: "Unison"; Off, Main PC, Follower; first version 0.1.0.)
+- (Answered 2026-11-26: the decisions window opens only from the settings page; the quarter rule keeps asking
+  with few mirrors; the measured 22 to 27 ms step is accepted, section 11.)
 - The licence, and whether there is a GitHub repository.
-- Which machine may have its firewall switched on, and its firewall service disabled (that needs a restart), for
-  scenario 15, and when. All three known machines run with the firewall profiles off.
+- (Answered 2026-11-26: scenario 15 runs on the build VM, at a time agreed with its other users, and its firewall
+  state is put back afterwards.)
 - For the later push feature: the questions in section 17.

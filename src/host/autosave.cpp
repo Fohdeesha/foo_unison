@@ -3,7 +3,7 @@
 #include "core/autosave_policy.h"
 #include "host/autosave.h"
 #include "host/log.h"
-#include "host/message_window.h"
+#include "host/runtime.h"
 #include "host/settings.h"
 
 namespace unison::autosave {
@@ -61,10 +61,10 @@ void arm() {
 	if (!s.running) return;
 	const auto wait = s.policy.wait_ms(now_ms());
 	if (!wait) {
-		MessageWindow::instance().stop_timer(TimerId::autosave);
+		runtime::cancel_timer(runtime::Timer::autosave);
 		return;
 	}
-	MessageWindow::instance().start_timer(TimerId::autosave, (std::max)(*wait, kShortestWaitMs), &on_timer);
+	runtime::set_timer(runtime::Timer::autosave, (std::max)(*wait, kShortestWaitMs), &on_timer);
 }
 
 void sync_watcher() {
@@ -116,7 +116,7 @@ void start() {
 	State& s = state();
 	if (s.running) return;
 	s.applies = !core_version_info_v2::get()->test_version(2, 0, 0, 0) && !core_api::is_quiet_mode_enabled();
-	if (!s.applies) return;
+	if (!s.applies || !runtime::running()) return;
 	s.running = true;
 	s.policy.configure(settings::autosave(), now_ms());
 	sync_watcher();
@@ -127,7 +127,7 @@ void stop() {
 	State& s = state();
 	s.running = false;
 	s.watcher.reset();
-	MessageWindow::instance().stop_timer(TimerId::autosave);
+	runtime::cancel_timer(runtime::Timer::autosave);
 }
 
 void settings_changed() {
@@ -152,6 +152,7 @@ std::string status_text() {
 		if (core_api::is_quiet_mode_enabled()) return "Not used while foobar2000 runs in quiet mode.";
 		return "Not used here: foobar2000 2.x writes changes to disk by itself.";
 	}
+	if (!s.running) return "Not running: the background thread could not be started. The console has the reason.";
 	if (!s.policy.settings().enabled) return "Off. Playlist changes are written to disk only when foobar2000 closes.";
 	std::string text;
 	if (s.last_save_failed) {

@@ -1,7 +1,8 @@
 #include "host/pch.h"
 
 #include "host/autosave.h"
-#include "host/message_window.h"
+#include "host/roles.h"
+#include "host/runtime.h"
 #include "host/version.h"
 
 DECLARE_COMPONENT_VERSION(
@@ -19,12 +20,14 @@ namespace {
 class Lifetime : public initquit {
 public:
 	void on_init() override {
-		if (!MessageWindow::instance().create()) return;
+		if (!core_api::is_quiet_mode_enabled()) runtime::start();
 		autosave::start();
+		roles::start();
 	}
 	void on_quit() override {
+		roles::stop();
 		autosave::stop();
-		MessageWindow::instance().destroy();
+		runtime::stop();
 	}
 };
 

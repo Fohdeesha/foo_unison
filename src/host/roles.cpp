@@ -1,0 +1,92 @@
+#include "host/pch.h"
+
+#include "host/follower_role.h"
+#include "host/log.h"
+#include "host/main_role.h"
+#include "host/roles.h"
+#include "host/runtime.h"
+#include "host/settings.h"
+
+namespace unison::roles {
+
+namespace {
+
+struct Chosen {
+	settings::Sync sync;
+	Id followed;
+	std::string address;
+	bool deleted_mirrors_return = false;
+	bool read_tags = true;
+
+	friend bool operator==(const Chosen&, const Chosen&) = default;
+};
+
+bool g_started = false;
+Chosen g_running;
+std::string g_failure;
+
+Chosen chosen() {
+	Chosen value;
+	value.sync = settings::sync();
+	if (value.sync.role != settings::Role::follower) return value;
+	const settings::Follow follow = settings::follow();
+	value.followed = follow.main_id;
+	value.address = follow.address;
+	value.deleted_mirrors_return = follow.deleted_mirrors_return;
+	value.read_tags = follow.read_tags;
+	return value;
+}
+
+void stop_roles() {
+	main_role::stop();
+	follower_role::stop();
+}
+
+void run() {
+	g_failure.clear();
+	const settings::Role role = settings::sync().role;
+	try {
+		if (role == settings::Role::main) main_role::start();
+		else if (role == settings::Role::follower) follower_role::start();
+	} catch (const std::exception& error) {
+		g_failure = error.what();
+		log::line(std::string("the role could not be started: ") + error.what());
+		stop_roles();
+	}
+	g_running = chosen();
+}
+
+}
+
+void start() {
+	if (g_started || core_api::is_quiet_mode_enabled() || !runtime::running()) return;
+	g_started = true;
+	run();
+}
+
+void stop() {
+	if (!g_started) return;
+	g_started = false;
+	stop_roles();
+}
+
+void settings_changed() {
+	if (!g_started) return;
+	if (chosen() == g_running && g_failure.empty()) return;
+	stop_roles();
+	run();
+}
+
+void followed_main_learned() {
+	if (g_started) g_running = chosen();
+}
+
+std::string status_text() {
+	if (!g_started) return core_api::is_quiet_mode_enabled() ? "Not used while foobar2000 runs in quiet mode." : "Not running: the background thread could not be started. The console has the reason.";
+	if (!g_failure.empty()) return "Could not start: " + g_failure;
+	if (g_running.sync.role == settings::Role::main) return main_role::status_text();
+	if (g_running.sync.role == settings::Role::follower) return follower_role::status_text();
+	return "Off. This foobar2000 neither shares its playlists nor mirrors another PC's.";
+}
+
+}

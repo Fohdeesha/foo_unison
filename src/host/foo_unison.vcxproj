@@ -34,7 +34,7 @@
       <PrecompiledHeaderFile>host/pch.h</PrecompiledHeaderFile>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>unison_core.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>unison_net.lib;unison_core.lib;bcrypt.lib;ws2_32.lib;iphlpapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -42,19 +42,35 @@
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="autosave.cpp" />
+    <ClCompile Include="decisions.cpp" />
+    <ClCompile Include="follower_role.cpp" />
     <ClCompile Include="log.cpp" />
     <ClCompile Include="main.cpp" />
-    <ClCompile Include="message_window.cpp" />
+    <ClCompile Include="main_role.cpp" />
+    <ClCompile Include="platform_win.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="playlists.cpp" />
     <ClCompile Include="preferences.cpp" />
+    <ClCompile Include="roles.cpp" />
+    <ClCompile Include="runtime.cpp" />
     <ClCompile Include="settings.cpp" />
+    <ClCompile Include="tag_loader.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="autosave.h" />
+    <ClInclude Include="decisions.h" />
+    <ClInclude Include="follower_role.h" />
     <ClInclude Include="log.h" />
-    <ClInclude Include="message_window.h" />
+    <ClInclude Include="main_role.h" />
     <ClInclude Include="pch.h" />
+    <ClInclude Include="platform_win.h" />
+    <ClInclude Include="playlists.h" />
     <ClInclude Include="resource.h" />
+    <ClInclude Include="roles.h" />
+    <ClInclude Include="runtime.h" />
     <ClInclude Include="settings.h" />
+    <ClInclude Include="tag_loader.h" />
     <ClInclude Include="version.h" />
   </ItemGroup>
   <ItemGroup>

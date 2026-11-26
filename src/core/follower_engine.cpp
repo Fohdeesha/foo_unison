@@ -284,9 +284,9 @@ void FollowerEngine::resolve_deletions(bool delete_them, const std::vector<Id>& 
 	}
 }
 
-FollowerEngine::SplitResult FollowerEngine::ensure_split(const Found& found) {
+FollowerEngine::SplitResult FollowerEngine::ensure_split(const Found& found, std::vector<Entry>* current) {
 	MirrorTag tag = *found.info.tag;
-	const std::vector<Entry> entries = m_host.entries(found.index);
+	std::vector<Entry> entries = m_host.entries(found.index);
 	const ContentHash hash = content_hash(m_platform, entries);
 	const bool renamed = found.info.name != tag.applied_name;
 	bool edited = hash != tag.applied_hash;
@@ -297,6 +297,7 @@ FollowerEngine::SplitResult FollowerEngine::ensure_split(const Found& found) {
 			tag.split_hash.reset();
 			m_host.set_tag(found.index, &tag);
 		}
+		if (current) *current = std::move(entries);
 		return SplitResult::clean;
 	}
 	const MirrorTag before = tag;
@@ -354,13 +355,26 @@ void FollowerEngine::verify_step() {
 
 void FollowerEngine::apply_step() {
 	Arrived& arrived = *m_arrived;
+	if (arrived.prepared && arrived.prepared_count < arrived.planned.inserted) {
+		m_last_step = "making tracks for a mirror";
+		const std::size_t count = (std::min)(kPrepareChunk, arrived.planned.inserted - arrived.prepared_count);
+		const std::span<const Entry> chunk(arrived.entries.data() + arrived.planned.first + arrived.prepared_count, count);
+		if (m_host.prepare(chunk)) {
+			arrived.prepared_count += count;
+			return;
+		}
+		m_host.discard_prepared();
+		arrived.prepared = false;
+		arrived.prepared_count = 0;
+	}
 	const auto found = find_mirror(arrived.id);
 	if (!found || ignored(found->info.name)) {
 		m_host.discard_prepared();
 		m_arrived.reset();
 		return;
 	}
-	const SplitResult split = ensure_split(*found);
+	std::vector<Entry> current;
+	const SplitResult split = ensure_split(*found, &current);
 	if (split == SplitResult::failed) {
 		m_host.discard_prepared();
 		m_arrived.reset();
@@ -373,7 +387,6 @@ void FollowerEngine::apply_step() {
 		return;
 	}
 	MirrorTag tag = *m_host.describe(found->index).tag;
-	const std::vector<Entry> current = m_host.entries(found->index);
 	const ContentDifference wanted = difference(current, arrived.entries);
 	if (wanted.removed == 0 && wanted.inserted == 0) {
 		m_host.discard_prepared();
@@ -394,6 +407,7 @@ void FollowerEngine::apply_step() {
 		arrived.prepared_count = 0;
 	}
 	if (arrived.prepared_count < wanted.inserted) {
+		m_last_step = "making tracks for a mirror";
 		const std::size_t count = (std::min)(kPrepareChunk, wanted.inserted - arrived.prepared_count);
 		const std::span<const Entry> chunk(arrived.entries.data() + wanted.first + arrived.prepared_count, count);
 		if (!m_host.prepare(chunk)) {
@@ -406,6 +420,7 @@ void FollowerEngine::apply_step() {
 		if (arrived.prepared_count < wanted.inserted) return;
 		if (wanted.inserted > kPrepareChunk) return;
 	}
+	m_last_step = "replacing tracks in a mirror";
 	const MirrorTag before = tag;
 	tag.needs_content = true;
 	tag.split_hash.reset();
@@ -618,19 +633,25 @@ void FollowerEngine::pass_step() {
 }
 
 bool FollowerEngine::step() {
+	m_last_step = "nothing";
 	if (m_arrived) {
+		m_last_step = "comparing a mirror with what arrived";
 		apply_step();
 	} else if (m_edit_due && !m_edited.empty()) {
+		m_last_step = "keeping a local edit";
 		split_step();
 	} else if (!m_unverified.empty()) {
+		m_last_step = "checking a mirror";
 		verify_step();
 	} else if (m_phase != Phase::idle) {
+		m_last_step = "going through the playlist list";
 		pass_step();
 	} else if (m_pass_requested && m_connected && m_manifest) {
 		m_pass_requested = false;
 		m_delete_queue.clear();
 		m_phase = Phase::normalize;
 	} else if (!m_delete_queue.empty()) {
+		m_last_step = "deleting a mirror";
 		delete_step();
 	}
 	return has_work();

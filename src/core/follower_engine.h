@@ -92,6 +92,7 @@ public:
 	const std::vector<NotWanted>& not_wanted() const { return m_not_wanted; }
 	std::size_t mirror_count();
 	bool is_connected() const { return m_connected; }
+	const char* last_step() const { return m_last_step; }
 
 private:
 	enum class Phase { idle, normalize, entries, deletions };
@@ -125,7 +126,7 @@ private:
 	void refused(const char* what, const std::string& name);
 	void split_failed(const Id& id);
 
-	SplitResult ensure_split(const Found& found);
+	SplitResult ensure_split(const Found& found, std::vector<Entry>* current = nullptr);
 	void apply_step();
 	void split_step();
 	void verify_step();
@@ -169,6 +170,7 @@ private:
 
 	SyncCounts m_counts;
 	std::vector<std::string> m_log;
+	const char* m_last_step = "nothing";
 };
 
 }

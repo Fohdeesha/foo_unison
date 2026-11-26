@@ -5,8 +5,10 @@
 #include <SDK/advconfig_impl.h>
 #include <SDK/coreDarkMode.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>

@@ -1,9 +1,15 @@
 #include "host/pch.h"
 
 #include "host/autosave.h"
+#include "host/decisions.h"
+#include "host/follower_role.h"
+#include "host/platform_win.h"
 #include "host/resource.h"
+#include "host/roles.h"
+#include "host/runtime.h"
 #include "host/settings.h"
 #include "host/version.h"
+#include "net/finder.h"
 
 namespace unison {
 
@@ -13,6 +19,27 @@ constexpr GUID guid_preferences_page = {0x478e4c81, 0x075a, 0x4232, {0x80, 0x8a,
 constexpr UINT_PTR kStatusTimer = 1;
 constexpr UINT kStatusIntervalMs = 2000;
 
+struct Shown {
+	settings::Sync sync;
+	settings::Follow follow;
+	AutosaveSettings autosave;
+
+	friend bool operator==(const Shown&, const Shown&) = default;
+};
+
+std::string without_default_port(const std::string& address) {
+	const std::string suffix = ":" + std::to_string(kDefaultPort);
+	if (address.size() > suffix.size() && address.compare(address.size() - suffix.size(), suffix.size(), suffix) == 0) return address.substr(0, address.size() - suffix.size());
+	return address;
+}
+
+struct Choice {
+	Id id;
+	std::string name;
+	std::string address;
+	std::string label;
+};
+
 class PageInstance : public preferences_page_instance {
 public:
 	PageInstance(HWND parent, preferences_page_callback::ptr callback) : m_callback(callback) {
@@ -20,12 +47,13 @@ public:
 	}
 
 	~PageInstance() {
+		m_finder.reset();
 		if (m_window) DestroyWindow(m_window);
 	}
 
 	t_uint32 get_state() override {
 		t_uint32 result = preferences_state::resettable | preferences_state::dark_mode_supported;
-		if (m_window && shown() != settings::autosave()) result |= preferences_state::changed;
+		if (m_window && !(shown() == stored())) result |= preferences_state::changed;
 		return result;
 	}
 
@@ -35,21 +63,31 @@ public:
 
 	void apply() override {
 		if (!m_window) return;
-		const AutosaveSettings value = shown();
-		settings::set_autosave(value);
+		const Shown value = shown();
+		settings::set_sync(value.sync);
+		settings::set_follow(value.follow);
+		settings::set_autosave(value.autosave);
 		autosave::settings_changed();
-		show(value);
+		roles::settings_changed();
+		show(stored());
 		show_status();
 		m_callback->on_state_changed();
 	}
 
 	void reset() override {
 		if (!m_window) return;
-		show(AutosaveSettings());
+		Shown defaults;
+		defaults.sync = settings::sync_defaults();
+		show(defaults);
+		m_follow_touched = true;
 		m_callback->on_state_changed();
 	}
 
 private:
+	static Shown stored() {
+		return Shown{settings::sync(), settings::follow(), settings::autosave()};
+	}
+
 	static INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
 		if (message == WM_INITDIALOG) {
 			SetWindowLongPtrW(window, DWLP_USER, l);
@@ -79,16 +117,61 @@ private:
 
 	void on_init() {
 		m_dark.AddDialogWithControls(m_window);
+		for (const wchar_t* role : {L"Off", L"Main PC", L"Follower"}) SendDlgItemMessageW(m_window, IDC_SYNC_ROLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(role));
+		SendDlgItemMessageW(m_window, IDC_SYNC_NAME, EM_SETLIMITTEXT, 60, 0);
+		SendDlgItemMessageW(m_window, IDC_SYNC_PORT, EM_SETLIMITTEXT, 5, 0);
+		SendDlgItemMessageW(m_window, IDC_SYNC_KEY, EM_SETLIMITTEXT, 60, 0);
+		SendDlgItemMessageW(m_window, IDC_SYNC_IGNORE, EM_SETLIMITTEXT, 4000, 0);
+		SendDlgItemMessageW(m_window, IDC_FOLLOW_ADDRESS, EM_SETLIMITTEXT, 60, 0);
 		SendDlgItemMessageW(m_window, IDC_AUTOSAVE_DELAY, EM_SETLIMITTEXT, 4, 0);
 		SendDlgItemMessageW(m_window, IDC_AUTOSAVE_FALLBACK, EM_SETLIMITTEXT, 4, 0);
-		show(settings::autosave());
+		show(stored());
 		show_status();
 		SetTimer(m_window, kStatusTimer, kStatusIntervalMs, nullptr);
 	}
 
 	void on_command(WORD control, WORD code) {
 		if (m_loading) return;
-		const bool edited = (control == IDC_AUTOSAVE_ENABLED && code == BN_CLICKED) || ((control == IDC_AUTOSAVE_DELAY || control == IDC_AUTOSAVE_FALLBACK) && code == EN_CHANGE);
+		bool edited = false;
+		switch (control) {
+		case IDC_AUTOSAVE_ENABLED: edited = code == BN_CLICKED; break;
+		case IDC_SYNC_ROLE:
+			edited = code == CBN_SELCHANGE;
+			if (edited && role_shown() == settings::Role::follower && m_choices.size() <= 1) search();
+			break;
+		case IDC_AUTOSAVE_DELAY:
+		case IDC_AUTOSAVE_FALLBACK:
+		case IDC_SYNC_NAME:
+		case IDC_SYNC_PORT:
+		case IDC_SYNC_KEY:
+		case IDC_SYNC_IGNORE: edited = code == EN_CHANGE; break;
+		case IDC_FOLLOW_MAIN:
+			edited = code == CBN_SELCHANGE;
+			if (edited) on_choice_picked();
+			break;
+		case IDC_FOLLOW_ADDRESS:
+			edited = code == EN_CHANGE;
+			if (edited) on_address_typed();
+			break;
+		case IDC_FOLLOW_RETURN:
+		case IDC_FOLLOW_TAGS:
+			edited = code == BN_CLICKED;
+			if (edited) m_follow_touched = true;
+			break;
+		case IDC_FOLLOW_REFRESH:
+			if (code == BN_CLICKED) search();
+			break;
+		case IDC_SYNC_NOW:
+			if (code == BN_CLICKED) {
+				follower_role::sync_now();
+				show_status();
+			}
+			break;
+		case IDC_SYNC_DECISIONS:
+			if (code == BN_CLICKED) decisions::show();
+			break;
+		default: break;
+		}
 		if (!edited) return;
 		enable_controls();
 		m_callback->on_state_changed();
@@ -100,21 +183,156 @@ private:
 		return valid ? value : when_empty;
 	}
 
-	AutosaveSettings shown() const {
-		AutosaveSettings value;
-		value.enabled = IsDlgButtonChecked(m_window, IDC_AUTOSAVE_ENABLED) == BST_CHECKED;
-		value.delay_minutes = number_in(IDC_AUTOSAVE_DELAY, kAutosaveMinDelayMinutes);
-		value.fallback_minutes = number_in(IDC_AUTOSAVE_FALLBACK, 0);
-		return sanitized(value);
+	std::string text_in(int control) const {
+		pfc::string8 text;
+		uGetDlgItemText(m_window, static_cast<UINT>(control), text);
+		return text.get_ptr();
 	}
 
-	void show(const AutosaveSettings& value) {
+	settings::Role role_shown() const {
+		const LRESULT role = SendDlgItemMessageW(m_window, IDC_SYNC_ROLE, CB_GETCURSEL, 0, 0);
+		return role == 1 ? settings::Role::main : role == 2 ? settings::Role::follower : settings::Role::off;
+	}
+
+	std::size_t choice_shown() const {
+		const LRESULT index = SendDlgItemMessageW(m_window, IDC_FOLLOW_MAIN, CB_GETCURSEL, 0, 0);
+		return index >= 0 && static_cast<std::size_t>(index) < m_choices.size() ? static_cast<std::size_t>(index) : 0;
+	}
+
+	Shown shown() const {
+		Shown value;
+		value.sync.role = role_shown();
+		value.sync.name = text_in(IDC_SYNC_NAME);
+		if (value.sync.name.empty()) value.sync.name = settings::computer_name();
+		const std::uint32_t port = number_in(IDC_SYNC_PORT, kDefaultPort);
+		value.sync.port = port >= 1 && port <= 65535 ? static_cast<std::uint16_t>(port) : kDefaultPort;
+		value.sync.key = text_in(IDC_SYNC_KEY);
+		value.sync.ignore_text = text_in(IDC_SYNC_IGNORE);
+		if (!m_choices.empty()) {
+			const Choice& choice = m_choices[choice_shown()];
+			value.follow.main_id = choice.id;
+			if (!choice.id.is_zero()) value.follow.main_name = choice.name;
+		}
+		value.follow.address = text_in(IDC_FOLLOW_ADDRESS);
+		value.follow.deleted_mirrors_return = IsDlgButtonChecked(m_window, IDC_FOLLOW_RETURN) == BST_CHECKED;
+		value.follow.read_tags = IsDlgButtonChecked(m_window, IDC_FOLLOW_TAGS) == BST_CHECKED;
+		value.autosave.enabled = IsDlgButtonChecked(m_window, IDC_AUTOSAVE_ENABLED) == BST_CHECKED;
+		value.autosave.delay_minutes = number_in(IDC_AUTOSAVE_DELAY, kAutosaveMinDelayMinutes);
+		value.autosave.fallback_minutes = number_in(IDC_AUTOSAVE_FALLBACK, 0);
+		value.autosave = sanitized(value.autosave);
+		return value;
+	}
+
+	void show(const Shown& value) {
 		m_loading = true;
-		CheckDlgButton(m_window, IDC_AUTOSAVE_ENABLED, value.enabled ? BST_CHECKED : BST_UNCHECKED);
-		SetDlgItemInt(m_window, IDC_AUTOSAVE_DELAY, value.delay_minutes, FALSE);
-		SetDlgItemInt(m_window, IDC_AUTOSAVE_FALLBACK, value.fallback_minutes, FALSE);
+		const int role = value.sync.role == settings::Role::main ? 1 : value.sync.role == settings::Role::follower ? 2 : 0;
+		SendDlgItemMessageW(m_window, IDC_SYNC_ROLE, CB_SETCURSEL, static_cast<WPARAM>(role), 0);
+		uSetDlgItemText(m_window, IDC_SYNC_NAME, value.sync.name.c_str());
+		SetDlgItemInt(m_window, IDC_SYNC_PORT, value.sync.port, FALSE);
+		uSetDlgItemText(m_window, IDC_SYNC_KEY, value.sync.key.c_str());
+		uSetDlgItemText(m_window, IDC_SYNC_IGNORE, value.sync.ignore_text.c_str());
+		CheckDlgButton(m_window, IDC_AUTOSAVE_ENABLED, value.autosave.enabled ? BST_CHECKED : BST_UNCHECKED);
+		SetDlgItemInt(m_window, IDC_AUTOSAVE_DELAY, value.autosave.delay_minutes, FALSE);
+		SetDlgItemInt(m_window, IDC_AUTOSAVE_FALLBACK, value.autosave.fallback_minutes, FALSE);
 		m_loading = false;
+		show_follow(value.follow);
 		enable_controls();
+	}
+
+	void show_follow(const settings::Follow& follow) {
+		m_loading = true;
+		uSetDlgItemText(m_window, IDC_FOLLOW_ADDRESS, follow.address.c_str());
+		CheckDlgButton(m_window, IDC_FOLLOW_RETURN, follow.deleted_mirrors_return ? BST_CHECKED : BST_UNCHECKED);
+		CheckDlgButton(m_window, IDC_FOLLOW_TAGS, follow.read_tags ? BST_CHECKED : BST_UNCHECKED);
+		m_loading = false;
+		m_known = follow;
+		list_choices(follow.main_id);
+		m_follow_loaded = follow;
+		m_follow_touched = false;
+	}
+
+	void list_choices(const Id& selected) {
+		m_choices.clear();
+		Choice any;
+		any.label = "Whichever main PC answers at the address below";
+		m_choices.push_back(any);
+		if (!m_known.main_id.is_zero()) {
+			Choice known;
+			known.id = m_known.main_id;
+			known.name = m_known.main_name;
+			known.address = m_known.address;
+			known.label = m_known.main_name + (m_known.address.empty() ? std::string() : ", last at " + without_default_port(m_known.address));
+			m_choices.push_back(known);
+		}
+		for (const net::FoundMain& found : m_found) {
+			const std::string label = found.name + " at " + without_default_port(found.address) + (found.key_required ? " (key needed)" : "");
+			const auto same = std::find_if(m_choices.begin(), m_choices.end(), [&found](const Choice& choice) { return choice.id == found.id; });
+			if (same != m_choices.end()) {
+				same->address = found.address;
+				same->label = label;
+				continue;
+			}
+			Choice choice;
+			choice.id = found.id;
+			choice.name = found.name;
+			choice.address = found.address;
+			choice.label = label;
+			m_choices.push_back(choice);
+		}
+		m_loading = true;
+		SendDlgItemMessageW(m_window, IDC_FOLLOW_MAIN, CB_RESETCONTENT, 0, 0);
+		std::size_t pick = 0;
+		for (std::size_t i = 0; i < m_choices.size(); ++i) {
+			const pfc::stringcvt::string_wide_from_utf8 wide(m_choices[i].label.c_str());
+			SendDlgItemMessageW(m_window, IDC_FOLLOW_MAIN, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide.get_ptr()));
+			if (!selected.is_zero() && m_choices[i].id == selected) pick = i;
+		}
+		SendDlgItemMessageW(m_window, IDC_FOLLOW_MAIN, CB_SETCURSEL, pick, 0);
+		m_loading = false;
+	}
+
+	void on_choice_picked() {
+		m_follow_touched = true;
+		const Choice& choice = m_choices[choice_shown()];
+		if (choice.id.is_zero() || choice.address.empty()) return;
+		m_loading = true;
+		uSetDlgItemText(m_window, IDC_FOLLOW_ADDRESS, choice.address.c_str());
+		m_loading = false;
+	}
+
+	void on_address_typed() {
+		m_follow_touched = true;
+		const std::size_t index = choice_shown();
+		if (index == 0 || m_choices[index].address == text_in(IDC_FOLLOW_ADDRESS)) return;
+		m_loading = true;
+		SendDlgItemMessageW(m_window, IDC_FOLLOW_MAIN, CB_SETCURSEL, 0, 0);
+		m_loading = false;
+	}
+
+	void search() {
+		if (m_searching || !runtime::running()) return;
+		if (!m_finder) m_finder = std::make_unique<net::Finder>(runtime::reactor(), windows_platform());
+		m_searching = true;
+		m_search_note.clear();
+		uSetDlgItemText(m_window, IDC_FOLLOW_REFRESH, "Searching");
+		EnableWindow(GetDlgItem(m_window, IDC_FOLLOW_REFRESH), FALSE);
+		m_finder->query(settings::discovery_port(), [this](std::vector<net::FoundMain> found, std::string error) { on_found(std::move(found), error); });
+	}
+
+	void on_found(std::vector<net::FoundMain> found, const std::string& error) {
+		m_searching = false;
+		if (!m_window) return;
+		uSetDlgItemText(m_window, IDC_FOLLOW_REFRESH, "Search");
+		EnableWindow(GetDlgItem(m_window, IDC_FOLLOW_REFRESH), TRUE);
+		const Id own = settings::instance_id();
+		found.erase(std::remove_if(found.begin(), found.end(), [&own](const net::FoundMain& entry) { return entry.id == own; }), found.end());
+		m_found = std::move(found);
+		const Id selected = m_choices.empty() ? Id() : m_choices[choice_shown()].id;
+		list_choices(selected);
+		if (!error.empty()) m_search_note = "The search failed: " + error + ".";
+		else if (m_found.empty()) m_search_note = "The search found no main PC on this network.";
+		else m_search_note = "The search found " + std::to_string(m_found.size()) + (m_found.size() == 1 ? " main PC." : " main PCs.");
+		show_status();
 	}
 
 	void enable_controls() {
@@ -124,20 +342,51 @@ private:
 		for (int control : {IDC_AUTOSAVE_DELAY_LABEL, IDC_AUTOSAVE_DELAY, IDC_AUTOSAVE_FALLBACK_LABEL, IDC_AUTOSAVE_FALLBACK}) {
 			EnableWindow(GetDlgItem(m_window, control), on);
 		}
+		const settings::Role role = role_shown();
+		for (int control : {IDC_SYNC_PORT_LABEL, IDC_SYNC_PORT}) {
+			ShowWindow(GetDlgItem(m_window, control), role == settings::Role::main ? SW_SHOW : SW_HIDE);
+		}
+		for (int control : {IDC_FOLLOW_MAIN_LABEL, IDC_FOLLOW_MAIN, IDC_FOLLOW_REFRESH, IDC_FOLLOW_ADDRESS_LABEL, IDC_FOLLOW_ADDRESS, IDC_FOLLOW_RETURN, IDC_FOLLOW_TAGS, IDC_SYNC_NOW, IDC_SYNC_DECISIONS}) {
+			ShowWindow(GetDlgItem(m_window, control), role == settings::Role::follower ? SW_SHOW : SW_HIDE);
+		}
+		EnableWindow(GetDlgItem(m_window, IDC_SYNC_NOW), follower_role::running());
+		EnableWindow(GetDlgItem(m_window, IDC_SYNC_DECISIONS), follower_role::running());
+	}
+
+	void show_text(int control, const std::string& text, std::string& last) {
+		if (text == last) return;
+		last = text;
+		uSetDlgItemText(m_window, static_cast<UINT>(control), text.c_str());
 	}
 
 	void show_status() {
 		if (!m_window) return;
-		const std::wstring text = pfc::stringcvt::string_wide_from_utf8(autosave::status_text().c_str()).get_ptr();
-		if (text == m_status) return;
-		m_status = text;
-		SetDlgItemTextW(m_window, IDC_AUTOSAVE_STATUS, text.c_str());
+		const settings::Follow follow = settings::follow();
+		if (!(follow == m_follow_loaded) && !m_follow_touched) {
+			show_follow(follow);
+			m_callback->on_state_changed();
+		}
+		std::string status = roles::status_text();
+		if (!m_search_note.empty() && role_shown() == settings::Role::follower) status += " " + m_search_note;
+		show_text(IDC_SYNC_STATUS, status, m_sync_status);
+		show_text(IDC_AUTOSAVE_STATUS, autosave::status_text(), m_autosave_status);
+		EnableWindow(GetDlgItem(m_window, IDC_SYNC_NOW), follower_role::running());
+		EnableWindow(GetDlgItem(m_window, IDC_SYNC_DECISIONS), follower_role::running());
 	}
 
 	const preferences_page_callback::ptr m_callback;
 	HWND m_window = nullptr;
 	bool m_loading = false;
-	std::wstring m_status;
+	bool m_searching = false;
+	bool m_follow_touched = false;
+	settings::Follow m_follow_loaded;
+	settings::Follow m_known;
+	std::vector<net::FoundMain> m_found;
+	std::vector<Choice> m_choices;
+	std::unique_ptr<net::Finder> m_finder;
+	std::string m_search_note;
+	std::string m_sync_status = "\x01";
+	std::string m_autosave_status = "\x01";
 	fb2k::CCoreDarkModeHooks m_dark;
 };
 

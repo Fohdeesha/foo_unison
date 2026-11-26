@@ -1,5 +1,7 @@
 #include "host/pch.h"
 
+#include "core/mirror.h"
+#include "host/platform_win.h"
 #include "host/settings.h"
 #include "host/version.h"
 
@@ -12,13 +14,45 @@ constexpr GUID guid_autosave_delay = {0xd9f270d4, 0xf8e9, 0x4c2c, {0x9c, 0x8b, 0
 constexpr GUID guid_autosave_fallback = {0xfaad94b6, 0x8f18, 0x4327, {0xbd, 0x82, 0x78, 0x3b, 0xa8, 0x11, 0xec, 0x9b}};
 constexpr GUID guid_advanced_branch = {0xbda736fc, 0x7d59, 0x495e, {0xaf, 0x2b, 0x2c, 0x6f, 0x81, 0x9c, 0x5a, 0x95}};
 constexpr GUID guid_verbose_log = {0x7df7d1c7, 0x817a, 0x48c9, {0xa4, 0x6e, 0x56, 0xa2, 0x1f, 0xce, 0x0a, 0x0b}};
+constexpr GUID guid_role = {0x15a0fade, 0xf40d, 0x4c80, {0x88, 0x98, 0x17, 0x20, 0xf4, 0x6a, 0x03, 0xfd}};
+constexpr GUID guid_name = {0xf18a0d41, 0xa720, 0x494c, {0xac, 0x3c, 0x3b, 0x9a, 0x6c, 0xd7, 0xa5, 0xfd}};
+constexpr GUID guid_port = {0xa8e90a79, 0xbe22, 0x4e30, {0x96, 0xeb, 0xe1, 0x19, 0xa4, 0x91, 0x2d, 0x44}};
+constexpr GUID guid_key = {0x3c4e16c2, 0x7729, 0x432e, {0xa1, 0x71, 0xef, 0x3f, 0x7f, 0xa4, 0x8e, 0x2b}};
+constexpr GUID guid_ignore = {0xc7411531, 0x0a3f, 0x4e94, {0x8c, 0x3c, 0x02, 0x4d, 0xbc, 0x8f, 0x57, 0xa8}};
+constexpr GUID guid_instance = {0x77e10d20, 0x0557, 0x4372, {0x81, 0x24, 0xde, 0xc3, 0x2a, 0x4e, 0xd5, 0x49}};
+constexpr GUID guid_discovery_port = {0xc91161d2, 0x9627, 0x4c22, {0xb6, 0x75, 0xe2, 0xed, 0xc1, 0xb0, 0x2d, 0x68}};
+constexpr GUID guid_follow_id = {0x8f1c9e64, 0x723f, 0x449c, {0xac, 0x97, 0x10, 0x25, 0x96, 0xcf, 0xc8, 0xee}};
+constexpr GUID guid_follow_name = {0xfc00ab51, 0x06f7, 0x4c07, {0x9e, 0x9a, 0x39, 0x5c, 0x51, 0x69, 0xd2, 0x9f}};
+constexpr GUID guid_follow_address = {0xf010a921, 0xae2f, 0x46af, {0xbf, 0xc7, 0xf2, 0xf4, 0x42, 0xd9, 0x96, 0xa7}};
+constexpr GUID guid_mirrors_return = {0x4624822d, 0x786e, 0x4e83, {0xa5, 0x66, 0x78, 0x09, 0x35, 0x8a, 0x71, 0xfc}};
+constexpr GUID guid_read_tags = {0x72a015c9, 0xc501, 0x436c, {0x93, 0xc6, 0x60, 0x24, 0x6b, 0xec, 0x47, 0x24}};
+constexpr GUID guid_not_wanted = {0xdaafaabf, 0x73ed, 0x425b, {0x89, 0xc3, 0x93, 0x8e, 0xdc, 0x5d, 0x09, 0xea}};
 
 cfg_bool cfg_autosave_enabled(guid_autosave_enabled, true);
 cfg_uint cfg_autosave_delay(guid_autosave_delay, kAutosaveDefaultDelayMinutes);
 cfg_uint cfg_autosave_fallback(guid_autosave_fallback, kAutosaveDefaultFallbackMinutes);
+cfg_uint cfg_role(guid_role, 0);
+cfg_string cfg_name(guid_name, "");
+cfg_uint cfg_port(guid_port, kDefaultPort);
+cfg_string cfg_key(guid_key, "");
+cfg_string cfg_ignore(guid_ignore, kDefaultIgnoreText);
+cfg_string cfg_instance(guid_instance, "");
+cfg_string cfg_follow_id(guid_follow_id, "");
+cfg_string cfg_follow_name(guid_follow_name, "");
+cfg_string cfg_follow_address(guid_follow_address, "");
+cfg_bool cfg_mirrors_return(guid_mirrors_return, false);
+cfg_bool cfg_read_tags(guid_read_tags, true);
+cfg_string cfg_not_wanted(guid_not_wanted, "");
 
 advconfig_branch_factory advanced_branch(UNISON_DISPLAY_NAME, guid_advanced_branch, advconfig_branch::guid_branch_tools, 0);
 advconfig_checkbox_factory advanced_verbose_log("Write every sync and save step to the console", guid_verbose_log, guid_advanced_branch, 0, false);
+advconfig_integer_factory advanced_discovery_port("UDP port for finding the main PC (the same on every PC)", guid_discovery_port, guid_advanced_branch, 1, kDefaultPort, 1, 65535);
+
+std::string limited(const char* text, std::size_t limit) {
+	std::string result = text ? text : "";
+	if (result.size() > limit) result.resize(limit);
+	return result;
+}
 
 }
 
@@ -35,6 +69,100 @@ void set_autosave(const AutosaveSettings& value) {
 	cfg_autosave_enabled = clean.enabled;
 	cfg_autosave_delay = clean.delay_minutes;
 	cfg_autosave_fallback = clean.fallback_minutes;
+}
+
+std::string computer_name() {
+	wchar_t buffer[MAX_COMPUTERNAME_LENGTH + 1] = {};
+	DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+	if (!GetComputerNameW(buffer, &size) || size == 0) return "foobar2000";
+	return pfc::stringcvt::string_utf8_from_wide(buffer).get_ptr();
+}
+
+Sync sync_defaults() {
+	Sync value;
+	value.name = computer_name();
+	value.ignore_text = kDefaultIgnoreText;
+	return value;
+}
+
+Sync sync() {
+	Sync value;
+	const std::uint32_t role = cfg_role.get();
+	value.role = role == 1 ? Role::main : role == 2 ? Role::follower : Role::off;
+	value.name = limited(cfg_name.get_ptr(), 200);
+	if (value.name.empty()) value.name = computer_name();
+	const std::uint32_t port = cfg_port.get();
+	value.port = port >= 1 && port <= 65535 ? static_cast<std::uint16_t>(port) : kDefaultPort;
+	value.key = limited(cfg_key.get_ptr(), 200);
+	value.ignore_text = limited(cfg_ignore.get_ptr(), 16000);
+	return value;
+}
+
+void set_sync(const Sync& value) {
+	cfg_role = static_cast<std::uint32_t>(value.role);
+	cfg_name = limited(value.name.c_str(), 200).c_str();
+	cfg_port = value.port == 0 ? kDefaultPort : value.port;
+	cfg_key = limited(value.key.c_str(), 200).c_str();
+	cfg_ignore = limited(value.ignore_text.c_str(), 16000).c_str();
+}
+
+Follow follow() {
+	Follow value;
+	if (!from_hex(cfg_follow_id.get_ptr(), value.main_id.bytes)) value.main_id = Id();
+	value.main_name = limited(cfg_follow_name.get_ptr(), kMaxNameBytes);
+	value.address = limited(cfg_follow_address.get_ptr(), 300);
+	value.deleted_mirrors_return = cfg_mirrors_return.get();
+	value.read_tags = cfg_read_tags.get();
+	return value;
+}
+
+void set_follow(const Follow& value) {
+	cfg_follow_id = value.main_id.is_zero() ? "" : to_hex(value.main_id.view()).c_str();
+	cfg_follow_name = limited(value.main_name.c_str(), kMaxNameBytes).c_str();
+	cfg_follow_address = limited(value.address.c_str(), 300).c_str();
+	cfg_mirrors_return = value.deleted_mirrors_return;
+	cfg_read_tags = value.read_tags;
+}
+
+std::vector<NotWantedItem> not_wanted() {
+	std::vector<NotWantedItem> result;
+	for (const std::string& line : split_lines(cfg_not_wanted.get_ptr())) {
+		NotWantedItem item;
+		if (line.size() < 32 || !from_hex(std::string_view(line).substr(0, 32), item.id.bytes) || item.id.is_zero()) continue;
+		if (line.size() > 33) item.name = line.substr(33);
+		result.push_back(std::move(item));
+	}
+	return result;
+}
+
+void set_not_wanted(const std::vector<NotWantedItem>& value) {
+	std::string text;
+	for (const NotWantedItem& item : value) {
+		std::string name = item.name;
+		for (char& c : name) {
+			if (c == '\r' || c == '\n') c = ' ';
+		}
+		text += to_hex(item.id.view()) + " " + name + "\r\n";
+	}
+	cfg_not_wanted = text.c_str();
+}
+
+std::vector<std::string> ignore_names() {
+	return split_lines(cfg_ignore.get_ptr());
+}
+
+Id instance_id() {
+	Id id;
+	const std::string stored = cfg_instance.get_ptr();
+	if (from_hex(stored, id.bytes) && !id.is_zero()) return id;
+	id = random_id(windows_platform());
+	cfg_instance = to_hex(id.view()).c_str();
+	return id;
+}
+
+std::uint16_t discovery_port() {
+	const std::uint64_t port = advanced_discovery_port.get();
+	return port >= 1 && port <= 65535 ? static_cast<std::uint16_t>(port) : kDefaultPort;
 }
 
 bool verbose_log() {

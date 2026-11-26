@@ -30,6 +30,12 @@ const wchar_t* const kModalTitle = L"unison-testdriver-modal";
 std::filesystem::path g_folder;
 UINT_PTR g_poll_timer = 0;
 UINT_PTR g_modal_timer = 0;
+SRWLOCK g_console_lock = SRWLOCK_INIT;
+std::vector<std::string> g_console_lines;
+UINT_PTR g_stall_timer = 0;
+double g_stall_last = 0;
+double g_stall_longest = 0;
+long long g_stall_ticks = 0;
 bool g_busy = false;
 int g_modal_depth = 0;
 std::vector<std::string> g_events;
@@ -117,6 +123,13 @@ std::string milliseconds(double value) {
 	char text[64];
 	sprintf_s(text, "%.2f", value);
 	return text;
+}
+
+void CALLBACK stall_tick(HWND, UINT, UINT_PTR, DWORD) {
+	const double now = now_ms();
+	if (g_stall_last > 0 && now - g_stall_last > g_stall_longest) g_stall_longest = now - g_stall_last;
+	g_stall_last = now;
+	++g_stall_ticks;
 }
 
 const std::string& arg(const Args& args, size_t index) {
@@ -774,6 +787,10 @@ std::map<std::string, Handler> make_handlers() {
 		out += std::string("returned\t") + (result ? "1" : "0") + "\tms\t" + milliseconds(now_ms() - start) + "\tmodal_depth\t" + number(g_modal_depth) + "\n";
 	};
 
+	handlers["autoplaylist"] = [](const Args& args, std::string&) {
+		autoplaylist_manager::get()->add_client_simple(arg(args, 1).c_str(), "", playlist_arg(args, 0), 0);
+	};
+
 	handlers["preferences"] = [](const Args& args, std::string&) {
 		const GUID page = guid_arg(args, 0);
 		fb2k::inMainThread([page] {
@@ -815,6 +832,46 @@ std::map<std::string, Handler> make_handlers() {
 		} else {
 			for (const std::string& line : g_events) out += line + "\n";
 			g_events.clear();
+		}
+	};
+
+	handlers["console"] = [](const Args& args, std::string& out) {
+		AcquireSRWLockExclusive(&g_console_lock);
+		const std::vector<std::string> lines = g_console_lines;
+		if (!args.empty() && args[0] == "clear") g_console_lines.clear();
+		ReleaseSRWLockExclusive(&g_console_lock);
+		for (const std::string& line : lines) out += "L\t" + escape(line.c_str()) + "\n";
+		out += "count\t" + number(static_cast<long long>(lines.size())) + "\n";
+	};
+
+	handlers["advconfig"] = [](const Args& args, std::string& out) {
+		const GUID wanted = guid_arg(args, 0);
+		const bool state = arg(args, 1) == "1";
+		for (auto entry : advconfig_entry::enumerate()) {
+			if (entry->get_guid() != wanted) continue;
+			advconfig_entry_checkbox::ptr box;
+			if (!entry->cast(box)) throw std::runtime_error("that advanced setting is not a checkbox");
+			box->set_state(state);
+			out += "set\n";
+			return;
+		}
+		throw std::runtime_error("no such advanced setting");
+	};
+
+	handlers["stall"] = [](const Args& args, std::string& out) {
+		const std::string mode = args.empty() ? "read" : args[0];
+		if (mode == "start") {
+			if (g_stall_timer) KillTimer(nullptr, g_stall_timer);
+			g_stall_last = 0;
+			g_stall_longest = 0;
+			g_stall_ticks = 0;
+			g_stall_timer = SetTimer(nullptr, 0, 10, &stall_tick);
+			return;
+		}
+		out += "longest_ms\t" + milliseconds(g_stall_longest) + "\tticks\t" + number(g_stall_ticks) + "\n";
+		if (mode == "stop" && g_stall_timer) {
+			KillTimer(nullptr, g_stall_timer);
+			g_stall_timer = 0;
 		}
 	};
 
@@ -931,5 +988,18 @@ public:
 };
 
 FB2K_SERVICE_FACTORY(driver_initquit);
+
+class console_capture : public console_receiver {
+public:
+	void print(const char* message, t_size length) override {
+		const std::string line(message, pfc::strlen_max(message, length));
+		if (line.find("Unison") == std::string::npos) return;
+		AcquireSRWLockExclusive(&g_console_lock);
+		if (g_console_lines.size() < 20000) g_console_lines.push_back(line);
+		ReleaseSRWLockExclusive(&g_console_lock);
+	}
+};
+
+FB2K_SERVICE_FACTORY(console_capture);
 
 }

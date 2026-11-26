@@ -26,6 +26,7 @@ public static class RigWindows {
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr device, uint flags);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect { public int Left, Top, Right, Bottom; }
@@ -149,6 +150,40 @@ public static class RigWindows {
 
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
 
+    public static bool SelectChoice(uint process, string titlePart, int id, int index) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero || !IsWindowEnabled(control)) return false;
+        SendMessage(control, 0x014E, new IntPtr(index), IntPtr.Zero);
+        SendMessage(GetParent(control), 0x0111, new IntPtr((id & 0xFFFF) | (1 << 16)), control);
+        return true;
+    }
+
+    public static int SelectedChoice(uint process, string titlePart, int id) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero) return -2;
+        return (int)SendMessage(control, 0x0147, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    }
+
+    public static int ChoiceCount(uint process, string titlePart, int id) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero) return -1;
+        return (int)SendMessage(control, 0x0146, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    }
+
+    public static bool SelectListItem(uint process, string titlePart, int id, int index) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero) return false;
+        SendMessage(control, 0x0186, new IntPtr(index), IntPtr.Zero);
+        SendMessage(GetParent(control), 0x0111, new IntPtr((id & 0xFFFF) | (1 << 16)), control);
+        return true;
+    }
+
+    public static int ListCount(uint process, string titlePart, int id) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero) return -1;
+        return (int)SendMessage(control, 0x018B, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    }
+
     public static bool SetChecked(uint process, string titlePart, int id, bool value) {
         var control = FindControl(process, titlePart, id);
         if (control == IntPtr.Zero || !IsWindowEnabled(control)) return false;
@@ -176,6 +211,16 @@ public static class RigWindows {
             if (string.Equals(Class(window), className, StringComparison.OrdinalIgnoreCase)) count++;
         }
         return count;
+    }
+
+    public static int[] Bounds(IntPtr window) {
+        Rect rect;
+        if (!GetWindowRect(window, out rect)) return new int[0];
+        return new int[] { rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top };
+    }
+
+    public static bool Print(IntPtr window, IntPtr device) {
+        return PrintWindow(window, device, 2);
     }
 
     public static bool Activate(uint process, string titlePart) {
@@ -251,6 +296,166 @@ function Invoke-RigButton {
     return $false
 }
 
+$script:root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$script:pageGuid = '478E4C81-075A-4232-808A-20D3DB2FA4D7'
+$script:pageWindow = 'Preferences'
+
+function Wait-RigUntil {
+    param([scriptblock]$Condition, [double]$TimeoutSeconds = 10)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        if (& $Condition) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
+
+function Open-UnisonPage {
+    param($Rig)
+    [void](Invoke-Driver $Rig 'preferences' @($script:pageGuid))
+    $id = [uint32]$Rig.Process.Id
+    $window = $script:pageWindow
+    return (Wait-RigUntil { [RigWindows]::FindControl($id, $window, 1001) -ne [IntPtr]::Zero })
+}
+
+function Close-UnisonPage {
+    param($Rig)
+    [void](Invoke-RigButton $Rig $script:pageWindow 'Cancel')
+    $id = [uint32]$Rig.Process.Id
+    $window = $script:pageWindow
+    return (Wait-RigUntil { [RigWindows]::FindWindow($id, $window) -eq [IntPtr]::Zero } 5)
+}
+
+function Push-RigApply {
+    param($Rig)
+    $window = $script:pageWindow
+    $pressed = Wait-RigUntil { Invoke-RigButton $Rig $window 'Apply' } 5
+    Start-Sleep -Milliseconds 400
+    return $pressed
+}
+
+function Get-PageText {
+    param($Rig, [int]$Id)
+    return [RigWindows]::ControlText([uint32]$Rig.Process.Id, $script:pageWindow, $Id)
+}
+
+function Set-PageText {
+    param($Rig, [int]$Id, [string]$Text)
+    return [RigWindows]::SetControlText([uint32]$Rig.Process.Id, $script:pageWindow, $Id, $Text)
+}
+
+function Set-PageChoice {
+    param($Rig, [int]$Id, [int]$Index)
+    return [RigWindows]::SelectChoice([uint32]$Rig.Process.Id, $script:pageWindow, $Id, $Index)
+}
+
+function Get-PageChoice {
+    param($Rig, [int]$Id)
+    return [RigWindows]::SelectedChoice([uint32]$Rig.Process.Id, $script:pageWindow, $Id)
+}
+
+function Invoke-Client {
+    param([string[]]$Arguments, [string]$Platform = 'x64')
+    $exe = Join-Path $script:root "build\bin\$Platform\unison_client.exe"
+    $output = @(& $exe @Arguments)
+    return ,@($output | ForEach-Object { "$_" })
+}
+
+function Start-Client {
+    param([string[]]$Arguments, [string]$OutFile, [string]$Platform = 'x64')
+    $exe = Join-Path $script:root "build\bin\$Platform\unison_client.exe"
+    return (Start-Process $exe -ArgumentList $Arguments -RedirectStandardOutput $OutFile -WindowStyle Hidden -PassThru)
+}
+
+function Get-PageChoiceCount {
+    param($Rig, [int]$Id)
+    return [RigWindows]::ChoiceCount([uint32]$Rig.Process.Id, $script:pageWindow, $Id)
+}
+
+function Push-PageButton {
+    param($Rig, [int]$Id)
+    return [RigWindows]::ClickControl([uint32]$Rig.Process.Id, $script:pageWindow, $Id)
+}
+
+function Get-WindowText {
+    param($Rig, [string]$Title, [int]$Id)
+    return [RigWindows]::ControlText([uint32]$Rig.Process.Id, $Title, $Id)
+}
+
+function Get-ListCount {
+    param($Rig, [string]$Title, [int]$Id)
+    return [RigWindows]::ListCount([uint32]$Rig.Process.Id, $Title, $Id)
+}
+
+function Select-ListItem {
+    param($Rig, [string]$Title, [int]$Id, [int]$Index)
+    return [RigWindows]::SelectListItem([uint32]$Rig.Process.Id, $Title, $Id, $Index)
+}
+
+function Push-WindowButton {
+    param($Rig, [string]$Title, [int]$Id)
+    return [RigWindows]::ClickControl([uint32]$Rig.Process.Id, $Title, $Id)
+}
+
+function Read-RigLines {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return ,@() }
+    $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $reader = New-Object IO.StreamReader($stream)
+        $text = $reader.ReadToEnd()
+    } finally {
+        $stream.Dispose()
+    }
+    return ,@($text -split "`r?`n" | Where-Object { $_ -ne '' })
+}
+
+function Get-ClientValue {
+    param([string[]]$Lines, [string]$Name)
+    foreach ($line in $Lines) {
+        foreach ($part in ($line -split "`t")) {
+            if ($part.StartsWith("$Name=")) { return $part.Substring($Name.Length + 1) }
+        }
+    }
+    return $null
+}
+
+function Read-DumpPlaylists {
+    param([string[]]$Lines)
+    $lists = New-Object System.Collections.Generic.List[object]
+    $current = $null
+    foreach ($line in $Lines) {
+        if ($line.StartsWith("P`t")) {
+            $parts = $line -split "`t"
+            $current = [pscustomobject]@{ Name = $parts[2]; Count = [int]$parts[3]; Extra = @($parts[4..($parts.Count - 1)]); Entries = New-Object System.Collections.Generic.List[string] }
+            $lists.Add($current)
+        } elseif ($line.StartsWith("E`t") -and $current) {
+            $current.Entries.Add($line)
+        }
+    }
+    return ,$lists.ToArray()
+}
+
+function Compare-DumpPlaylists {
+    param($Expected, $Actual)
+    if ($Expected.Count -ne $Actual.Count) { return "expected $($Expected.Count) playlists, found $($Actual.Count)" }
+    for ($i = 0; $i -lt $Expected.Count; $i++) {
+        if ($Expected[$i].Name -cne $Actual[$i].Name) { return "playlist $i is '$($Actual[$i].Name)', expected '$($Expected[$i].Name)'" }
+        if ($Expected[$i].Entries.Count -ne $Actual[$i].Entries.Count) { return "'$($Expected[$i].Name)' has $($Actual[$i].Entries.Count) entries, expected $($Expected[$i].Entries.Count)" }
+        if (($Expected[$i].Entries -join "`n") -cne ($Actual[$i].Entries -join "`n")) { return "'$($Expected[$i].Name)' differs in its entries" }
+    }
+    return ''
+}
+
+function Get-RigProfileState {
+    param($Rig)
+    $state = @{}
+    Get-ChildItem $Rig.Profile -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike '*\unison-testdriver\*' -and $_.Name -ne 'running' } | ForEach-Object {
+        $state[$_.FullName.Substring($Rig.Profile.Length + 1)] = "$($_.Length)|$($_.LastWriteTimeUtc.Ticks)"
+    }
+    return $state
+}
+
 function Close-RigFirstRunDialog {
     param($Rig, [int]$TimeoutSeconds = 5)
     $title = 'Quick Appearance Setup'
@@ -308,6 +513,26 @@ function Save-RigScreenshot {
         $bitmap.Dispose()
     } catch {
         Write-Rig "screenshot failed: $($_.Exception.Message)"
+    }
+}
+
+function Save-RigWindowShot {
+    param($Rig, [string]$Title, [string]$Path)
+    try {
+        $window = [RigWindows]::FindWindow([uint32]$Rig.Process.Id, $Title)
+        if ($window -eq [IntPtr]::Zero) { Write-Rig "no window '$Title' to picture"; return }
+        $bounds = [RigWindows]::Bounds($window)
+        if ($bounds.Count -ne 4 -or $bounds[2] -le 0 -or $bounds[3] -le 0) { return }
+        $bitmap = New-Object System.Drawing.Bitmap $bounds[2], $bounds[3]
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $device = $graphics.GetHdc()
+        [void][RigWindows]::Print($window, $device)
+        $graphics.ReleaseHdc($device)
+        $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+        $graphics.Dispose()
+        $bitmap.Dispose()
+    } catch {
+        Write-Rig "window picture failed: $($_.Exception.Message)"
     }
 }
 
