@@ -8,6 +8,7 @@ param(
     [string]$RigArguments = '',
     [int]$RigTimeoutSeconds = 600,
     [switch]$Clean,
+    [switch]$Quiet,
     [string]$VmHost = '192.168.1.93',
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\egm-vm-testing.key'),
     [string]$LockFolder = 'C:\work\LOCKS',
@@ -33,7 +34,11 @@ function Write-Step($text) {
 }
 
 function Invoke-Remote($command) {
-    & ssh @sshOptions $target $command | Out-Host
+    if ($Quiet) {
+        & ssh @sshOptions $target $command | Where-Object { $_ -match 'FAIL|RESULT|TIMEOUT|finished|warning|error|tests, |leftover|^----|note:' } | Out-Host
+    } else {
+        & ssh @sshOptions $target $command | Out-Host
+    }
     return $LASTEXITCODE
 }
 

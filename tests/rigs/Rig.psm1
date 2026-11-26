@@ -1,16 +1,192 @@
 Set-StrictMode -Version 2
 
 $script:logFile = $null
+$script:detailFile = $null
 $script:failures = 0
 $script:sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+
+$script:windowCode = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class RigWindows {
+    delegate bool EnumProc(IntPtr window, IntPtr parameter);
+
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr parameter);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int capacity);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int Left, Top, Right, Bottom; }
+
+    static string Text(IntPtr window) {
+        var text = new StringBuilder(512);
+        GetWindowText(window, text, text.Capacity);
+        return text.ToString();
+    }
+
+    static string Class(IntPtr window) {
+        var text = new StringBuilder(256);
+        GetClassName(window, text, text.Capacity);
+        return text.ToString();
+    }
+
+    public static List<IntPtr> TopLevel(uint process) {
+        var found = new List<IntPtr>();
+        EnumWindows((window, parameter) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == process && IsWindowVisible(window)) found.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    static List<IntPtr> Children(IntPtr parent) {
+        var found = new List<IntPtr>();
+        EnumChildWindows(parent, (window, parameter) => { found.Add(window); return true; }, IntPtr.Zero);
+        return found;
+    }
+
+    public static List<string> Describe(uint process, bool withChildren) {
+        var lines = new List<string>();
+        foreach (var window in TopLevel(process)) {
+            Rect rect;
+            GetWindowRect(window, out rect);
+            lines.Add(string.Format("window {0:X} class={1} title=[{2}] rect={3},{4},{5},{6}", window.ToInt64(), Class(window), Text(window), rect.Left, rect.Top, rect.Right, rect.Bottom));
+            if (!withChildren) continue;
+            foreach (var child in Children(window)) {
+                if (!IsWindowVisible(child)) continue;
+                var text = Text(child);
+                if (text.Length == 0) continue;
+                lines.Add(string.Format("    child {0:X} class={1} id={2} enabled={3} text=[{4}]", child.ToInt64(), Class(child), GetDlgCtrlID(child), IsWindowEnabled(child) ? 1 : 0, text.Replace("\r", " ").Replace("\n", " ")));
+            }
+        }
+        return lines;
+    }
+
+    public static IntPtr FindWindow(uint process, string titlePart) {
+        foreach (var window in TopLevel(process)) {
+            if (Text(window).IndexOf(titlePart, StringComparison.OrdinalIgnoreCase) >= 0) return window;
+        }
+        return IntPtr.Zero;
+    }
+
+    public static IntPtr FindChild(IntPtr parent, string className, string text) {
+        foreach (var child in Children(parent)) {
+            if (!IsWindowVisible(child)) continue;
+            if (className.Length > 0 && !string.Equals(Class(child), className, StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.Equals(Text(child).Replace("&", ""), text, StringComparison.OrdinalIgnoreCase)) return child;
+        }
+        return IntPtr.Zero;
+    }
+
+    public static bool ClickButton(uint process, string titlePart, string buttonText) {
+        var window = FindWindow(process, titlePart);
+        if (window == IntPtr.Zero) return false;
+        var button = FindChild(window, "Button", buttonText);
+        if (button == IntPtr.Zero || !IsWindowEnabled(button)) return false;
+        PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+        return true;
+    }
+
+    public static bool CloseWindow(uint process, string titlePart) {
+        var window = FindWindow(process, titlePart);
+        if (window == IntPtr.Zero) return false;
+        PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero);
+        return true;
+    }
+
+    public static bool Activate(uint process, string titlePart) {
+        var window = FindWindow(process, titlePart);
+        return window != IntPtr.Zero && SetForegroundWindow(window);
+    }
+}
+'@
 
 function Start-RigRun {
     param([string]$Out)
     New-Item -ItemType Directory -Force $Out | Out-Null
     $script:logFile = Join-Path $Out 'rig.log'
+    $script:detailFile = Join-Path $Out 'rig-detail.log'
     $script:failures = 0
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
+    if (-not ('RigWindows' -as [type])) { Add-Type -TypeDefinition $script:windowCode }
+}
+
+function Get-RigProcessIds {
+    param($Rig)
+    return ,@(Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -eq $Rig.Exe } | ForEach-Object { [uint32]$_.Id })
+}
+
+function Write-RigDetail {
+    param([string]$Text)
+    $line = '{0} {1}' -f (Get-Date -Format 'HH:mm:ss.fff'), $Text
+    [IO.File]::AppendAllText($script:detailFile, $line + "`r`n", (New-Object Text.UTF8Encoding $false))
+}
+
+function Write-RigWindows {
+    param($Rig, [string]$Label)
+    Write-RigDetail "windows ($Label):"
+    $titles = @()
+    foreach ($id in (Get-RigProcessIds $Rig)) {
+        foreach ($line in [RigWindows]::Describe($id, $true)) {
+            Write-RigDetail "  [$id] $line"
+            if ($line -match '^window .* title=\[(.*)\] rect=') { $titles += $Matches[1] }
+        }
+    }
+    Write-Rig "  windows ($Label): $($titles -join ' | ')"
+}
+
+function Get-RigDialogTitles {
+    param($Rig)
+    $titles = @()
+    foreach ($id in (Get-RigProcessIds $Rig)) {
+        foreach ($line in [RigWindows]::Describe($id, $false)) {
+            if ($line -match '^window .* class=#32770 title=\[(.*)\] rect=') { $titles += $Matches[1] }
+        }
+    }
+    return ,$titles
+}
+
+function Wait-RigWindow {
+    param($Rig, [string]$TitlePart, [int]$TimeoutSeconds = 15)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        foreach ($id in (Get-RigProcessIds $Rig)) {
+            if ([RigWindows]::FindWindow($id, $TitlePart) -ne [IntPtr]::Zero) { return $id }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    return 0
+}
+
+function Invoke-RigButton {
+    param($Rig, [string]$TitlePart, [string]$Button)
+    foreach ($id in (Get-RigProcessIds $Rig)) {
+        if ([RigWindows]::ClickButton($id, $TitlePart, $Button)) { return $true }
+    }
+    return $false
+}
+
+function Close-RigWindow {
+    param($Rig, [string]$TitlePart)
+    foreach ($id in (Get-RigProcessIds $Rig)) {
+        if ([RigWindows]::CloseWindow($id, $TitlePart)) { return $true }
+    }
+    return $false
 }
 
 function Write-Rig {
