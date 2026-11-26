@@ -774,6 +774,13 @@ std::map<std::string, Handler> make_handlers() {
 		out += std::string("returned\t") + (result ? "1" : "0") + "\tms\t" + milliseconds(now_ms() - start) + "\tmodal_depth\t" + number(g_modal_depth) + "\n";
 	};
 
+	handlers["preferences"] = [](const Args& args, std::string&) {
+		const GUID page = guid_arg(args, 0);
+		fb2k::inMainThread([page] {
+			ui_control::get()->show_preferences(page);
+		});
+	};
+
 	handlers["mainmenu"] = [](const Args& args, std::string& out) {
 		const bool result = standard_commands::run_main(guid_arg(args, 0));
 		out += std::string("returned\t") + (result ? "1" : "0") + "\n";

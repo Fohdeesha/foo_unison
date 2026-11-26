@@ -41,10 +41,20 @@
     <ClCompile Include="pch.cpp">
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="autosave.cpp" />
+    <ClCompile Include="log.cpp" />
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="message_window.cpp" />
+    <ClCompile Include="preferences.cpp" />
+    <ClCompile Include="settings.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="autosave.h" />
+    <ClInclude Include="log.h" />
+    <ClInclude Include="message_window.h" />
     <ClInclude Include="pch.h" />
+    <ClInclude Include="resource.h" />
+    <ClInclude Include="settings.h" />
     <ClInclude Include="version.h" />
   </ItemGroup>
   <ItemGroup>

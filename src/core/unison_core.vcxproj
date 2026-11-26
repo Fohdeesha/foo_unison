@@ -25,9 +25,11 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <Import Project="..\..\tools\msbuild\unison.props" />
   <ItemGroup>
+    <ClCompile Include="autosave_policy.cpp" />
     <ClCompile Include="bytes.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="autosave_policy.h" />
     <ClInclude Include="bytes.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

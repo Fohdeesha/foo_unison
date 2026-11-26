@@ -94,6 +94,8 @@ reference folder `extras/sdk-probe/` (not part of the repository); `extras/RESEA
 | `load_info_async` with the background, delayed-window and no-error flags shows a "Processing Files" window once a call runs longer than about half a second, on both generations. `op_flag_silent` (2.x only) shows none; the task from `metadb_io_v4::spawn_load_info` run on a worker shows none on either | 6,000 files, 1.3 to 1.9 s, window titles polled |
 | The core's own generated playlist is named "Library Viewer Selection" in 1.6.20 and 2.26.3; "Selection" comes from foo_facets | strings in the binaries |
 | 1.6.20's default interface has no "Duplicate playlist"; 2.26.3's has | strings in the binaries |
+| On 1.6.20, Apply in Preferences writes the configuration to disk but not the playlists: a setting applied there survived a kill, a playlist made after it did not | autosave scenario |
+| Each `main_saveconfig()` on 1.6.20 rewrites `playlists-v1.4\index.dat`, `library\filters`, `library\folders`, `theme.fth` and `version.txt` even when nothing changed, and the playlist files that changed | profile files compared before and after |
 | A package is installed with `foobar2000.exe /addcomponent <file>`; only the DLL for the running architecture is extracted, to `user-components\foo_unison` or `user-components-x64\foo_unison` in the profile | install scenario |
 
 Jon's own 1.x profile (read only, 2026-11-26): 112 playlists, 8.9 MB of playlist files, the largest 3.6 MB; one

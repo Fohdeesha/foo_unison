@@ -108,6 +108,62 @@ public static class RigWindows {
         return true;
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, string l);
+
+    public static IntPtr FindControl(uint process, string titlePart, int id) {
+        var window = FindWindow(process, titlePart);
+        if (window == IntPtr.Zero) return IntPtr.Zero;
+        foreach (var child in Children(window)) {
+            if (GetDlgCtrlID(child) == id && IsWindowVisible(child)) return child;
+        }
+        return IntPtr.Zero;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, StringBuilder l);
+
+    public static string ControlText(uint process, string titlePart, int id) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero) return null;
+        var text = new StringBuilder(1024);
+        SendMessage(control, 0x000D, new IntPtr(text.Capacity), text);
+        return text.ToString();
+    }
+
+    public static bool SetControlText(uint process, string titlePart, int id, string text) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero || !IsWindowEnabled(control)) return false;
+        SendMessage(control, 0x000C, IntPtr.Zero, text);
+        return true;
+    }
+
+    public static bool ControlEnabled(uint process, string titlePart, int id) {
+        var control = FindControl(process, titlePart, id);
+        return control != IntPtr.Zero && IsWindowEnabled(control);
+    }
+
+    public static int ControlChecked(uint process, string titlePart, int id) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero) return -1;
+        return (int)SendMessage(control, 0x00F0, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    }
+
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
+
+    public static bool SetChecked(uint process, string titlePart, int id, bool value) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero || !IsWindowEnabled(control)) return false;
+        SendMessage(control, 0x00F1, new IntPtr(value ? 1 : 0), IntPtr.Zero);
+        SendMessage(GetParent(control), 0x0111, new IntPtr(id & 0xFFFF), control);
+        return true;
+    }
+
+    public static bool ClickControl(uint process, string titlePart, int id) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero || !IsWindowEnabled(control)) return false;
+        SendMessage(control, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+        return true;
+    }
+
     public static bool Post(uint process, string titlePart, uint message, long w, long l) {
         var window = FindWindow(process, titlePart);
         if (window == IntPtr.Zero) return false;
