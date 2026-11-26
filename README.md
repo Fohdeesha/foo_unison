@@ -4,7 +4,20 @@ A foobar2000 component that keeps playlists in step between several PCs. One foo
 
 ## Status
 
-Designed, not built yet. The design and the build plan are in [docs/PLAN.md](docs/PLAN.md).
+Being built, milestone by milestone, from the design and build plan in [docs/PLAN.md](docs/PLAN.md). So far the
+component only loads and shows its name and version; it does not sync anything yet.
+
+## Building
+
+Needs Visual Studio 2022 Build Tools with the C++ x86 and x64 toolsets. The foobar2000 SDK is in the repository
+under `third_party/`.
+
+```
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Package
+```
+
+This builds the SDK libraries, the component for 32-bit and 64-bit and the tests, runs the tests, and writes
+`build\package\foo_unison.fb2k-component` with the debug symbols beside it in `build\package\pdb`.
 
 ## What it will do
 

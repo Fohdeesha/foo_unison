@@ -431,9 +431,13 @@ src/host/            component entry, settings, playlist host, callbacks, socket
 tests/core_tests/    console program, own small test runner
 tests/testdriver/    foo_unison_testdriver: a test-only component that performs scripted playlist edits and dumps
                      playlists to a file; never packaged
-tests/rigs/          PowerShell scenarios that set up portable installs and drive them
-tools/build.ps1      builds SDK libraries, core, component (Win32 and x64), tests; packages
-tools/vm.ps1         sends a commit to the build VM, builds and tests there, brings results back
+tests/rigs/          PowerShell scenarios that set up portable installs and drive them; Rig.psm1 holds what they share
+tools/build.ps1      builds SDK libraries, core, component (Win32 and x64), tests; checks the DLL's size, imports
+                     and export; packages
+tools/vm.ps1         sends a commit or the working tree to the build VM, builds and runs scenarios there under the
+                     machine locks, brings results back to build/vm/<task>/
+tools/desktop-task.ps1   runs one scenario in the VM's logged-in desktop session and waits for its result
+tools/msbuild/       the compiler and linker settings every project of ours imports
 third_party/foobar2000-sdk/   SDK 2026-10-01 as shipped plus the one edit below
 docs/PLAN.md         this file
 ```
