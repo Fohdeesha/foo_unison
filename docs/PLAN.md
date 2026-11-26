@@ -51,7 +51,7 @@ Not planned: syncing other foobar2000 settings, syncing over the internet, trans
 | 16 | Many mirrors deleted at once | Pause and ask: if one update would delete 5 or more mirrors, or more than a quarter of them. |
 | 17 | Autosave default | On, 5 minutes, on any 1.x install whatever its role. |
 | 18 | After a split | foobar2000 switches to the local copy. |
-| 19 | Two-machine tests | A second Windows VM exists. Its address was not given yet. |
+| 19 | Two-machine tests | A second test PC is available and scripts can be run on it. It is a PC in real use with its own foobar2000, which is never touched. |
 
 Earlier, in his own words: followers match "by playlist display name, since the backend names wont be the same on
 other foobars"; "all foobars have access to the same network drivem, so file paths will be the same"; the component
@@ -485,9 +485,12 @@ Scenarios:
 
 ### 15.3 Two machines
 
-Discovery by broadcast and the Windows Firewall prompt can only be shown between two machines. Jon says a second
-Windows VM exists; its address is asked for when milestone 4 starts. Scenarios 1, 2 and 9 are repeated across the two
-VMs with the firewall on, and the firewall prompt is recorded as a user would see it.
+Discovery by broadcast and the Windows Firewall prompt can only be shown between two machines. Jon has named a second
+test PC. Scenarios 1, 2 and 9 are repeated between it and the build VM with the firewall on, each machine taking each
+role once, and the firewall prompt is recorded as a user would see it. The second PC runs a portable foobar2000 in a
+throwaway folder like every other rig; nothing is built there, nothing is installed there, and the foobar2000 that
+is installed on it is never started or changed. Its Windows Firewall is off, so the firewall prompt is shown with the
+build VM as the main PC, if the firewall is on there; otherwise that prompt stays untested until Jon's own install.
 
 ### 15.4 Walk
 
@@ -555,5 +558,4 @@ Small experiments for milestone 0, with the probe's method. Each one decides a d
 - The words shown for the two roles, and the component's display name. Asked before the settings page is built.
 - The first version number. Asked before the first packaged build.
 - The licence, and whether there is a GitHub repository.
-- The address of the second Windows VM.
 - For the later push feature: the questions in section 17.
