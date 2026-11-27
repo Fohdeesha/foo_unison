@@ -455,9 +455,10 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
   so switching to Follower always saves. Before playlists of this PC become mirrors (same name and content, empty,
   or Replace mine), those playlists. Before mirrors are deleted because the leader deleted them (with or without
   the question of 8.7), those mirrors.
-- **Order**: the playlists are read on the main thread (names and track handles), written on a worker thread
-  started with `fb2k::splitTask`, and the follower takes no further step until the result is handed back to the
-  main thread. Until the first backup is written nothing at all is changed; a backup before adopting or deleting
+- **Order**: the playlists are read on the main thread (names and track handles), written one backup at a time
+  on a worker thread started with `fb2k::splitTask`, and the follower takes no further step until the result is
+  handed back to the main thread. A backup still waiting for its turn when its follower stops (the role was
+  switched again) is not written. Until the first backup is written nothing at all is changed; a backup before adopting or deleting
   holds back everything while it is written, which takes moments. A failed write leaves those playlists as they
   are, says so once in the console and on the page, and is tried again after 30 seconds; deletions the user
   approved stay approved. The write is aborted when foobar2000 closes; nothing it covers has changed then.

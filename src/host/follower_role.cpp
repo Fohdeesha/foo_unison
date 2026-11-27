@@ -151,7 +151,7 @@ Role::Role() : m_engine(windows_platform(), m_side) {
 	m_client = std::make_unique<net::Client>(runtime::reactor(), windows_platform(), std::move(config), std::move(events));
 	m_finder = std::make_unique<net::Finder>(runtime::reactor(), windows_platform());
 	m_watcher = std::make_unique<Watcher>();
-	m_side.on_backup_finished([alive = m_alive, this] {
+	m_side.on_backup_finished([alive = m_alive] { return alive->load(); }, [alive = m_alive, this] {
 		if (!alive->load()) return;
 		++m_revision;
 		pump();

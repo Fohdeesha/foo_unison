@@ -5,6 +5,7 @@
 
 #include <shellapi.h>
 
+#include <deque>
 #include <mutex>
 #include <string_view>
 
@@ -15,10 +16,14 @@ namespace {
 constexpr std::size_t kLongestName = 80;
 constexpr std::wstring_view kWriting = L".writing";
 
+struct Job;
+
 struct State {
 	bool started = false;
+	bool running = false;
 	std::uint64_t next_ticket = 1;
 	std::map<std::uint64_t, BackupProgress> progress;
+	std::deque<std::shared_ptr<Job>> queue;
 	std::shared_ptr<abort_callback_impl> abort;
 };
 
@@ -176,6 +181,8 @@ struct Job {
 	std::wstring name;
 	std::vector<Playlist> playlists;
 	std::shared_ptr<abort_callback_impl> abort;
+	std::function<bool()> wanted;
+	std::function<void()> finished;
 };
 
 struct Outcome {
@@ -232,6 +239,49 @@ void report(std::uint64_t ticket, std::size_t count, const Outcome& outcome) {
 	else log::line("could not save a backup of " + playlists + " in " + outcome.where + ": " + outcome.error);
 }
 
+void start_next();
+
+void job_done(const std::shared_ptr<Job>& job, const Outcome& outcome) {
+	State& s = state();
+	const std::size_t count = job->playlists.size();
+	job->playlists.clear();
+	s.running = false;
+	if (s.started) {
+		report(job->ticket, count, outcome);
+		if (job->finished) job->finished();
+	}
+	start_next();
+}
+
+void start_next() {
+	State& s = state();
+	while (s.started && !s.running && !s.queue.empty()) {
+		const std::shared_ptr<Job> job = s.queue.front();
+		s.queue.pop_front();
+		if (job->wanted && !job->wanted()) {
+			s.progress[job->ticket] = BackupProgress::failed;
+			log::detail("a backup was not saved: the follower that asked for it had stopped before it could start");
+			continue;
+		}
+		s.running = true;
+		fb2k::splitTask([job] {
+			Outcome outcome;
+			try {
+				outcome = run(*job);
+			} catch (...) {
+				outcome.written = false;
+				outcome.error = "the backup stopped on an unexpected error";
+			}
+			fb2k::inMainThread([job, outcome] {
+				try {
+					job_done(job, outcome);
+				} catch (...) {
+				}
+			});
+		});
+	}
+}
+
 }
 
 void start() {
@@ -247,41 +297,25 @@ void stop() {
 	s.started = false;
 	if (s.abort) s.abort->abort();
 	s.abort.reset();
+	s.queue.clear();
 	s.progress.clear();
 }
 
-std::uint64_t save(BackupReason reason, std::vector<Playlist> playlists, std::function<void()> finished) {
+std::uint64_t save(BackupReason reason, std::vector<Playlist> playlists, std::function<bool()> wanted, std::function<void()> finished) {
 	State& s = state();
 	if (!s.started) return 0;
-	Job job;
-	job.ticket = s.next_ticket++;
-	job.root = root_folder();
-	job.name = stamp_now() + L" " + reason_words(reason);
-	job.playlists = std::move(playlists);
-	job.abort = s.abort;
-	s.progress[job.ticket] = BackupProgress::writing;
-	const std::uint64_t ticket = job.ticket;
-	auto shared = std::make_shared<Job>(std::move(job));
-	fb2k::splitTask([shared, finished] {
-		Outcome outcome;
-		try {
-			outcome = run(*shared);
-		} catch (...) {
-			outcome.written = false;
-			outcome.error = "the backup stopped on an unexpected error";
-		}
-		const std::uint64_t done = shared->ticket;
-		const std::size_t count = shared->playlists.size();
-		fb2k::inMainThread([done, count, outcome, finished, shared] {
-			try {
-				shared->playlists.clear();
-				report(done, count, outcome);
-				if (finished) finished();
-			} catch (...) {
-			}
-		});
-	});
-	return ticket;
+	auto job = std::make_shared<Job>();
+	job->ticket = s.next_ticket++;
+	job->root = root_folder();
+	job->name = stamp_now() + L" " + reason_words(reason);
+	job->playlists = std::move(playlists);
+	job->abort = s.abort;
+	job->wanted = std::move(wanted);
+	job->finished = std::move(finished);
+	s.progress[job->ticket] = BackupProgress::writing;
+	s.queue.push_back(job);
+	start_next();
+	return job->ticket;
 }
 
 BackupProgress progress(std::uint64_t ticket) {

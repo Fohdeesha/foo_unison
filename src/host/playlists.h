@@ -52,11 +52,15 @@ public:
 	BackupProgress backup_progress(std::uint64_t ticket) override;
 
 	metadb_handle_list take_inserted();
-	void on_backup_finished(std::function<void()> finished) { m_backup_finished = std::move(finished); }
+	void on_backup_finished(std::function<bool()> wanted, std::function<void()> finished) {
+		m_backup_wanted = std::move(wanted);
+		m_backup_finished = std::move(finished);
+	}
 
 private:
 	metadb_handle_list m_prepared;
 	metadb_handle_list m_inserted;
+	std::function<bool()> m_backup_wanted;
 	std::function<void()> m_backup_finished;
 };
 

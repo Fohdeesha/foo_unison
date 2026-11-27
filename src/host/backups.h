@@ -18,7 +18,7 @@ inline constexpr std::size_t kKept = 30;
 
 void start();
 void stop();
-std::uint64_t save(BackupReason reason, std::vector<Playlist> playlists, std::function<void()> finished);
+std::uint64_t save(BackupReason reason, std::vector<Playlist> playlists, std::function<bool()> wanted, std::function<void()> finished);
 BackupProgress progress(std::uint64_t ticket);
 std::string folder();
 bool open_folder(std::string& error);

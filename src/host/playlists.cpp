@@ -217,7 +217,7 @@ std::optional<std::uint64_t> FollowerSide::back_up(std::span<const std::size_t> 
 		manager->playlist_get_all_items(index, playlist.items);
 		saved.push_back(std::move(playlist));
 	}
-	const std::uint64_t ticket = backups::save(reason, std::move(saved), m_backup_finished);
+	const std::uint64_t ticket = backups::save(reason, std::move(saved), m_backup_wanted, m_backup_finished);
 	if (ticket == 0) return std::nullopt;
 	return ticket;
 }
