@@ -13,6 +13,8 @@
 
 namespace unison::net {
 
+inline constexpr const char* kNoAnswer = "no answer";
+
 struct ClientEnded {
 	CloseReason reason = CloseReason::none;
 	std::string why;

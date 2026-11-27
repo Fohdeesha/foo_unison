@@ -45,6 +45,7 @@ void stop_roles() {
 void run() {
 	g_failure.clear();
 	const settings::Role role = settings::sync().role;
+	if (role != settings::Role::follower && !settings::backed_up_for().empty()) settings::set_backed_up_for(std::string());
 	try {
 		if (role == settings::Role::main) main_role::start();
 		else if (role == settings::Role::follower) follower_role::start();

@@ -16,6 +16,7 @@ enum class Timer : std::uint64_t {
 	follower_connect = 6,
 	follower_step = 7,
 	main_step = 8,
+	main_rescan = 9,
 };
 
 bool start();

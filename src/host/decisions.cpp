@@ -58,17 +58,19 @@ void refresh(HWND window) {
 	s.skipped = follower_role::not_wanted();
 
 	SendDlgItemMessageW(window, IDC_CLASH_LIST, LB_RESETCONTENT, 0, 0);
-	for (const Clash& clash : s.clashes) add_line(window, IDC_CLASH_LIST, "\"" + clash.name + "\": " + tracks(clash.local_entries) + " here, " + tracks(clash.main_entries) + " on the main PC");
+	for (const Clash& clash : s.clashes) add_line(window, IDC_CLASH_LIST, "\"" + clash.name + "\": " + tracks(clash.local_entries) + " here, " + tracks(clash.main_entries) + " on the leader");
 	if (!s.clashes.empty()) SendDlgItemMessageW(window, IDC_CLASH_LIST, LB_SETCURSEL, (std::min)(clash_before, s.clashes.size() - 1), 0);
 
-	std::string question = "The main PC removed no playlists that need a decision.";
+	std::string question = "The leader removed no playlists that need a decision.";
 	if (!s.deletions.empty()) {
-		question = "The main PC removed " + std::to_string(s.deletions.size()) + (s.deletions.size() == 1 ? " playlist: " : " playlists: ");
+		question = "The leader removed " + std::to_string(s.deletions.size()) + (s.deletions.size() == 1 ? " playlist: " : " playlists: ");
 		for (std::size_t i = 0; i < s.deletions.size() && i < kNamesShown; ++i) question += (i == 0 ? "\"" : ", \"") + s.deletions[i].name + "\"";
 		if (s.deletions.size() > kNamesShown) question += " and " + std::to_string(s.deletions.size() - kNamesShown) + " more";
-		question += ". Delete them here too?";
+		question += s.deletions.size() == 1 ? ". Delete it here too?" : ". Delete them here too?";
 	}
 	uSetDlgItemText(window, IDC_DELETE_TEXT, question.c_str());
+	uSetDlgItemText(window, IDC_DELETE_YES, s.deletions.size() == 1 ? "Delete it" : "Delete them");
+	uSetDlgItemText(window, IDC_DELETE_NO, s.deletions.size() == 1 ? "Keep it" : "Keep them");
 
 	SendDlgItemMessageW(window, IDC_SKIPPED_LIST, LB_RESETCONTENT, 0, 0);
 	for (const NotWanted& item : s.skipped) add_line(window, IDC_SKIPPED_LIST, item.name.empty() ? std::string("(no name)") : item.name);

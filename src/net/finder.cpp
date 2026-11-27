@@ -63,13 +63,6 @@ public:
 		}
 		const BOOL on = TRUE;
 		setsockopt(m_socket, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&on), sizeof(on));
-		sockaddr_in any = {};
-		any.sin_family = AF_INET;
-		any.sin_addr.s_addr = htonl(INADDR_ANY);
-		if (bind(m_socket, reinterpret_cast<const sockaddr*>(&any), sizeof(any)) != 0) {
-			finish("no UDP port: " + describe_error(WSAGetLastError()));
-			return;
-		}
 		if (!m_reactor.attach(m_socket, FD_READ, this, error)) {
 			finish(error);
 			return;

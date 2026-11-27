@@ -37,5 +37,7 @@ private:
 };
 
 bool valid_path(std::string_view path);
+bool can_send(const std::vector<Entry>& entries);
+std::string name_within_limit(const std::string& name);
 
 }

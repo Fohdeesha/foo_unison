@@ -1,6 +1,7 @@
 #include "host/pch.h"
 
 #include "host/autosave.h"
+#include "host/backups.h"
 #include "host/decisions.h"
 #include "host/follower_role.h"
 #include "host/platform_win.h"
@@ -69,6 +70,7 @@ public:
 		settings::set_autosave(value.autosave);
 		autosave::settings_changed();
 		roles::settings_changed();
+		m_search_note.clear();
 		show(stored());
 		show_status();
 		m_callback->on_state_changed();
@@ -117,7 +119,7 @@ private:
 
 	void on_init() {
 		m_dark.AddDialogWithControls(m_window);
-		for (const wchar_t* role : {L"Off", L"Main PC", L"Follower"}) SendDlgItemMessageW(m_window, IDC_SYNC_ROLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(role));
+		for (const wchar_t* role : {L"Off", L"Leader", L"Follower"}) SendDlgItemMessageW(m_window, IDC_SYNC_ROLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(role));
 		SendDlgItemMessageW(m_window, IDC_SYNC_NAME, EM_SETLIMITTEXT, 60, 0);
 		SendDlgItemMessageW(m_window, IDC_SYNC_PORT, EM_SETLIMITTEXT, 5, 0);
 		SendDlgItemMessageW(m_window, IDC_SYNC_KEY, EM_SETLIMITTEXT, 60, 0);
@@ -169,6 +171,12 @@ private:
 			break;
 		case IDC_SYNC_DECISIONS:
 			if (code == BN_CLICKED) decisions::show();
+			break;
+		case IDC_SYNC_BACKUPS:
+			if (code == BN_CLICKED) {
+				std::string error;
+				if (!backups::open_folder(error)) popup_message::g_show(("The backup folder " + backups::folder() + " could not be opened: " + error).c_str(), UNISON_DISPLAY_NAME);
+			}
 			break;
 		default: break;
 		}
@@ -254,7 +262,7 @@ private:
 	void list_choices(const Id& selected) {
 		m_choices.clear();
 		Choice any;
-		any.label = "Whichever main PC answers at the address below";
+		any.label = "The address typed below";
 		m_choices.push_back(any);
 		if (!m_known.main_id.is_zero()) {
 			Choice known;
@@ -327,11 +335,21 @@ private:
 		const Id own = settings::instance_id();
 		found.erase(std::remove_if(found.begin(), found.end(), [&own](const net::FoundMain& entry) { return entry.id == own; }), found.end());
 		m_found = std::move(found);
-		const Id selected = m_choices.empty() ? Id() : m_choices[choice_shown()].id;
+		std::vector<Id> distinct;
+		for (const net::FoundMain& entry : m_found) {
+			if (std::find(distinct.begin(), distinct.end(), entry.id) == distinct.end()) distinct.push_back(entry.id);
+		}
+		Id selected = m_choices.empty() ? Id() : m_choices[choice_shown()].id;
+		const bool nothing_chosen = selected.is_zero() && text_in(IDC_FOLLOW_ADDRESS).empty();
+		if (nothing_chosen && distinct.size() == 1) selected = distinct.front();
 		list_choices(selected);
+		if (nothing_chosen && distinct.size() == 1) {
+			on_choice_picked();
+			m_callback->on_state_changed();
+		}
 		if (!error.empty()) m_search_note = "The search failed: " + error + ".";
-		else if (m_found.empty()) m_search_note = "The search found no main PC on this network.";
-		else m_search_note = "The search found " + std::to_string(m_found.size()) + (m_found.size() == 1 ? " main PC." : " main PCs.");
+		else if (distinct.empty()) m_search_note = "The search found no leader on this network.";
+		else m_search_note = "The search found " + std::to_string(distinct.size()) + (distinct.size() == 1 ? " leader." : " leaders.");
 		show_status();
 	}
 
@@ -366,8 +384,14 @@ private:
 			show_follow(follow);
 			m_callback->on_state_changed();
 		}
+		const settings::Role shown_role = role_shown();
 		std::string status = roles::status_text();
-		if (!m_search_note.empty() && role_shown() == settings::Role::follower) status += " " + m_search_note;
+		if (shown_role != settings::sync().role) {
+			if (shown_role == settings::Role::main) status = "Press Apply to share this foobar2000's playlists as the leader.";
+			else if (shown_role == settings::Role::follower) status = "Press Apply to mirror the playlists of the leader chosen above.";
+			else status = "Press Apply to stop sharing or mirroring playlists.";
+		}
+		if (!m_search_note.empty() && shown_role == settings::Role::follower) status += " " + m_search_note;
 		show_text(IDC_SYNC_STATUS, status, m_sync_status);
 		show_text(IDC_AUTOSAVE_STATUS, autosave::status_text(), m_autosave_status);
 		EnableWindow(GetDlgItem(m_window, IDC_SYNC_NOW), follower_role::running());

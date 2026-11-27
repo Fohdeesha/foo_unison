@@ -19,12 +19,6 @@ std::uint64_t elapsed(std::uint64_t now, std::uint64_t then) {
 	return now > then ? now - then : 0;
 }
 
-std::size_t path_bytes(const std::vector<Entry>& entries) {
-	std::size_t total = 0;
-	for (const Entry& entry : entries) total += entry.path.size();
-	return total;
-}
-
 std::string version_text(std::uint8_t major, std::uint8_t minor) {
 	return std::to_string(major) + "." + std::to_string(minor);
 }
@@ -42,13 +36,13 @@ bool has_duplicate_ids(const Manifest& manifest) {
 const char* describe(CloseReason reason) {
 	switch (reason) {
 	case CloseReason::none: return "closed";
-	case CloseReason::refused_version: return "the main PC speaks another version of the protocol";
-	case CloseReason::refused_key: return "the main PC refused the network key";
-	case CloseReason::refused_not_serving: return "the main PC is not serving";
-	case CloseReason::refused_full: return "the main PC has no room for another follower";
+	case CloseReason::refused_version: return "the leader speaks another version of the protocol";
+	case CloseReason::refused_key: return "the leader refused the network key";
+	case CloseReason::refused_not_serving: return "the leader is not serving";
+	case CloseReason::refused_full: return "the leader has no room for another follower";
 	case CloseReason::version_mismatch: return "the other side speaks another version of the protocol";
-	case CloseReason::other_main: return "another main PC answered at that address";
-	case CloseReason::main_failed_key_check: return "the main PC does not have this network key";
+	case CloseReason::other_main: return "another leader answered at that address";
+	case CloseReason::main_failed_key_check: return "the leader does not have this network key";
 	case CloseReason::protocol_error: return "the other side sent something that is not part of the protocol";
 	case CloseReason::timeout: return "the other side stopped answering";
 	case CloseReason::peer_said_bye: return "the other side closed the connection";
@@ -169,7 +163,7 @@ void MainSession::handle(const Message& message, std::uint64_t) {
 		[this](const Ping& ping) { send(Pong{ping.token}); },
 		[](const Pong&) {},
 		[this](const Bye&) { close(CloseReason::peer_said_bye); },
-		[this](const auto&) { close(CloseReason::protocol_error, "a message that only a main PC sends arrived"); },
+		[this](const auto&) { close(CloseReason::protocol_error, "a message that only a leader sends arrived"); },
 	}, message);
 }
 
@@ -215,8 +209,7 @@ void MainSession::ask_for_next() {
 
 void MainSession::provide_playlist(const Id& id, std::vector<Entry> entries) {
 	if (m_state != State::serving || !m_waiting_for_host || m_requests.empty() || m_requests.front() != id) return;
-	const bool sendable = entries.size() <= kMaxPlaylistEntries && path_bytes(entries) <= kMaxPlaylistPathBytes && std::all_of(entries.begin(), entries.end(), [](const Entry& entry) { return valid_path(entry.path); });
-	if (!sendable) {
+	if (!can_send(entries)) {
 		playlist_missing(id);
 		return;
 	}
@@ -380,12 +373,12 @@ void FollowerSession::handle(const Message& message, std::uint64_t now_ms) {
 	}
 	if (m_state == State::awaiting_challenge) {
 		if (const Challenge* challenge = std::get_if<Challenge>(&message)) on_challenge(*challenge, now_ms);
-		else close(CloseReason::protocol_error, "the main PC did not start with its challenge");
+		else close(CloseReason::protocol_error, "the leader did not start with its challenge");
 		return;
 	}
 	if (m_state == State::awaiting_welcome) {
 		if (const Welcome* welcome = std::get_if<Welcome>(&message)) on_welcome(*welcome);
-		else close(CloseReason::protocol_error, "the main PC did not answer the greeting");
+		else close(CloseReason::protocol_error, "the leader did not answer the greeting");
 		return;
 	}
 	std::visit(Overloaded{
@@ -415,11 +408,11 @@ void FollowerSession::on_challenge(const Challenge& challenge, std::uint64_t) {
 	m_main_major = challenge.major;
 	m_main_minor = challenge.minor;
 	if (challenge.major != kProtocolMajor) {
-		close(CloseReason::version_mismatch, "main PC speaks " + version_text(challenge.major, challenge.minor) + ", this PC " + version_text(kProtocolMajor, kProtocolMinor));
+		close(CloseReason::version_mismatch, "the leader speaks " + version_text(challenge.major, challenge.minor) + ", this PC " + version_text(kProtocolMajor, kProtocolMinor));
 		return;
 	}
 	if (challenge.main_id.is_zero()) {
-		close(CloseReason::protocol_error, "the main PC sent no id");
+		close(CloseReason::protocol_error, "the leader sent no id");
 		return;
 	}
 	if (m_expected_main && *m_expected_main != challenge.main_id) {
@@ -514,7 +507,7 @@ void FollowerSession::tick(std::uint64_t now_ms) {
 	if (m_state == State::closed) return;
 	m_now = now_ms;
 	if (m_state != State::established) {
-		if (elapsed(now_ms, m_started) >= m_timings.handshake_ms) close(CloseReason::timeout, "the main PC did not finish the greeting");
+		if (elapsed(now_ms, m_started) >= m_timings.handshake_ms) close(CloseReason::timeout, "the leader did not finish the greeting");
 		return;
 	}
 	if (elapsed(now_ms, m_last_received) >= m_timings.silence_ms) {

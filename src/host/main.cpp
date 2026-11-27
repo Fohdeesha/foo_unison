@@ -1,6 +1,7 @@
 #include "host/pch.h"
 
 #include "host/autosave.h"
+#include "host/backups.h"
 #include "host/roles.h"
 #include "host/runtime.h"
 #include "host/version.h"
@@ -22,10 +23,12 @@ public:
 	void on_init() override {
 		if (!core_api::is_quiet_mode_enabled()) runtime::start();
 		autosave::start();
+		backups::start();
 		roles::start();
 	}
 	void on_quit() override {
 		roles::stop();
+		backups::stop();
 		autosave::stop();
 		runtime::stop();
 	}

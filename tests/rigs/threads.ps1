@@ -116,7 +116,7 @@ function Test-Host($definition, [int]$port) {
     $follower = New-TestRig $definition "threads-follower-$($definition.name)"
     try {
         Add-Lists $main 6 20000
-        Note "$($definition.name): the main PC holds 6 playlists of 20,000 entries"
+        Note "$($definition.name): the leader holds 6 playlists of 20,000 entries"
 
         Assert-Rig (Open-UnisonPage $main) 'the page opens'
         Assert-Rig (Enter-Role $main 1 $port '') 'main role applied'
@@ -142,11 +142,11 @@ function Test-Host($definition, [int]$port) {
         $fetchers = @(1..3 | ForEach-Object { Start-Client @('fetch', '127.0.0.1', "$port", (Join-Path $Out "$($definition.name)-fetch-$_.txt")) (Join-Path $Out "$($definition.name)-fetch-$_.out") })
         Start-Sleep -Milliseconds 400
         $stopped = Stop-Rig $main
-        Assert-Rig ($stopped.Clean -and $stopped.Milliseconds -lt 4000) "the main PC closes cleanly with one stalled client and three in the middle of fetching ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
+        Assert-Rig ($stopped.Clean -and $stopped.Milliseconds -lt 4000) "the leader closes cleanly with one stalled client and three in the middle of fetching ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
         foreach ($client in (@($staller) + $fetchers)) { if (-not $client.HasExited) { $client.Kill() } }
-        Assert-Rig ((Get-RigCrashReports $main).Count -eq 0) 'the main PC wrote no crash report'
+        Assert-Rig ((Get-RigCrashReports $main).Count -eq 0) 'the leader wrote no crash report'
 
-        Assert-Rig ((Start-Rig $main) -ge 0) 'the main PC started again'
+        Assert-Rig ((Start-Rig $main) -ge 0) 'the leader started again'
         Assert-Rig (Open-UnisonPage $main) 'the page opens'
         Assert-Rig (Wait-RigUntil { (Get-PageText $main $idStatus) -like "Listening on port $port.*" } 30) "the main role is back after the restart: '$(Get-PageText $main $idStatus)'"
         [void](Close-UnisonPage $main)
@@ -177,15 +177,31 @@ function Test-Host($definition, [int]$port) {
         Note "$($definition.name): with a message box open on the follower, an update of 20,000 entries $(if ($whileOpen) { 'was applied while the box was open' } else { 'was not applied while the box was open' })"
         Assert-Rig (Wait-Synced $main $follower 40) 'an update that arrives while a message box is open is applied'
 
+        Start-Sleep -Seconds 3
+        $id = [uint32]$follower.Process.Id
+        $posted = [RigWindows]::Post($id, 'foobar2000 v', 0x0112, 0xF100, 0x66)
+        Start-Sleep -Milliseconds 800
+        Assert-Rig ($posted -and [RigWindows]::CountClass($id, '#32768') -gt 0) "a menu is open on the follower ($([RigWindows]::CountClass($id, '#32768')))"
+        [void](Invoke-Driver $main 'reverse' @('2') 60)
+        $whileMenu = Wait-Synced $main $follower 15
+        $menuStill = [RigWindows]::CountClass($id, '#32768') -gt 0
+        Assert-Rig ($whileMenu -and $menuStill) "an update of 20,000 entries is applied while a menu is open on the follower (menu still open: $menuStill)"
+        foreach ($press in 1, 2) {
+            [void][RigWindows]::Post($id, 'foobar2000 v', 0x0100, 0x1B, 0)
+            [void][RigWindows]::Post($id, 'foobar2000 v', 0x0101, 0x1B, 0)
+            Start-Sleep -Milliseconds 300
+        }
+        Assert-Rig ([RigWindows]::CountClass($id, '#32768') -eq 0) 'the menu closed'
+
         $transferAt = Get-Date
         [void](Invoke-Driver $main 'reverse' @('4') 60)
         Start-Sleep -Milliseconds 2300
         $stopped = Stop-Rig $main
-        Assert-Rig ($stopped.Clean -and $stopped.Milliseconds -lt ($control.Milliseconds + 1500)) "the main PC closes cleanly while a follower is being updated ($($stopped.Milliseconds) ms against $($control.Milliseconds) ms without the component, exit code $($stopped.ExitCode))"
+        Assert-Rig ($stopped.Clean -and $stopped.Milliseconds -lt ($control.Milliseconds + 1500)) "the leader closes cleanly while a follower is being updated ($($stopped.Milliseconds) ms against $($control.Milliseconds) ms without the component, exit code $($stopped.ExitCode))"
         Start-Sleep -Seconds 2
         Assert-Rig (-not $follower.Process.HasExited) 'the follower keeps running'
         $stopped = Stop-Rig $follower
-        Assert-Rig ($stopped.Clean -and $stopped.Milliseconds -lt 4000) "the follower closes cleanly while it looks for its main PC ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
+        Assert-Rig ($stopped.Clean -and $stopped.Milliseconds -lt 4000) "the follower closes cleanly while it looks for its leader ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
         foreach ($rig in @($main, $follower)) { Assert-Rig ((Get-RigCrashReports $rig).Count -eq 0) "$($rig.Name): no crash report" }
     } finally {
         Stop-RigHard $main

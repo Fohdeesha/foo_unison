@@ -28,6 +28,7 @@ Manifest sample_manifest() {
 	manifest.entries.push_back({support::id_of(1), support::hash_of(2), 300, Id(), "Rock"});
 	manifest.entries.push_back({support::id_of(3), support::hash_of(4), 0, Id(), ""});
 	manifest.entries.push_back({support::id_of(5), support::hash_of(6), 1000000, support::id_of(7), "\xE6\xB5\x8B\xE8\xAF\x95 \xC3\xBC"});
+	manifest.entries.push_back({support::id_of(8), ContentHash(), 0, Id(), "Held", kEntryHeld});
 	return manifest;
 }
 

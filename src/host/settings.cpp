@@ -27,6 +27,7 @@ constexpr GUID guid_follow_address = {0xf010a921, 0xae2f, 0x46af, {0xbf, 0xc7, 0
 constexpr GUID guid_mirrors_return = {0x4624822d, 0x786e, 0x4e83, {0xa5, 0x66, 0x78, 0x09, 0x35, 0x8a, 0x71, 0xfc}};
 constexpr GUID guid_read_tags = {0x72a015c9, 0xc501, 0x436c, {0x93, 0xc6, 0x60, 0x24, 0x6b, 0xec, 0x47, 0x24}};
 constexpr GUID guid_not_wanted = {0xdaafaabf, 0x73ed, 0x425b, {0x89, 0xc3, 0x93, 0x8e, 0xdc, 0x5d, 0x09, 0xea}};
+constexpr GUID guid_backed_up_for = {0xfb31561f, 0xbd65, 0x44c1, {0x84, 0x8e, 0x02, 0x68, 0x85, 0xd3, 0xd5, 0x00}};
 
 cfg_bool cfg_autosave_enabled(guid_autosave_enabled, true);
 cfg_uint cfg_autosave_delay(guid_autosave_delay, kAutosaveDefaultDelayMinutes);
@@ -43,10 +44,11 @@ cfg_string cfg_follow_address(guid_follow_address, "");
 cfg_bool cfg_mirrors_return(guid_mirrors_return, false);
 cfg_bool cfg_read_tags(guid_read_tags, true);
 cfg_string cfg_not_wanted(guid_not_wanted, "");
+cfg_string cfg_backed_up_for(guid_backed_up_for, "");
 
 advconfig_branch_factory advanced_branch(UNISON_DISPLAY_NAME, guid_advanced_branch, advconfig_branch::guid_branch_tools, 0);
 advconfig_checkbox_factory advanced_verbose_log("Write every sync and save step to the console", guid_verbose_log, guid_advanced_branch, 0, false);
-advconfig_integer_factory advanced_discovery_port("UDP port for finding the main PC (the same on every PC)", guid_discovery_port, guid_advanced_branch, 1, kDefaultPort, 1, 65535);
+advconfig_integer_factory advanced_discovery_port("UDP port for finding the leader (the same on every PC)", guid_discovery_port, guid_advanced_branch, 1, kDefaultPort, 1, 65535);
 
 std::string limited(const char* text, std::size_t limit) {
 	std::string result = text ? text : "";
@@ -145,6 +147,14 @@ void set_not_wanted(const std::vector<NotWantedItem>& value) {
 		text += to_hex(item.id.view()) + " " + name + "\r\n";
 	}
 	cfg_not_wanted = text.c_str();
+}
+
+std::string backed_up_for() {
+	return limited(cfg_backed_up_for.get_ptr(), 400);
+}
+
+void set_backed_up_for(const std::string& value) {
+	cfg_backed_up_for = limited(value.c_str(), 400).c_str();
 }
 
 std::vector<std::string> ignore_names() {

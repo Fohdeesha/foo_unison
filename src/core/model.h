@@ -22,6 +22,7 @@ inline constexpr std::uint32_t kMaxManifestEntries = 16384;
 inline constexpr std::uint32_t kMaxPlaylistEntries = 1000000;
 inline constexpr std::size_t kMaxPlaylistPathBytes = std::size_t{256} << 20;
 inline constexpr std::size_t kMaxFollowers = 16;
+inline constexpr std::uint8_t kEntryHeld = 1;
 
 struct Id {
 	std::array<std::uint8_t, 16> bytes{};
@@ -59,6 +60,7 @@ struct ManifestEntry {
 	std::uint32_t entry_count = 0;
 	Id origin;
 	std::string name;
+	std::uint8_t flags = 0;
 
 	friend bool operator==(const ManifestEntry&, const ManifestEntry&) = default;
 };

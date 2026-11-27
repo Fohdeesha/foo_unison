@@ -41,6 +41,7 @@ public:
 
 	std::shared_ptr<const Manifest> manifest() const { return m_manifest; }
 	bool take_manifest_changed();
+	bool take_retry_wanted();
 	std::optional<std::vector<Entry>> read(const Id& id);
 	std::vector<std::string> take_log();
 
@@ -51,6 +52,7 @@ private:
 		Id id;
 		std::string name;
 		std::size_t index = 0;
+		bool held = false;
 	};
 
 	struct Cached {
@@ -75,6 +77,7 @@ private:
 	std::map<Id, Cached> m_cache;
 	std::shared_ptr<const Manifest> m_manifest;
 	bool m_changed = false;
+	bool m_retry_wanted = false;
 	std::vector<std::string> m_log;
 	std::vector<std::string> m_reported;
 };

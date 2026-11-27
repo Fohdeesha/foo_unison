@@ -122,6 +122,7 @@ Role::~Role() {
 	runtime::cancel_timer(runtime::Timer::main_scan);
 	runtime::cancel_timer(runtime::Timer::main_retry);
 	runtime::cancel_timer(runtime::Timer::main_step);
+	runtime::cancel_timer(runtime::Timer::main_rescan);
 	m_watcher.reset();
 	m_server.reset();
 }
@@ -145,6 +146,12 @@ void Role::on_step() {
 		const double finished = runtime::precise_ms();
 		if (finished - started >= kSlowStepMs && log::detail_enabled()) log::line("a step took " + std::to_string(static_cast<int>(finished - started)) + " ms: reading the playlists");
 		write_log();
+		if (m_engine.take_retry_wanted()) {
+			runtime::set_timer(runtime::Timer::main_rescan, kRetryMs, [this] {
+				m_engine.rescan();
+				pump();
+			});
+		}
 		if (m_engine.has_work() && finished - slice_started >= kSliceMs) {
 			m_step_posted = true;
 			runtime::set_timer(runtime::Timer::main_step, kBreathMs, [this] { on_step(); });
@@ -195,7 +202,7 @@ void Role::on_listening(bool listening, const std::string& error) {
 	m_listening = listening;
 	if (listening) {
 		m_error.clear();
-		log::line("main PC \"" + m_identity.name + "\" is listening on port " + std::to_string(m_port));
+		log::line("this PC is the leader \"" + m_identity.name + "\", listening on port " + std::to_string(m_port));
 		return;
 	}
 	m_followers.clear();

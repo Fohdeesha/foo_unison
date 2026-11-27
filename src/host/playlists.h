@@ -48,12 +48,16 @@ public:
 	bool set_tag(std::size_t index, const MirrorTag* tag) override;
 	std::optional<std::size_t> active() override;
 	void activate(std::size_t index) override;
+	std::optional<std::uint64_t> back_up(std::span<const std::size_t> indices, BackupReason reason) override;
+	BackupProgress backup_progress(std::uint64_t ticket) override;
 
 	metadb_handle_list take_inserted();
+	void on_backup_finished(std::function<void()> finished) { m_backup_finished = std::move(finished); }
 
 private:
 	metadb_handle_list m_prepared;
 	metadb_handle_list m_inserted;
+	std::function<void()> m_backup_finished;
 };
 
 }

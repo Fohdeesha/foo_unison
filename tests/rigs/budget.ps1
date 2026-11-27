@@ -80,10 +80,10 @@ function Measure-Edit($main, $follower, [string]$label, [scriptblock]$edit, [int
     Start-Sleep -Seconds $waitSeconds
     $followerPause = ((Invoke-Driver $follower 'stall' @('stop'))[0] -split "`t")[1]
     $mainPause = ((Invoke-Driver $main 'stall' @('stop'))[0] -split "`t")[1]
-    Note "${label}: longest pause of the main thread $followerPause ms on the follower, $mainPause ms on the main PC (which includes the edit itself)"
+    Note "${label}: longest pause of the main thread $followerPause ms on the follower, $mainPause ms on the leader (which includes the edit itself)"
     [void](Read-Steps $follower $label)
     [void](Read-Steps $main $label)
-    Assert-Rig ((Get-MirrorSummary $follower) -eq (Get-MainSummary $main)) "${label}: the follower's mirrors have the main PC's names and track counts"
+    Assert-Rig ((Get-MirrorSummary $follower) -eq (Get-MainSummary $main)) "${label}: the follower's mirrors have the leader's names and track counts"
 }
 
 function Test-Host($definition, [int]$port) {
@@ -121,7 +121,7 @@ function Test-Host($definition, [int]$port) {
         $followerUsed = [math]::Round((Get-Process -Id $follower.Process.Id).TotalProcessorTime.TotalMilliseconds - $before.follower)
         $mainLines = @((Invoke-Driver $main 'console') | Where-Object { $_ -like "L`t*" }).Count
         $followerLines = @((Invoke-Driver $follower 'console') | Where-Object { $_ -like "L`t*" }).Count
-        Note "two idle minutes while connected: processor time $mainUsed ms on the main PC and $followerUsed ms on the follower; console lines $mainLines and $followerLines"
+        Note "two idle minutes while connected: processor time $mainUsed ms on the leader and $followerUsed ms on the follower; console lines $mainLines and $followerLines"
         Assert-Rig ($mainUsed -lt 500 -and $followerUsed -lt 500) 'connected and idle, both use under half a second of processor time in two minutes'
 
         foreach ($rig in @($follower, $main)) {

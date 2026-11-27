@@ -3,6 +3,7 @@
 #include <SDK/autoplaylist.h>
 
 #include "host/autosave.h"
+#include "host/backups.h"
 #include "host/playlists.h"
 
 namespace unison::playlists {
@@ -200,6 +201,29 @@ std::optional<std::size_t> FollowerSide::active() {
 void FollowerSide::activate(std::size_t index) {
 	OwnChange guard;
 	playlist_manager::get()->set_active_playlist(index);
+}
+
+std::optional<std::uint64_t> FollowerSide::back_up(std::span<const std::size_t> indices, BackupReason reason) {
+	auto manager = playlist_manager::get();
+	const std::size_t count = manager->get_playlist_count();
+	std::vector<backups::Playlist> saved;
+	saved.reserve(indices.size());
+	for (const std::size_t index : indices) {
+		if (index >= count) return std::nullopt;
+		backups::Playlist playlist;
+		pfc::string8 name;
+		manager->playlist_get_name(index, name);
+		playlist.name = name.get_ptr();
+		manager->playlist_get_all_items(index, playlist.items);
+		saved.push_back(std::move(playlist));
+	}
+	const std::uint64_t ticket = backups::save(reason, std::move(saved), m_backup_finished);
+	if (ticket == 0) return std::nullopt;
+	return ticket;
+}
+
+BackupProgress FollowerSide::backup_progress(std::uint64_t ticket) {
+	return backups::progress(ticket);
 }
 
 metadb_handle_list FollowerSide::take_inserted() {

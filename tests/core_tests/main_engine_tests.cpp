@@ -200,7 +200,7 @@ TEST(main_engine_reads_a_playlist_by_id_from_its_current_place) {
 	CHECK(!rig.engine.read(b).has_value());
 }
 
-TEST(main_engine_leaves_out_what_cannot_be_sent_and_says_so_once) {
+TEST(main_engine_lists_what_it_cannot_send_as_held_and_says_so_once) {
 	Rig rig;
 	rig.add("Fine", 3, 1);
 	rig.add("Broken", 3, 2);
@@ -208,7 +208,13 @@ TEST(main_engine_leaves_out_what_cannot_be_sent_and_says_so_once) {
 	rig.add(std::string(kMaxNameBytes + 1, 'n'), 1, 3);
 	rig.run();
 	const auto manifest = rig.engine.manifest();
-	CHECK(manifest && manifest->entries.size() == 1 && manifest->entries[0].name == "Fine");
+	CHECK(manifest && manifest->entries.size() == 2);
+	if (manifest && manifest->entries.size() == 2) {
+		CHECK(manifest->entries[0].name == "Fine" && manifest->entries[0].flags == 0);
+		CHECK(manifest->entries[1].name == "Broken" && manifest->entries[1].flags == kEntryHeld);
+		CHECK(manifest->entries[1].hash == ContentHash() && manifest->entries[1].entry_count == 0);
+	}
+	CHECK(!rig.side.playlists[2].id.has_value());
 	CHECK_EQ(rig.engine.take_log().size(), std::size_t{2});
 	rig.engine.rescan();
 	rig.run();
@@ -219,6 +225,27 @@ TEST(main_engine_leaves_out_what_cannot_be_sent_and_says_so_once) {
 	rig.engine.content_changed(*rig.side.playlists[1].id);
 	rig.run();
 	CHECK_EQ(rig.engine.manifest()->entries.size(), std::size_t{2});
+	CHECK_EQ(rig.engine.manifest()->entries[1].flags, std::uint8_t{0});
+	CHECK(rig.engine.manifest()->entries[1].hash == content_hash(windows_platform(), rig.side.playlists[1].entries));
+}
+
+TEST(main_engine_a_shared_playlist_renamed_to_a_name_too_long_stays_listed_as_held) {
+	Rig rig;
+	rig.add("Fine", 3, 1);
+	rig.run();
+	const Id id = *rig.side.playlists[0].id;
+	rig.side.playlists[0].name = std::string(kMaxNameBytes - 1, 'a') + "\xE6\xB5\x8B\xE8\xAF\x95";
+	rig.engine.rescan();
+	rig.run();
+	const auto manifest = rig.engine.manifest();
+	CHECK(manifest && manifest->entries.size() == 1);
+	if (manifest && manifest->entries.size() == 1) {
+		CHECK(manifest->entries[0].id == id);
+		CHECK_EQ(manifest->entries[0].flags, kEntryHeld);
+		CHECK_EQ(manifest->entries[0].name, std::string(kMaxNameBytes - 1, 'a'));
+	}
+	Bytes frame;
+	CHECK(manifest && encode_frame(*manifest, frame));
 }
 
 TEST(main_engine_does_one_playlist_per_step) {
@@ -240,6 +267,8 @@ TEST(main_engine_a_playlist_that_cannot_take_an_id_is_left_out_until_it_can) {
 	rig.add("Rock", 3, 1);
 	rig.run();
 	CHECK(rig.engine.manifest() && rig.engine.manifest()->entries.empty());
+	CHECK(rig.engine.take_retry_wanted());
+	CHECK(!rig.engine.take_retry_wanted());
 	rig.side.refuse_ids = false;
 	rig.engine.rescan();
 	rig.run();

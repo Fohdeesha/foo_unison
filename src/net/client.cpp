@@ -98,7 +98,7 @@ public:
 	void on_deadline(std::uint64_t now) override {
 		if (m_socket == INVALID_SOCKET) return;
 		if (m_connecting) {
-			if (now >= m_connect_started + m_config.connect_timeout_ms) fail(CloseReason::none, "no answer from " + m_address);
+			if (now >= m_connect_started + m_config.connect_timeout_ms) fail(CloseReason::none, kNoAnswer);
 			return;
 		}
 		if (!m_session) return;

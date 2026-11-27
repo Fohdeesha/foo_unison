@@ -102,6 +102,60 @@ public static class RigWindows {
         return true;
     }
 
+    public static IntPtr FindAnyWindow(string titlePart) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows((window, parameter) => {
+            if (IsWindowVisible(window) && Text(window).IndexOf(titlePart, StringComparison.OrdinalIgnoreCase) >= 0) {
+                result = window;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static List<string> DescribeAny(string titlePart) {
+        var lines = new List<string>();
+        var window = FindAnyWindow(titlePart);
+        if (window == IntPtr.Zero) return lines;
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        lines.Add("window class=" + Class(window) + " title=[" + Text(window) + "] process=" + owner);
+        foreach (var child in Children(window)) lines.Add("  child class=" + Class(child) + " text=[" + Text(child) + "] visible=" + IsWindowVisible(child));
+        return lines;
+    }
+
+    public static List<string> DescribeAll(string titlePart) {
+        var lines = new List<string>();
+        EnumWindows((window, parameter) => {
+            if (IsWindowVisible(window) && Text(window).IndexOf(titlePart, StringComparison.OrdinalIgnoreCase) >= 0) {
+                var text = new StringBuilder("window [" + Text(window) + "]");
+                foreach (var child in Children(window)) {
+                    var childText = Text(child);
+                    if (childText.Length > 0) text.Append(" | " + childText);
+                }
+                lines.Add(text.ToString());
+            }
+            return true;
+        }, IntPtr.Zero);
+        return lines;
+    }
+
+    public static bool ClickAnyButton(string titlePart, string buttonText) {
+        var window = FindAnyWindow(titlePart);
+        if (window == IntPtr.Zero) return false;
+        var button = FindChild(window, "Button", buttonText);
+        if (button == IntPtr.Zero || !IsWindowEnabled(button)) return false;
+        PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+        return true;
+    }
+
+    public static bool CloseAnyWindow(string titlePart) {
+        var window = FindAnyWindow(titlePart);
+        if (window == IntPtr.Zero) return false;
+        return PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero);
+    }
+
     public static bool CloseWindow(uint process, string titlePart) {
         var window = FindWindow(process, titlePart);
         if (window == IntPtr.Zero) return false;

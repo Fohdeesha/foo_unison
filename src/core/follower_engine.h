@@ -27,7 +27,6 @@ struct Clash {
 	std::string name;
 	std::uint32_t main_entries = 0;
 	std::size_t local_entries = 0;
-	std::size_t ordinal = 0;
 	ContentHash local_hash;
 };
 
@@ -59,6 +58,7 @@ public:
 	FollowerEngine(Platform& platform, PlaylistHost& host) : m_platform(platform), m_host(host) {}
 
 	void configure(const FollowerSettings& settings, std::vector<NotWanted> not_wanted);
+	void require_first_backup();
 
 	void connected();
 	void disconnected();
@@ -84,8 +84,13 @@ public:
 	bool take_edit_timer_wanted();
 	bool take_retry_wanted();
 	bool take_not_wanted_changed();
+	bool take_first_backup_written();
 	SyncCounts take_counts();
 	std::vector<std::string> take_log();
+
+	bool saving_backup() const { return m_backup.has_value(); }
+	bool waiting_for_first_backup() const { return m_first_backup != FirstBackup::not_needed; }
+	bool backup_failing() const { return m_backup_failing; }
 
 	const std::vector<Clash>& clashes() const { return m_clashes; }
 	const std::vector<PendingDeletion>& pending_deletions() const { return m_pending_deletions; }
@@ -97,6 +102,31 @@ public:
 private:
 	enum class Phase { idle, normalize, entries, deletions };
 	enum class SplitResult { clean, split, failed };
+	enum class FirstBackup { not_needed, needed, failed };
+	enum class BackupFor { everything, takeovers, deletions };
+
+	struct PendingBackup {
+		std::uint64_t ticket = 0;
+		BackupFor purpose = BackupFor::everything;
+		std::vector<Id> ids;
+		std::vector<ContentHash> hashes;
+	};
+
+	struct SavedContent {
+		Id id;
+		std::string name;
+		ContentHash hash;
+		friend bool operator==(const SavedContent&, const SavedContent&) = default;
+	};
+
+	struct Takeover {
+		Id id;
+		std::string name;
+		ContentHash local_hash;
+		bool fetch = false;
+		bool counted = false;
+		bool saved = false;
+	};
 
 	struct Found {
 		std::size_t index = 0;
@@ -117,7 +147,9 @@ private:
 	bool not_wanted_contains(const Id& id) const;
 	std::optional<Found> find_mirror(const Id& id);
 	std::optional<Found> find_candidate(const std::string& name, std::size_t ordinal);
+	std::optional<std::size_t> find_by_content(const std::string& name, const ContentHash& hash, const std::vector<std::size_t>& taken);
 	std::optional<Found> find_orphan(const ManifestEntry& entry);
+	bool takeover_pending(const Id& id) const;
 	bool listed(const Id& id) const;
 	std::vector<std::string> all_names();
 	void request_pass();
@@ -135,6 +167,17 @@ private:
 	bool entry_step(const ManifestEntry& entry);
 	void plan_deletions();
 	void delete_step();
+	void clear_delete_queue();
+	void save_deletions();
+	void takeover_step();
+	void save_takeovers();
+	void first_backup_step();
+	void start_backup(const std::vector<std::size_t>& indices, BackupReason reason, BackupFor purpose, std::vector<Id> ids, std::vector<ContentHash> hashes);
+	bool already_saved(const SavedContent& content) const;
+	void remember_saved(SavedContent content);
+	bool backup_finished();
+	void backup_written(const PendingBackup& backup);
+	void backup_failed(BackupFor purpose, std::size_t count);
 
 	Platform& m_platform;
 	PlaylistHost& m_host;
@@ -160,13 +203,22 @@ private:
 	bool m_retry_wanted = false;
 
 	std::deque<Id> m_fetch_queue;
+	std::vector<Id> m_fresh;
 	std::optional<Id> m_fetch_outstanding;
 	std::optional<Arrived> m_arrived;
 
 	std::deque<Id> m_delete_queue;
+	std::vector<Id> m_saved_deletions;
 	std::vector<PendingDeletion> m_pending_deletions;
 	std::vector<Id> m_approved_deletions;
 	bool m_hold = false;
+
+	std::vector<Takeover> m_takeovers;
+	FirstBackup m_first_backup = FirstBackup::not_needed;
+	bool m_first_backup_written = false;
+	std::optional<PendingBackup> m_backup;
+	bool m_backup_failing = false;
+	std::deque<SavedContent> m_saved_content;
 
 	SyncCounts m_counts;
 	std::vector<std::string> m_log;

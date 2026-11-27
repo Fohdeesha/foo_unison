@@ -41,6 +41,8 @@ Follow follow();
 void set_follow(const Follow& value);
 std::vector<NotWantedItem> not_wanted();
 void set_not_wanted(const std::vector<NotWantedItem>& value);
+std::string backed_up_for();
+void set_backed_up_for(const std::string& value);
 
 AutosaveSettings autosave();
 void set_autosave(const AutosaveSettings& value);

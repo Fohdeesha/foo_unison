@@ -95,7 +95,7 @@ function Get-Keys($lists) {
 function Compare-Sets($expected, $actual) {
     $a = Get-Keys $expected
     $b = Get-Keys $actual
-    if ($a.Count -ne $b.Count) { return "the main PC shares $($a.Count) playlists, the follower mirrors $($b.Count)" }
+    if ($a.Count -ne $b.Count) { return "the leader shares $($a.Count) playlists, the follower mirrors $($b.Count)" }
     for ($i = 0; $i -lt $a.Count; $i++) {
         if ($a[$i] -cne $b[$i]) { return "differs at '$(($a[$i] -split "`n")[0])' against '$(($b[$i] -split "`n")[0])'" }
     }
@@ -118,7 +118,7 @@ function Wait-Synced($main, $follower, [double]$seconds) {
 function Assert-Synced($main, $followers, [double]$seconds, [string]$what) {
     foreach ($follower in $followers) {
         $result = Wait-Synced $main $follower $seconds
-        Assert-Rig $result.Ok "${what}: $($follower.Name) mirrors the main PC's $($result.Count) playlists after $($result.Seconds) s$(if ($result.Difference) { ' - ' + $result.Difference })"
+        Assert-Rig $result.Ok "${what}: $($follower.Name) mirrors the leader's $($result.Count) playlists after $($result.Seconds) s$(if ($result.Difference) { ' - ' + $result.Difference })"
     }
 }
 
@@ -179,33 +179,33 @@ function Test-Set($set, [int]$port) {
             [void](Add-Playlist $follower 'Mine' @('file://D:\Music\Follower\mine 1.flac', 'file://D:\Music\Follower\mine 2.flac'))
         }
         Set-Main $main "Main $($set.name)" $port ''
-        Assert-Rig (Wait-RigUntil { (Get-Status $main) -like "Listening on port $port.*" } 30) "the main PC is listening: '$(Get-Status $main)'"
+        Assert-Rig (Wait-RigUntil { (Get-Status $main) -like "Listening on port $port.*" } 30) "the leader is listening: '$(Get-Status $main)'"
         [void](Close-UnisonPage $main)
 
         $shared = (Get-Shared $main).Count
         $entries = 0
         foreach ($list in (Get-Shared $main)) { $entries += $list.Entries.Count }
-        Note "$($set.name): the main PC shares $shared playlists with $entries entries"
+        Note "$($set.name): the leader shares $shared playlists with $entries entries"
 
         foreach ($follower in $followers) {
             $started = Get-Date
             Set-Follower $follower "Follower $($follower.Name)" "127.0.0.1:$port" ''
             $result = Wait-Synced $main $follower 120
             $took = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
-            Assert-Rig $result.Ok "first sync: $($follower.Name) holds the main PC's $shared playlists and $entries entries $took s after Apply$(if ($result.Difference) { ' - ' + $result.Difference })"
+            Assert-Rig $result.Ok "first sync: $($follower.Name) holds the leader's $shared playlists and $entries entries $took s after Apply$(if ($result.Difference) { ' - ' + $result.Difference })"
             $status = Get-Status $follower
             Assert-Rig ($status -like "Connected to `"Main $($set.name)`".*Playlists mirrored: $shared.*") "$($follower.Name): the page says so: '$status'"
             Save-RigWindowShot $follower 'Preferences' (Join-Path $Out "$($follower.Name)-page-follower.png")
             [void](Close-UnisonPage $follower)
             $own = Get-Local $follower 'Selection'
-            Assert-Rig ($own.Count -eq 1 -and $own[0].Entries.Count -eq 1 -and $own[0].Entries[0] -like '*own selection.flac') "$($follower.Name): its own Selection playlist is untouched and the main PC's was not mirrored"
+            Assert-Rig ($own.Count -eq 1 -and $own[0].Entries.Count -eq 1 -and $own[0].Entries[0] -like '*own selection.flac') "$($follower.Name): its own Selection playlist is untouched and the leader's was not mirrored"
             $mine = Get-Local $follower 'Mine'
             Assert-Rig ($mine.Count -eq 1 -and $mine[0].Entries.Count -eq 2) "$($follower.Name): its own playlist 'Mine' is untouched"
-            Assert-Rig (@((Get-Lists $follower) | Where-Object { $_.Name -eq 'Smart' }).Count -eq 0) "$($follower.Name): the main PC's autoplaylist was not mirrored"
+            Assert-Rig (@((Get-Lists $follower) | Where-Object { $_.Name -eq 'Smart' }).Count -eq 0) "$($follower.Name): the leader's autoplaylist was not mirrored"
         }
         Assert-Rig (Open-UnisonPage $main) 'the main page opens again'
         $status = Get-Status $main
-        Assert-Rig ($status -like "*Followers connected: $($followers.Count)*") "the main PC counts $($followers.Count) followers: '$status'"
+        Assert-Rig ($status -like "*Followers connected: $($followers.Count)*") "the leader counts $($followers.Count) followers: '$status'"
         [void](Close-UnisonPage $main)
 
         $rock = Find-Index $main 'Rock'
@@ -222,7 +222,7 @@ function Test-Set($set, [int]$port) {
         Start-Sleep -Seconds 12
         $pauses = @($followers | ForEach-Object { "$($_.Name) $(((Invoke-Driver $_ 'stall' @('stop'))[0] -split "`t")[1]) ms" })
         $mainPause = ((Invoke-Driver $main 'stall' @('stop'))[0] -split "`t")[1]
-        Note "$($set.name): longest pause of the main thread while 20,000 tracks were reordered and mirrored: main PC $mainPause ms (includes the reorder itself); followers $($pauses -join ', ')"
+        Note "$($set.name): longest pause of the main thread while 20,000 tracks were reordered and mirrored: leader $mainPause ms (includes the reorder itself); followers $($pauses -join ', ')"
         Assert-Synced $main $followers 30 'reorder 20,000 tracks'
         [void](Invoke-Driver $main 'sort' @("$big", '%path%') 60)
         Assert-Synced $main $followers 30 'sort 20,000 tracks'
@@ -253,22 +253,22 @@ function Test-Set($set, [int]$port) {
         Assert-Synced $main @($away) 30 'a follower that was off catches up'
 
         $stopped = Stop-Rig $main
-        Assert-Rig $stopped.Clean "the main PC closes cleanly with $($followers.Count) followers connected ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
+        Assert-Rig $stopped.Clean "the leader closes cleanly with $($followers.Count) followers connected ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
         Start-Sleep -Seconds 3
-        foreach ($follower in $followers) { Assert-Rig (-not $follower.Process.HasExited) "$($follower.Name) keeps running without its main PC" }
-        Assert-Rig ((Start-Rig $main) -ge 0) 'the main PC started again'
+        foreach ($follower in $followers) { Assert-Rig (-not $follower.Process.HasExited) "$($follower.Name) keeps running without its leader" }
+        Assert-Rig ((Start-Rig $main) -ge 0) 'the leader started again'
         [void](Add-Playlist $main 'After the restart' @('file://D:\Music\After\1.flac'))
-        Assert-Synced $main $followers 75 'followers find the restarted main PC by themselves'
+        Assert-Synced $main $followers 75 'followers find the restarted leader by themselves'
 
         Stop-RigHard $main
         Start-Sleep -Seconds 2
-        Assert-Rig ((Start-Rig $main) -ge 0) 'the main PC started after being killed'
+        Assert-Rig ((Start-Rig $main) -ge 0) 'the leader started after being killed'
         [void](Add-Playlist $main 'After the kill' @('file://D:\Music\After\2.flac'))
-        Assert-Synced $main $followers 75 'followers follow the main PC again after it was killed'
+        Assert-Synced $main $followers 75 'followers follow the leader again after it was killed'
         foreach ($follower in $followers) {
             $names = @((Get-Lists $follower) | ForEach-Object { $_.Name })
             $twice = @($names | Group-Object | Where-Object { $_.Count -gt 1 -and $_.Name -ne 'Twin' -and $_.Name -ne 'Twin renamed' })
-            Assert-Rig ($twice.Count -eq 0) "$($follower.Name): no playlist exists twice after the main PC lost unsaved state ($(($twice | ForEach-Object { $_.Name }) -join ', '))"
+            Assert-Rig ($twice.Count -eq 0) "$($follower.Name): no playlist exists twice after the leader lost unsaved state ($(($twice | ForEach-Object { $_.Name }) -join ', '))"
         }
 
         Set-Main $main "Main $($set.name)" $port 'open sesame'

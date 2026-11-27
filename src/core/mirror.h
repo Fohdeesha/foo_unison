@@ -35,6 +35,9 @@ struct LocalPlaylist {
 
 enum class ReplaceResult { done, refused_unchanged, failed_changed };
 
+enum class BackupReason { started_following, deleting_mirrors, taking_over };
+enum class BackupProgress { writing, written, failed };
+
 class PlaylistHost {
 public:
 	virtual ~PlaylistHost() = default;
@@ -51,6 +54,8 @@ public:
 	virtual bool set_tag(std::size_t index, const MirrorTag* tag) = 0;
 	virtual std::optional<std::size_t> active() = 0;
 	virtual void activate(std::size_t index) = 0;
+	virtual std::optional<std::uint64_t> back_up(std::span<const std::size_t> indices, BackupReason reason) = 0;
+	virtual BackupProgress backup_progress(std::uint64_t ticket) = 0;
 };
 
 class IgnoreList {

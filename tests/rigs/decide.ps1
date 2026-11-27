@@ -186,7 +186,7 @@ function Test-Pair($definition, [int]$port) {
         Assert-Rig ((Select-ListItem $follower $decisions $idSkippedList 0) -and (Push-WindowButton $follower $decisions $idAgain)) 'Mirror again for Clash C'
         Assert-Rig (Wait-RigUntil { (Get-ListCount $follower $decisions $idClashList) -eq 1 } 15) 'it is a clash again, because mine still differs'
         Assert-Rig ((Select-ListItem $follower $decisions $idClashList 0) -and (Push-WindowButton $follower $decisions $idReplace)) 'Clash C: replace mine'
-        Assert-Rig (Wait-Synced $main $follower 20) 'every playlist of the main PC is mirrored now'
+        Assert-Rig (Wait-Synced $main $follower 20) 'every playlist of the leader is mirrored now'
 
         $rock = Find-Index $follower 'Rock'
         [void](Invoke-Driver $follower 'activate' @("$rock"))
@@ -194,7 +194,7 @@ function Test-Pair($definition, [int]$port) {
         Assert-Rig (Wait-RigUntil { (Find-Named $follower 'Rock (local)').Count -eq 1 } 15) 'an edit to a mirror is kept as "Rock (local)"'
         $copy = Find-Named $follower 'Rock (local)'
         if ($copy.Count -eq 1) { Assert-Rig ($copy[0].Entries.Count -eq 4 -and -not $copy[0].Mirror -and $copy[0].Flags -match 'a') "the copy holds my four tracks and is the playlist now shown (flags '$($copy[0].Flags)')" }
-        Assert-Rig (Wait-Synced $main $follower 20) 'and the mirror Rock is back to the main PC''s three tracks'
+        Assert-Rig (Wait-Synced $main $follower 20) 'and the mirror Rock is back to the leader''s three tracks'
         $rock = Find-Index $follower 'Rock'
         [void](Invoke-Driver $follower 'removeitems' @("$rock", '0', '1'))
         Assert-Rig (Wait-RigUntil { @((Get-Lists $follower) | Where-Object { $_.Name.StartsWith('Rock (local') }).Count -eq 2 } 15) 'a second edit makes a second local copy'
@@ -207,7 +207,7 @@ function Test-Pair($definition, [int]$port) {
         $jazz = Find-Index $follower 'Jazz'
         [void](Invoke-Driver $follower 'rename' @("$jazz", 'My Jazz'))
         Assert-Rig (Wait-RigUntil { (Find-Index $follower 'My Jazz' $false) -ge 0 -and (Find-Index $follower 'Jazz' $true) -ge 0 } 15) 'a renamed mirror: my name goes to a copy and the mirror is called Jazz again'
-        Assert-Rig (Wait-Synced $main $follower 20) 'mirrors equal the main PC after the rename'
+        Assert-Rig (Wait-Synced $main $follower 20) 'mirrors equal the leader after the rename'
 
         $keep = Find-Index $follower 'Keep 01'
         $before = (Get-Lists $follower).Count
@@ -220,10 +220,10 @@ function Test-Pair($definition, [int]$port) {
         [void](Invoke-Driver $follower 'remove' @("$(Find-Index $follower 'Keep 02')"))
         [void](Invoke-Driver $main 'additems' @("$(Find-Index $main 'Keep 02' $false)", 'end', "0`tfile://D:\Music\Keep 2\later.flac"))
         Start-Sleep -Seconds 7
-        Assert-Rig ((Find-Named $follower 'Keep 02').Count -eq 0) 'a mirror deleted on the follower stays gone when the main PC changes it'
+        Assert-Rig ((Find-Named $follower 'Keep 02').Count -eq 0) 'a mirror deleted on the follower stays gone when the leader changes it'
         Assert-Rig (Wait-RigUntil { (Get-ListCount $follower $decisions $idSkippedList) -eq 1 } 10) 'it is on the not-mirrored list'
         Assert-Rig ((Select-ListItem $follower $decisions $idSkippedList 0) -and (Push-WindowButton $follower $decisions $idAgain)) 'Mirror again for Keep 02'
-        Assert-Rig (Wait-Synced $main $follower 20) 'it comes back with the main PC''s current tracks'
+        Assert-Rig (Wait-Synced $main $follower 20) 'it comes back with the leader''s current tracks'
 
         Assert-Rig (Open-UnisonPage $follower) 'the follower page opens'
         Assert-Rig (([RigWindows]::SetChecked([uint32]$follower.Process.Id, 'Preferences', $idReturn, $true)) -and (Push-RigApply $follower)) 'deleted mirrors come back: switched on'
@@ -231,10 +231,10 @@ function Test-Pair($definition, [int]$port) {
         Assert-Rig (Wait-Synced $main $follower 30) 'still in step after the setting changed'
         [void](Invoke-Driver $follower 'remove' @("$(Find-Index $follower 'Keep 03')"))
         Assert-Rig (Wait-RigUntil { (Find-Named $follower 'Keep 03').Count -eq 1 } 30) 'with that setting a deleted mirror comes back by itself'
-        Assert-Rig (Wait-Synced $main $follower 20) 'and holds the main PC''s tracks'
+        Assert-Rig (Wait-Synced $main $follower 20) 'and holds the leader''s tracks'
 
         foreach ($n in 1..4) { [void](Invoke-Driver $main 'remove' @("$(Find-Index $main "Few $n" $false)")) }
-        Assert-Rig (Wait-Synced $main $follower 30) 'four playlists deleted on the main PC are deleted on the follower without a question'
+        Assert-Rig (Wait-Synced $main $follower 30) 'four playlists deleted on the leader are deleted on the follower without a question'
 
         foreach ($n in 1..6) { [void](Invoke-Driver $main 'remove' @("$(Find-Index $main "Del $n" $false)")) }
         Start-Sleep -Seconds 9
@@ -242,19 +242,19 @@ function Test-Pair($definition, [int]$port) {
         Assert-Rig ($held.Count -eq 6) "six deletions at once are held back ($($held.Count) of 6 still there)"
         if (-not (Wait-RigUntil { (Get-ListCount $follower $decisions $idClashList) -ge 0 } 1)) { Open-Decisions $follower }
         $question = ''
-        Assert-Rig (Wait-RigUntil { $script:question = Get-WindowText $follower $decisions $idDeleteText; $script:question -like 'The main PC removed 6 playlists:*Delete them here too?' } 10) "the window asks: '$(Get-WindowText $follower $decisions $idDeleteText)'"
+        Assert-Rig (Wait-RigUntil { $script:question = Get-WindowText $follower $decisions $idDeleteText; $script:question -like 'The leader removed 6 playlists:*Delete them here too?' } 10) "the window asks: '$(Get-WindowText $follower $decisions $idDeleteText)'"
         Save-RigWindowShot $follower $decisions (Join-Path $Out "$($definition.name)-decisions-deletions.png")
         Assert-Rig (Push-WindowButton $follower $decisions $idDeleteNo) 'Keep them pressed'
         Assert-Rig (Wait-RigUntil { @((Get-Lists $follower) | Where-Object { $_.Name -like 'Del ?' -and -not $_.Mirror }).Count -eq 6 } 15) 'the six stay, as ordinary playlists'
-        Assert-Rig (Wait-Synced $main $follower 20) 'the mirrors equal the main PC'
+        Assert-Rig (Wait-Synced $main $follower 20) 'the mirrors equal the leader'
 
         foreach ($n in 1..6) { [void](Add-Playlist $main "Gone $n" (Tracks "Gone $n" 2)) }
         Assert-Rig (Wait-Synced $main $follower 30) 'six new playlists arrive'
         foreach ($n in 1..6) { [void](Invoke-Driver $main 'remove' @("$(Find-Index $main "Gone $n" $false)")) }
-        Assert-Rig (Wait-RigUntil { (Get-WindowText $follower $decisions $idDeleteText) -like 'The main PC removed 6 playlists:*' } 20) 'the window asks about six deletions again'
+        Assert-Rig (Wait-RigUntil { (Get-WindowText $follower $decisions $idDeleteText) -like 'The leader removed 6 playlists:*' } 20) 'the window asks about six deletions again'
         Assert-Rig (Push-WindowButton $follower $decisions $idDeleteYes) 'Delete them pressed'
         Assert-Rig (Wait-RigUntil { @((Get-Lists $follower) | Where-Object { $_.Name -like 'Gone ?' }).Count -eq 0 } 15) 'the six are deleted'
-        Assert-Rig (Wait-Synced $main $follower 20) 'the mirrors equal the main PC'
+        Assert-Rig (Wait-Synced $main $follower 20) 'the mirrors equal the leader'
         $mine = Find-Named $follower 'Mine'
         Assert-Rig ($mine.Count -eq 1 -and $mine[0].Entries.Count -eq 2 -and -not $mine[0].Mirror) 'the follower''s own playlist was never touched'
 

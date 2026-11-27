@@ -42,6 +42,7 @@
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="autosave.cpp" />
+    <ClCompile Include="backups.cpp" />
     <ClCompile Include="decisions.cpp" />
     <ClCompile Include="follower_role.cpp" />
     <ClCompile Include="log.cpp" />
@@ -59,6 +60,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="autosave.h" />
+    <ClInclude Include="backups.h" />
     <ClInclude Include="decisions.h" />
     <ClInclude Include="follower_role.h" />
     <ClInclude Include="log.h" />

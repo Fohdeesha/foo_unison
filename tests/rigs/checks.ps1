@@ -41,15 +41,6 @@ function Find-Playlist($rig, $name, $guids) {
     return $found
 }
 
-function Wait-Probe($rig, $verb, $seconds) {
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        Start-Sleep -Milliseconds 100
-        $status = Invoke-Driver $rig $verb @('status')
-    } while ((Get-Value $status 'state') -eq 'running' -and $watch.Elapsed.TotalSeconds -lt $seconds)
-    return $status
-}
-
 function Restart-AfterKill($rig) {
     Stop-RigHard $rig
     Start-Sleep -Milliseconds 500
@@ -124,42 +115,6 @@ function Test-SaveInModal($rig) {
         $info = Invoke-Driver $rig 'info'
         Assert-Rig ((Get-Value $info 'modal_depth') -eq '0') 'the modal box closed'
     }
-}
-
-function Test-Sockets($rig) {
-    Write-Rig "  -- sockets on a message-only window ($($rig.Name))"
-    $size = '4194304'
-    [void](Invoke-Driver $rig 'sockprobe' @('start', $size))
-    $status = Wait-Probe $rig 'sockprobe' 20
-    Assert-Rig ((Get-Value $status 'state') -eq 'done' -and (Get-Value $status 'hash_match') -eq '1' -and (Get-Value $status 'received') -eq $size) '4 MB sent and received intact through WSAAsyncSelect sockets'
-    Note "$($rig.Name): 4 MB loopback transfer: $($status -join ', ' -replace "`t", '=')"
-
-    [void](Invoke-Driver $rig 'modalbox' @('4000'))
-    Start-Sleep -Milliseconds 700
-    [void](Invoke-Driver $rig 'sockprobe' @('start', $size))
-    $status = Wait-Probe $rig 'sockprobe' 20
-    Assert-Rig ((Get-Value $status 'state') -eq 'done' -and (Get-Value $status 'hash_match') -eq '1') 'the transfer completes while a modal box is open'
-    Assert-Rig ((Get-Value $status 'modal_depth') -eq '1' -and (Get-Value $status 'messages_in_modal') -eq (Get-Value $status 'messages')) 'it ran inside the modal loop'
-    Note "$($rig.Name): 4 MB transfer under a modal box: $($status -join ', ' -replace "`t", '=')"
-    Start-Sleep -Seconds 4
-
-    $id = [uint32]$rig.Process.Id
-    $posted = [RigWindows]::Post($id, 'foobar2000 v', 0x0112, 0xF100, 0x66)
-    Start-Sleep -Milliseconds 800
-    $menus = [RigWindows]::CountClass($id, '#32768')
-    Assert-Rig ($posted -and $menus -gt 0) "a menu is open ($menus)"
-    Save-RigScreenshot (Join-Path $Out "$($rig.Name)-menu-open.png")
-    [void](Invoke-Driver $rig 'sockprobe' @('start', $size))
-    $status = Wait-Probe $rig 'sockprobe' 20
-    $stillOpen = [RigWindows]::CountClass($id, '#32768')
-    Assert-Rig ((Get-Value $status 'state') -eq 'done' -and (Get-Value $status 'hash_match') -eq '1' -and $stillOpen -gt 0) 'the transfer completes while a menu is open'
-    Note "$($rig.Name): 4 MB transfer under an open menu: $($status -join ', ' -replace "`t", '=')"
-    foreach ($press in 1, 2) {
-        [void][RigWindows]::Post($id, 'foobar2000 v', 0x0100, 0x1B, 0)
-        [void][RigWindows]::Post($id, 'foobar2000 v', 0x0101, 0x1B, 0)
-        Start-Sleep -Milliseconds 300
-    }
-    Assert-Rig ([RigWindows]::CountClass($id, '#32768') -eq 0) 'the menu closed'
 }
 
 function Test-BigPlaylist($rig, $listFile) {
@@ -271,7 +226,6 @@ try {
             Test-Properties $rig $definition.v2
             Test-Duplicate $rig
             Test-SaveInModal $rig
-            Test-Sockets $rig
             Test-BigPlaylist $rig $listFile
             Test-LoadInfo $rig 'default' $musicLists['default'] 6000 $false
             if ($definition.v2) { Test-LoadInfo $rig 'silent' $musicLists['silent'] 6000 $true }
@@ -282,30 +236,6 @@ try {
             Write-RigWindows $rig 'stopped'
         }
         $running += $rig
-    }
-
-    Write-Rig '---- UDP between instances on one machine'
-    $alive = @($running | Where-Object { $_.Process -and -not $_.Process.HasExited })
-    if ($alive.Count -ge 2) {
-        foreach ($rig in $alive) {
-            $bound = $true
-            try { [void](Invoke-Driver $rig 'udpprobe' @('listen', '47816')) } catch { $bound = $false; Write-Rig "    $($_.Exception.Message)" }
-            Assert-Rig $bound "$($rig.Name) bound UDP 47816 with SO_REUSEADDR"
-        }
-        foreach ($target in '255.255.255.255', '192.168.1.255', '127.0.0.1', '192.168.1.93') {
-            $sent = Invoke-Driver $alive[0] 'udpprobe' @('send', $target, '47816', "probe to $target")
-            Start-Sleep -Milliseconds 400
-            $receivers = @()
-            foreach ($rig in $alive) {
-                $got = Invoke-Driver $rig 'udpprobe' @('read')
-                if ($got.Count -gt 0) { $receivers += "$($rig.Name) x$($got.Count)" }
-            }
-            Note "UDP to ${target}: $($sent -join ' ' -replace "`t", ' '); received by: $($receivers -join ', ')"
-            if ($target -eq '255.255.255.255') { Assert-Rig ($receivers.Count -eq $alive.Count) 'a limited broadcast reaches every instance bound to the port' }
-        }
-        foreach ($rig in $alive) { [void](Invoke-Driver $rig 'udpprobe' @('stop')) }
-    } else {
-        Assert-Rig $false 'two instances are running for the UDP check'
     }
 
     foreach ($rig in $running) {

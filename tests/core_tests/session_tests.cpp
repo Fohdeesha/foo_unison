@@ -13,7 +13,7 @@ using namespace unison;
 namespace {
 
 Identity main_identity(std::string key = {}) {
-	return Identity{support::id_of(0xA1), "Main PC", std::move(key)};
+	return Identity{support::id_of(0xA1), "Leader", std::move(key)};
 }
 
 Identity follower_identity(std::string key = {}) {
@@ -198,7 +198,7 @@ TEST(session_greeting_without_keys) {
 	CHECK(established != nullptr && accepted != nullptr);
 	if (!established || !accepted) return;
 	CHECK(established->main_id == support::id_of(0xA1));
-	CHECK_EQ(established->main_name, std::string("Main PC"));
+	CHECK_EQ(established->main_name, std::string("Leader"));
 	CHECK(!established->key_required);
 	CHECK(accepted->follower_id == support::id_of(0xF1));
 	CHECK_EQ(accepted->name, std::string("Follower PC"));

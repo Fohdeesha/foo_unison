@@ -56,7 +56,7 @@ try {
     $index = (Invoke-Driver $pairMain 'create' @('Shared'))[0]
     [void](Invoke-Driver $pairMain 'additems' @($index, 'end', "0`tfile://D:MusicIdle.flac", "0`tfile://D:MusicIdle.flac"))
     Assert-Rig (Open-UnisonPage $pairMain) 'the pair main page opens'
-    Assert-Rig ((Set-PageText $pairMain 1003 '1') -and (Set-PageChoice $pairMain 1101 1) -and (Set-PageText $pairMain 1103 "$pairPort") -and (Push-RigApply $pairMain)) 'the pair main: role Main PC, autosave after 1 minute'
+    Assert-Rig ((Set-PageText $pairMain 1003 '1') -and (Set-PageChoice $pairMain 1101 1) -and (Set-PageText $pairMain 1103 "$pairPort") -and (Push-RigApply $pairMain)) 'the pair main: role Leader, autosave after 1 minute'
     Assert-Rig (Wait-RigUntil { (Get-PageText $pairMain 1106) -like "Listening on port $pairPort.*" } 30) "the pair main listens: '$(Get-PageText $pairMain 1106)'"
     [void](Close-UnisonPage $pairMain)
     Assert-Rig (Open-UnisonPage $pairFollower) 'the pair follower page opens'
@@ -120,9 +120,9 @@ try {
     $pairMainItem = $rigs | Where-Object { $_.Definition.name -eq 'idle-1.6.20-main' }
     $pairFollowerItem = $rigs | Where-Object { $_.Definition.name -eq 'idle-2.26.3-x64-follower' }
     $pairEarly = @($pairMainItem.Writes | Where-Object { $_.Minute -lt 58 })
-    Assert-Rig ($pairEarly.Count -eq 0) "a connected 1.6.20 main PC wrote nothing to its profile in 58 idle minutes ($($pairEarly.Count) writes)"
+    Assert-Rig ($pairEarly.Count -eq 0) "a connected 1.6.20 leader wrote nothing to its profile in 58 idle minutes ($($pairEarly.Count) writes)"
     Assert-Rig ($pairFollowerItem.Writes.Count -eq 0) "a connected 2.26.3 x64 follower wrote nothing to its profile ($($pairFollowerItem.Writes.Count) writes)"
-    Assert-Rig (($pairMainItem.Cpu - $without.Cpu) -lt 1.0) "a connected main PC adds under 1 s of processor time per idle hour ($($pairMainItem.Cpu) s against $($without.Cpu) s)"
+    Assert-Rig (($pairMainItem.Cpu - $without.Cpu) -lt 1.0) "a connected leader adds under 1 s of processor time per idle hour ($($pairMainItem.Cpu) s against $($without.Cpu) s)"
     Assert-Rig (($pairFollowerItem.Cpu - $without2.Cpu) -lt 1.0) "a connected follower adds under 1 s of processor time per idle hour ($($pairFollowerItem.Cpu) s against $($without2.Cpu) s)"
     if (-not $pairFollower.Process.HasExited) {
         Assert-Rig (Open-UnisonPage $pairFollower) 'the pair follower page opens after the hour'

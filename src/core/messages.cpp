@@ -70,6 +70,7 @@ struct Encoder {
 			writer.raw(entry.hash.view());
 			writer.u32(entry.entry_count);
 			writer.raw(entry.origin.view());
+			writer.u8(entry.flags);
 			if (!put_name(writer, entry.name)) valid = false;
 		}
 	}
@@ -138,7 +139,7 @@ std::optional<Message> decode_manifest(ByteReader& reader) {
 	message.entries.reserve((std::min)(count, std::uint32_t{1024}));
 	for (std::uint32_t i = 0; i < count; ++i) {
 		ManifestEntry entry;
-		if (!reader.fill(entry.id.bytes) || !reader.fill(entry.hash.bytes) || !reader.u32(entry.entry_count) || !reader.fill(entry.origin.bytes) || !get_name(reader, entry.name)) return std::nullopt;
+		if (!reader.fill(entry.id.bytes) || !reader.fill(entry.hash.bytes) || !reader.u32(entry.entry_count) || !reader.fill(entry.origin.bytes) || !reader.u8(entry.flags) || !get_name(reader, entry.name)) return std::nullopt;
 		if (entry.id.is_zero() || entry.entry_count > kMaxPlaylistEntries) return std::nullopt;
 		message.entries.push_back(std::move(entry));
 	}

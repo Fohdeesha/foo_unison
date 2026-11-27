@@ -38,13 +38,18 @@ void FollowerEngine::configure(const FollowerSettings& settings, std::vector<Not
 		m_fetch_outstanding.reset();
 		m_arrived.reset();
 		m_host.discard_prepared();
-		m_delete_queue.clear();
+		clear_delete_queue();
 		m_pending_deletions.clear();
 		m_approved_deletions.clear();
 		m_clashes.clear();
+		m_takeovers.clear();
 		m_hold = false;
 	}
 	if (m_connected) request_pass();
+}
+
+void FollowerEngine::require_first_backup() {
+	if (!m_backup || m_backup->purpose != BackupFor::everything) m_first_backup = FirstBackup::needed;
 }
 
 bool FollowerEngine::mine(const LocalPlaylist& playlist) const {
@@ -95,6 +100,21 @@ std::optional<FollowerEngine::Found> FollowerEngine::find_candidate(const std::s
 	return std::nullopt;
 }
 
+std::optional<std::size_t> FollowerEngine::find_by_content(const std::string& name, const ContentHash& hash, const std::vector<std::size_t>& taken) {
+	const std::size_t count = m_host.count();
+	for (std::size_t index = 0; index < count; ++index) {
+		if (contains(taken, index)) continue;
+		const LocalPlaylist info = m_host.describe(index);
+		if (info.name != name || mine(info) || info.locked || info.autoplaylist) continue;
+		if (content_hash(m_platform, m_host.entries(index)) == hash) return index;
+	}
+	return std::nullopt;
+}
+
+bool FollowerEngine::takeover_pending(const Id& id) const {
+	return std::any_of(m_takeovers.begin(), m_takeovers.end(), [&id](const Takeover& item) { return item.id == id; });
+}
+
 std::vector<std::string> FollowerEngine::all_names() {
 	std::vector<std::string> names;
 	const std::size_t count = m_host.count();
@@ -142,12 +162,13 @@ void FollowerEngine::connected() {
 
 void FollowerEngine::disconnected() {
 	m_connected = false;
+	m_fresh.clear();
 	m_manifest.reset();
 	m_phase = Phase::idle;
 	m_pass_requested = false;
 	m_fetch_outstanding.reset();
 	m_fetch_queue.clear();
-	m_delete_queue.clear();
+	clear_delete_queue();
 	m_pending_deletions.clear();
 	m_approved_deletions.clear();
 	m_new_clashes.clear();
@@ -156,7 +177,7 @@ void FollowerEngine::disconnected() {
 void FollowerEngine::manifest_received(Manifest manifest) {
 	m_manifest = std::move(manifest);
 	m_phase = Phase::idle;
-	m_delete_queue.clear();
+	clear_delete_queue();
 	request_pass();
 }
 
@@ -204,6 +225,7 @@ void FollowerEngine::edit_timer_fired() {
 }
 
 void FollowerEngine::retry_timer_fired() {
+	if (m_first_backup == FirstBackup::failed) m_first_backup = FirstBackup::needed;
 	for (const Id& id : m_split_later) add_once(m_edited, id);
 	m_split_later.clear();
 	m_edit_due = !m_edited.empty();
@@ -232,11 +254,6 @@ bool FollowerEngine::resolve_clash(const Id& id, ClashChoice choice) {
 	const Clash clash = *found_clash;
 	m_clashes.erase(found_clash);
 	request_pass();
-	if (choice != ClashChoice::do_not_mirror) {
-		for (Clash& other : m_clashes) {
-			if (other.name == clash.name && other.ordinal > clash.ordinal) --other.ordinal;
-		}
-	}
 	if (choice == ClashChoice::do_not_mirror) {
 		if (!not_wanted_contains(id)) {
 			m_not_wanted.push_back(NotWanted{id, clash.name});
@@ -244,26 +261,23 @@ bool FollowerEngine::resolve_clash(const Id& id, ClashChoice choice) {
 		}
 		return true;
 	}
-	const auto candidate = find_candidate(clash.name, clash.ordinal);
+	const auto candidate = find_by_content(clash.name, clash.local_hash, {});
 	if (!candidate) return false;
-	const ContentHash current = content_hash(m_platform, m_host.entries(candidate->index));
-	if (current != clash.local_hash) return false;
 	if (choice == ClashChoice::keep_mine) {
 		const std::string name = local_copy_name(clash.name, all_names());
-		if (!m_host.rename(candidate->index, name)) {
+		if (!m_host.rename(*candidate, name)) {
 			refused("renaming", clash.name);
 			return false;
 		}
 		return true;
 	}
-	MirrorTag tag;
-	tag.main_id = m_settings.main_id;
-	tag.playlist_id = id;
-	tag.applied_hash = current;
-	tag.applied_name = clash.name;
-	if (!m_host.set_tag(candidate->index, &tag)) {
-		refused("marking", clash.name);
-		return false;
+	if (!takeover_pending(id)) {
+		Takeover item;
+		item.id = id;
+		item.name = clash.name;
+		item.local_hash = clash.local_hash;
+		item.fetch = true;
+		m_takeovers.push_back(std::move(item));
 	}
 	return true;
 }
@@ -441,7 +455,8 @@ void FollowerEngine::apply_step() {
 	tag.applied_hash = arrived.hash;
 	tag.needs_content = false;
 	if (!m_host.set_tag(found->index, &tag)) refused("marking", found->info.name);
-	++m_counts.updated;
+	if (contains(m_fresh, arrived.id)) erase_value(m_fresh, arrived.id);
+	else ++m_counts.updated;
 	m_arrived.reset();
 }
 
@@ -465,7 +480,7 @@ void FollowerEngine::normalize() {
 }
 
 bool FollowerEngine::entry_step(const ManifestEntry& entry) {
-	if (ignored(entry.name) || not_wanted_contains(entry.id)) return true;
+	if (ignored(entry.name) || not_wanted_contains(entry.id) || (entry.flags & kEntryHeld)) return true;
 	if (const auto mirror = find_mirror(entry.id)) {
 		if (ignored(mirror->info.name)) return true;
 		MirrorTag tag = *mirror->info.tag;
@@ -509,6 +524,10 @@ bool FollowerEngine::entry_step(const ManifestEntry& entry) {
 		++m_counts.repaired;
 		return false;
 	}
+	if (takeover_pending(entry.id)) {
+		++m_clash_ordinals[entry.name];
+		return true;
+	}
 	const std::size_t ordinal = m_clash_ordinals[entry.name];
 	const auto candidate = find_candidate(entry.name, ordinal);
 	if (!candidate) {
@@ -528,26 +547,26 @@ bool FollowerEngine::entry_step(const ManifestEntry& entry) {
 			return true;
 		}
 		++m_counts.created;
-		if (tag.applied_hash != entry.hash) want_fetch(entry.id);
+		if (tag.applied_hash != entry.hash) {
+			add_once(m_fresh, entry.id);
+			want_fetch(entry.id);
+		}
 		return true;
 	}
 	const std::vector<Entry> local = m_host.entries(candidate->index);
 	const ContentHash hash = content_hash(m_platform, local);
-	if (hash == entry.hash) {
-		MirrorTag tag;
-		tag.main_id = m_settings.main_id;
-		tag.playlist_id = entry.id;
-		tag.applied_hash = hash;
-		tag.applied_name = entry.name;
-		if (!m_host.set_tag(candidate->index, &tag)) {
-			refused("marking", entry.name);
-			return true;
-		}
-		++m_counts.adopted;
+	++m_clash_ordinals[entry.name];
+	if (hash == entry.hash || local.empty()) {
+		Takeover item;
+		item.id = entry.id;
+		item.name = entry.name;
+		item.local_hash = hash;
+		item.fetch = hash != entry.hash;
+		item.counted = true;
+		m_takeovers.push_back(std::move(item));
 		return true;
 	}
-	++m_clash_ordinals[entry.name];
-	m_new_clashes.push_back(Clash{entry.id, entry.name, entry.entry_count, local.size(), ordinal, hash});
+	m_new_clashes.push_back(Clash{entry.id, entry.name, entry.entry_count, local.size(), hash});
 	return true;
 }
 
@@ -566,9 +585,10 @@ void FollowerEngine::plan_deletions() {
 		if (ignored(info.name)) continue;
 		if (!std::binary_search(listed.begin(), listed.end(), info.tag->playlist_id)) missing.push_back(PendingDeletion{info.tag->playlist_id, info.tag->applied_name});
 	}
+	mirrors += m_takeovers.size();
 	m_clashes = std::move(m_new_clashes);
 	m_new_clashes.clear();
-	m_delete_queue.clear();
+	clear_delete_queue();
 	if (missing.empty()) {
 		m_hold = false;
 		m_pending_deletions.clear();
@@ -591,9 +611,48 @@ void FollowerEngine::plan_deletions() {
 	for (const PendingDeletion& item : unanswered) m_delete_queue.push_back(item.id);
 }
 
+void FollowerEngine::clear_delete_queue() {
+	m_delete_queue.clear();
+	m_saved_deletions.clear();
+}
+
+void FollowerEngine::save_deletions() {
+	std::vector<std::size_t> indices;
+	std::vector<Id> ids;
+	std::vector<ContentHash> hashes;
+	const std::size_t count = m_host.count();
+	for (std::size_t index = 0; index < count; ++index) {
+		const LocalPlaylist info = m_host.describe(index);
+		if (!mine(info) || ignored(info.name)) continue;
+		const Id id = info.tag->playlist_id;
+		if (contains(m_saved_deletions, id) || contains(ids, id)) continue;
+		if (std::find(m_delete_queue.begin(), m_delete_queue.end(), id) == m_delete_queue.end()) continue;
+		const ContentHash hash = content_hash(m_platform, m_host.entries(index));
+		if (already_saved(SavedContent{id, std::string(), hash})) {
+			m_saved_deletions.push_back(id);
+			continue;
+		}
+		indices.push_back(index);
+		ids.push_back(id);
+		hashes.push_back(hash);
+	}
+	std::deque<Id> kept;
+	for (const Id& id : m_delete_queue) {
+		if (contains(m_saved_deletions, id) || contains(ids, id)) kept.push_back(id);
+	}
+	m_delete_queue = std::move(kept);
+	if (!indices.empty()) start_backup(indices, BackupReason::deleting_mirrors, BackupFor::deletions, std::move(ids), std::move(hashes));
+}
+
 void FollowerEngine::delete_step() {
+	if (!contains(m_saved_deletions, m_delete_queue.front())) {
+		m_last_step = "saving a backup of mirrors before deleting them";
+		save_deletions();
+		return;
+	}
 	const Id id = m_delete_queue.front();
 	m_delete_queue.pop_front();
+	erase_value(m_saved_deletions, id);
 	const auto found = find_mirror(id);
 	if (!found || ignored(found->info.name)) return;
 	if (ensure_split(*found) == SplitResult::failed) return;
@@ -632,9 +691,154 @@ void FollowerEngine::pass_step() {
 	m_phase = Phase::idle;
 }
 
+void FollowerEngine::save_takeovers() {
+	std::vector<std::string> names;
+	std::vector<Id> ids;
+	for (Takeover& item : m_takeovers) {
+		if (item.saved) continue;
+		if (already_saved(SavedContent{Id(), item.name, item.local_hash})) {
+			item.saved = true;
+			continue;
+		}
+		add_once(names, item.name);
+		ids.push_back(item.id);
+	}
+	if (names.empty()) return;
+	std::vector<std::size_t> indices;
+	const std::size_t count = m_host.count();
+	for (std::size_t index = 0; index < count; ++index) {
+		const LocalPlaylist info = m_host.describe(index);
+		if (mine(info) || info.locked || info.autoplaylist || !contains(names, info.name)) continue;
+		indices.push_back(index);
+	}
+	if (indices.empty()) {
+		m_takeovers.erase(std::remove_if(m_takeovers.begin(), m_takeovers.end(), [](const Takeover& item) { return !item.saved; }), m_takeovers.end());
+		request_pass();
+		return;
+	}
+	start_backup(indices, BackupReason::taking_over, BackupFor::takeovers, std::move(ids), {});
+}
+
+void FollowerEngine::takeover_step() {
+	if (!m_takeovers.front().saved) {
+		m_last_step = "saving a backup of playlists before taking them over";
+		save_takeovers();
+		return;
+	}
+	const Takeover item = m_takeovers.front();
+	m_takeovers.erase(m_takeovers.begin());
+	if (find_mirror(item.id)) return;
+	const auto index = find_by_content(item.name, item.local_hash, {});
+	if (!index) {
+		request_pass();
+		return;
+	}
+	MirrorTag tag;
+	tag.main_id = m_settings.main_id;
+	tag.playlist_id = item.id;
+	tag.applied_hash = item.local_hash;
+	tag.applied_name = item.name;
+	if (!m_host.set_tag(*index, &tag)) {
+		refused("marking", item.name);
+		return;
+	}
+	if (item.counted) ++m_counts.adopted;
+	if (item.fetch) want_fetch(item.id);
+}
+
+void FollowerEngine::first_backup_step() {
+	std::vector<std::size_t> indices(m_host.count());
+	for (std::size_t index = 0; index < indices.size(); ++index) indices[index] = index;
+	if (indices.empty()) {
+		m_first_backup = FirstBackup::not_needed;
+		m_first_backup_written = true;
+		return;
+	}
+	start_backup(indices, BackupReason::started_following, BackupFor::everything, {}, {});
+}
+
+void FollowerEngine::start_backup(const std::vector<std::size_t>& indices, BackupReason reason, BackupFor purpose, std::vector<Id> ids, std::vector<ContentHash> hashes) {
+	const auto ticket = m_host.back_up(indices, reason);
+	if (!ticket) {
+		backup_failed(purpose, purpose == BackupFor::everything ? indices.size() : ids.size());
+		return;
+	}
+	m_backup = PendingBackup{*ticket, purpose, std::move(ids), std::move(hashes)};
+}
+
+bool FollowerEngine::already_saved(const SavedContent& content) const {
+	return std::find(m_saved_content.begin(), m_saved_content.end(), content) != m_saved_content.end();
+}
+
+void FollowerEngine::remember_saved(SavedContent content) {
+	if (already_saved(content)) return;
+	if (m_saved_content.size() >= 2000) m_saved_content.pop_front();
+	m_saved_content.push_back(std::move(content));
+}
+
+bool FollowerEngine::backup_finished() {
+	const BackupProgress progress = m_host.backup_progress(m_backup->ticket);
+	if (progress == BackupProgress::writing) return false;
+	const PendingBackup backup = std::move(*m_backup);
+	m_backup.reset();
+	if (progress == BackupProgress::written) backup_written(backup);
+	else backup_failed(backup.purpose, backup.purpose == BackupFor::everything ? m_host.count() : backup.ids.size());
+	return true;
+}
+
+void FollowerEngine::backup_written(const PendingBackup& backup) {
+	m_backup_failing = false;
+	if (backup.purpose == BackupFor::everything) {
+		m_first_backup = FirstBackup::not_needed;
+		m_first_backup_written = true;
+		return;
+	}
+	if (backup.purpose == BackupFor::takeovers) {
+		for (Takeover& item : m_takeovers) {
+			if (!contains(backup.ids, item.id)) continue;
+			item.saved = true;
+			remember_saved(SavedContent{Id(), item.name, item.local_hash});
+		}
+		return;
+	}
+	for (std::size_t i = 0; i < backup.ids.size(); ++i) {
+		if (i < backup.hashes.size()) remember_saved(SavedContent{backup.ids[i], std::string(), backup.hashes[i]});
+		if (std::find(m_delete_queue.begin(), m_delete_queue.end(), backup.ids[i]) != m_delete_queue.end()) add_once(m_saved_deletions, backup.ids[i]);
+	}
+}
+
+void FollowerEngine::backup_failed(BackupFor purpose, std::size_t count) {
+	m_retry_wanted = true;
+	const bool first_failure = !m_backup_failing;
+	m_backup_failing = true;
+	const std::string number = std::to_string(count);
+	if (purpose == BackupFor::everything) {
+		m_first_backup = FirstBackup::failed;
+		if (first_failure) note("the backup of this PC's playlists could not be saved, so nothing is changed here yet; trying again in 30 seconds");
+		return;
+	}
+	if (purpose == BackupFor::takeovers) {
+		m_takeovers.erase(std::remove_if(m_takeovers.begin(), m_takeovers.end(), [](const Takeover& item) { return !item.saved; }), m_takeovers.end());
+		if (first_failure) note("the backup of " + number + (count == 1 ? " playlist" : " playlists") + " could not be saved, so " + (count == 1 ? "it is" : "they are") + " not taken over as " + (count == 1 ? "a mirror" : "mirrors") + " yet; trying again in 30 seconds");
+		return;
+	}
+	std::deque<Id> kept;
+	for (const Id& id : m_delete_queue) {
+		if (contains(m_saved_deletions, id)) kept.push_back(id);
+		else add_once(m_approved_deletions, id);
+	}
+	m_delete_queue = std::move(kept);
+	if (first_failure) note("the backup of " + number + (count == 1 ? " mirror" : " mirrors") + " the leader deleted could not be saved, so " + (count == 1 ? "it is" : "they are") + " kept for now; trying again in 30 seconds");
+}
+
 bool FollowerEngine::step() {
 	m_last_step = "nothing";
-	if (m_arrived) {
+	if (m_backup && !backup_finished()) return false;
+	if (m_first_backup == FirstBackup::needed) {
+		m_last_step = "saving a backup of every playlist";
+		first_backup_step();
+	} else if (m_first_backup == FirstBackup::failed) {
+	} else if (m_arrived) {
 		m_last_step = "comparing a mirror with what arrived";
 		apply_step();
 	} else if (m_edit_due && !m_edited.empty()) {
@@ -646,9 +850,12 @@ bool FollowerEngine::step() {
 	} else if (m_phase != Phase::idle) {
 		m_last_step = "going through the playlist list";
 		pass_step();
+	} else if (!m_takeovers.empty()) {
+		m_last_step = "taking over a playlist as a mirror";
+		takeover_step();
 	} else if (m_pass_requested && m_connected && m_manifest) {
 		m_pass_requested = false;
-		m_delete_queue.clear();
+		clear_delete_queue();
 		m_phase = Phase::normalize;
 	} else if (!m_delete_queue.empty()) {
 		m_last_step = "deleting a mirror";
@@ -658,11 +865,20 @@ bool FollowerEngine::step() {
 }
 
 bool FollowerEngine::has_work() const {
-	return m_arrived.has_value() || (m_edit_due && !m_edited.empty()) || !m_unverified.empty() || m_phase != Phase::idle || (m_pass_requested && m_connected && m_manifest.has_value()) || !m_delete_queue.empty();
+	if (m_backup) return m_host.backup_progress(m_backup->ticket) != BackupProgress::writing;
+	if (m_first_backup == FirstBackup::needed) return true;
+	if (m_first_backup == FirstBackup::failed) return false;
+	return m_arrived.has_value() || (m_edit_due && !m_edited.empty()) || !m_unverified.empty() || m_phase != Phase::idle || !m_takeovers.empty() || (m_pass_requested && m_connected && m_manifest.has_value()) || !m_delete_queue.empty();
 }
 
 bool FollowerEngine::settled() const {
-	return !has_work() && !m_fetch_outstanding && m_fetch_queue.empty();
+	return !m_backup && m_first_backup == FirstBackup::not_needed && !has_work() && !m_fetch_outstanding && m_fetch_queue.empty();
+}
+
+bool FollowerEngine::take_first_backup_written() {
+	const bool written = m_first_backup_written;
+	m_first_backup_written = false;
+	return written;
 }
 
 std::optional<Id> FollowerEngine::take_fetch() {

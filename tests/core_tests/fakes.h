@@ -41,11 +41,18 @@ struct LocalList {
 	std::optional<unison::MirrorTag> tag;
 	bool made_by_user = true;
 	bool ever_tagged = false;
+	std::optional<unison::MirrorTag> last_tag;
 };
 
 struct Removed {
 	LocalList playlist;
 	std::size_t index = 0;
+};
+
+struct Backup {
+	unison::BackupReason reason = unison::BackupReason::started_following;
+	std::vector<LocalList> playlists;
+	unison::BackupProgress progress = unison::BackupProgress::writing;
 };
 
 class FollowerSide : public unison::PlaylistHost {
@@ -65,6 +72,11 @@ public:
 	bool refuse_tag = false;
 	bool break_replace = false;
 	bool allow_user_playlist_changes = false;
+	bool refuse_backups = false;
+	bool hold_backups = false;
+	bool fail_backups = false;
+	bool first_backup_expected = false;
+	std::vector<Backup> backups;
 
 	int creates = 0;
 	int copies = 0;
@@ -92,7 +104,12 @@ public:
 	bool set_tag(std::size_t index, const unison::MirrorTag* tag) override;
 	std::optional<std::size_t> active() override { return active_index; }
 	void activate(std::size_t index) override { active_index = index; }
+	std::optional<std::uint64_t> back_up(std::span<const std::size_t> indices, unison::BackupReason reason) override;
+	unison::BackupProgress backup_progress(std::uint64_t ticket) override;
 
+	void finish_backups(bool written);
+	std::size_t backups_of(unison::BackupReason reason) const;
+	bool saved(const LocalList& list) const;
 	int changes() const { return creates + copies + renames + removes + replaces + tag_writes; }
 	LocalList* find(const std::string& name);
 	std::optional<std::size_t> index_of(const std::string& name) const;
@@ -101,6 +118,7 @@ public:
 
 private:
 	void check_owned(std::size_t index, const char* what);
+	void check_first_backup(const char* what);
 };
 
 struct World {

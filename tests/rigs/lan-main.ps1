@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Out,
     [int]$Followers = 2,
     [int]$WaitForFollowersSeconds = 420,
-    [int]$Port = 47816
+    [int]$Port = 47816,
+    [switch]$Blocked
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,7 +49,7 @@ try {
     $rig = New-Rig -Root (Join-Path $root 'rigs') -Name 'lan-main-1.6.20' -Installer (Join-Path $root 'cache\foobar2000_v1.6.20.exe') -Platform 'Win32'
     Add-RigComponent $rig (Join-Path $root 'build\bin\Win32\foo_unison_testdriver.dll')
     Add-RigComponent $rig (Join-Path $root 'build\bin\Win32\foo_unison.dll')
-    Assert-Rig ((Start-Rig $rig) -ge 0) 'the main PC started'
+    Assert-Rig ((Start-Rig $rig) -ge 0) 'the leader started'
     Assert-Rig (Close-RigFirstRunDialog $rig) 'closed the first-run appearance dialog'
 
     $bigList = Join-Path $Out 'big.txt'
@@ -67,10 +68,29 @@ try {
     $entered = (Set-PageChoice $rig $idRole 1) -and (Set-PageText $rig $idName "Main on $env:COMPUTERNAME") -and (Set-PageText $rig $idPort "$Port")
     Assert-Rig ($entered -and (Push-RigApply $rig)) 'main role applied'
     Assert-Rig (Wait-RigUntil { (Get-PageText $rig $idStatus) -like "Listening on port $Port.*" } 30) "listening: '$(Get-PageText $rig $idStatus)'"
-    Note "the main PC is up at $(Get-Date -Format 'HH:mm:ss'), waiting up to $WaitForFollowersSeconds s for $Followers followers"
+    Note "the leader is up at $(Get-Date -Format 'HH:mm:ss'), waiting up to $WaitForFollowersSeconds s for $Followers followers"
 
-    $arrived = Wait-RigUntil { (Get-FollowerCount $rig) -ge $Followers } $WaitForFollowersSeconds
-    Assert-Rig $arrived "followers from the other PC connected: '$(Get-PageText $rig $idStatus)'"
+    $alertTitle = 'Windows Security Alert'
+    if ($Blocked) {
+        $alert = Wait-RigUntil { [RigWindows]::FindAnyWindow($alertTitle) -ne [IntPtr]::Zero } 10
+        Assert-Rig $alert 'Windows asks whether foobar2000 may accept connections (the firewall is on with its notices)'
+        if ($alert) {
+            Save-RigScreenshot (Join-Path $Out 'firewall-prompt.png')
+            foreach ($line in [RigWindows]::DescribeAll($alertTitle)) { Write-Rig "    prompt: $line" }
+        }
+        $through = Wait-RigUntil { (Get-FollowerCount $rig) -gt 0 } 150
+        Assert-Rig (-not $through) "with the prompt unanswered no follower from the other PC got through: '$(Get-PageText $rig $idStatus)'"
+        Assert-Rig ((Get-PageText $rig $idStatus) -like "Listening on port $Port.*") "the leader still says it listens: '$(Get-PageText $rig $idStatus)'"
+        foreach ($attempt in 1..4) {
+            if ([RigWindows]::FindAnyWindow($alertTitle) -eq [IntPtr]::Zero) { break }
+            [void](([RigWindows]::ClickAnyButton($alertTitle, 'Cancel')) -or ([RigWindows]::CloseAnyWindow($alertTitle)))
+            Start-Sleep -Seconds 1
+        }
+        $arrived = $false
+    } else {
+        $arrived = Wait-RigUntil { (Get-FollowerCount $rig) -ge $Followers } $WaitForFollowersSeconds
+        Assert-Rig $arrived "followers from the other PC connected: '$(Get-PageText $rig $idStatus)'"
+    }
     if ($arrived) {
         Start-Sleep -Seconds 8
         foreach ($phase in 1..6) {
@@ -88,7 +108,7 @@ try {
     }
     [void](Close-UnisonPage $rig)
     $stopped = Stop-Rig $rig
-    Assert-Rig $stopped.Clean "the main PC closes cleanly ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
+    Assert-Rig $stopped.Clean "the leader closes cleanly ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
     Assert-Rig ((Get-RigCrashReports $rig).Count -eq 0) 'no crash report'
 } catch {
     Assert-Rig $false "scenario stopped: $($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"

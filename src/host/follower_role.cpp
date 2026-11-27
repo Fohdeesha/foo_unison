@@ -26,6 +26,12 @@ constexpr std::uint64_t kBackoffMs[] = {2000, 5000, 15000, 30000};
 
 class Watcher;
 
+std::string backup_key(const settings::Follow& follow) {
+	if (!follow.main_id.is_zero()) return "main " + to_hex(follow.main_id.view());
+	if (!follow.address.empty()) return "address " + follow.address;
+	return std::string();
+}
+
 class Role {
 public:
 	Role();
@@ -145,6 +151,13 @@ Role::Role() : m_engine(windows_platform(), m_side) {
 	m_client = std::make_unique<net::Client>(runtime::reactor(), windows_platform(), std::move(config), std::move(events));
 	m_finder = std::make_unique<net::Finder>(runtime::reactor(), windows_platform());
 	m_watcher = std::make_unique<Watcher>();
+	m_side.on_backup_finished([alive = m_alive, this] {
+		if (!alive->load()) return;
+		++m_revision;
+		pump();
+	});
+	const std::string key = backup_key(m_follow);
+	if (!key.empty() && settings::backed_up_for() != key) m_engine.require_first_backup();
 	m_engine.verify_all();
 	pump();
 	attempt();
@@ -175,7 +188,7 @@ void Role::attempt() {
 	m_searched = false;
 	if (m_follow.address.empty() && m_follow.main_id.is_zero()) {
 		m_stage = Stage::idle;
-		m_problem = "No main PC is chosen yet.";
+		m_problem = "No leader is chosen yet.";
 		return;
 	}
 	sockaddr_in address = {};
@@ -199,14 +212,16 @@ void Role::on_established(const Id& id, const std::string& name) {
 	m_problem.clear();
 	const bool adopted = m_follow.main_id.is_zero();
 	if (adopted || m_follow.main_name != name || m_follow.address != m_trying) {
+		const std::string key_before = backup_key(m_follow);
 		m_follow.main_id = id;
 		m_follow.main_name = name;
 		m_follow.address = m_trying;
 		settings::set_follow(m_follow);
+		if (!key_before.empty() && settings::backed_up_for() == key_before) settings::set_backed_up_for(backup_key(m_follow));
 		roles::followed_main_learned();
 	}
 	if (adopted) configure_engine(m_engine.not_wanted());
-	log::line("connected to main PC \"" + name + "\" at " + m_trying);
+	log::line("connected to the leader \"" + name + "\" at " + m_trying);
 	m_engine.connected();
 	++m_revision;
 	pump();
@@ -216,12 +231,12 @@ void Role::on_ended(const net::ClientEnded& ended) {
 	const bool was_connected = ended.was_established;
 	if (was_connected) {
 		m_engine.disconnected();
-		log::line("lost the main PC" + (ended.why.empty() ? std::string() : ": " + ended.why));
+		log::line("lost the leader" + (ended.why.empty() ? std::string() : ": " + ended.why));
 	}
 	const std::string problem = ended.why.empty() ? std::string("no connection") : ended.why;
 	const CloseReason reason = ended.reason;
 	const bool final_answer = reason == CloseReason::refused_key || reason == CloseReason::main_failed_key_check || reason == CloseReason::refused_version || reason == CloseReason::version_mismatch || reason == CloseReason::refused_full || reason == CloseReason::refused_not_serving;
-	if (!was_connected && problem != m_problem && final_answer) log::line("the main PC at " + m_trying + " did not accept this PC: " + problem);
+	if (!was_connected && problem != m_problem && final_answer) log::line("the leader at " + m_trying + " did not accept this PC: " + problem);
 	m_problem = problem;
 	++m_revision;
 	pump();
@@ -258,7 +273,7 @@ void Role::on_found(const std::vector<net::FoundMain>& found, const std::string&
 		}
 	}
 	if (!error.empty()) m_problem = error;
-	else if (m_problem.empty()) m_problem = "the main PC was not found on the network";
+	else if (m_problem.empty()) m_problem = "the leader was not found on the network";
 	++m_revision;
 	wait_and_retry(next_backoff());
 }
@@ -316,6 +331,10 @@ void Role::after_engine() {
 		});
 	}
 	if (m_engine.take_not_wanted_changed()) save_not_wanted();
+	if (m_engine.take_first_backup_written()) {
+		settings::set_backed_up_for(backup_key(m_follow));
+		++m_revision;
+	}
 	for (const std::string& line : m_engine.take_log()) log::line(line);
 	const SyncCounts counts = m_engine.take_counts();
 	m_counts.created += counts.created;
@@ -334,7 +353,19 @@ void Role::after_engine() {
 	m_waiting = waiting;
 	if (m_engine.settled()) {
 		if (m_counts.any()) {
-			log::line("playlists brought in step: " + std::to_string(m_counts.updated) + " updated, " + std::to_string(m_counts.created) + " created, " + std::to_string(m_counts.deleted) + " deleted, " + std::to_string(m_counts.renamed) + " renamed" + (m_counts.adopted ? ", " + std::to_string(m_counts.adopted) + " matched to existing playlists" : "") + (m_counts.split ? ", " + std::to_string(m_counts.split) + " local copies kept" : "") + (m_counts.repaired ? ", " + std::to_string(m_counts.repaired) + " kept under a new id from the main PC" : ""));
+			std::string parts;
+			const auto add = [&parts](unsigned count, const char* one, const char* many) {
+				if (count == 0) return;
+				parts += (parts.empty() ? "" : ", ") + std::to_string(count) + " " + (count == 1 ? one : many);
+			};
+			add(m_counts.created, "new playlist", "new playlists");
+			add(m_counts.updated, "playlist changed", "playlists changed");
+			add(m_counts.renamed, "renamed", "renamed");
+			add(m_counts.deleted, "deleted", "deleted");
+			add(m_counts.adopted, "existing playlist taken over as a mirror", "existing playlists taken over as mirrors");
+			add(m_counts.split, "local copy kept", "local copies kept");
+			add(m_counts.repaired, "mirror kept under a new id from the leader", "mirrors kept under new ids from the leader");
+			log::line("changes from the leader: " + parts);
 			m_counts = SyncCounts();
 		}
 		++m_revision;
@@ -401,7 +432,7 @@ std::string Role::status() const {
 	}
 	case Stage::connecting: text = "Connecting to " + m_trying + "."; break;
 	case Stage::searching: text = "Looking for " + name + " on the network."; break;
-	case Stage::waiting: text = "Not connected to " + name + ": " + m_problem + ". " + (m_slow_retry ? "Trying again every 30 seconds." : "Trying again shortly."); break;
+	case Stage::waiting: text = "Not connected to " + name + ": " + m_problem + (m_problem == net::kNoAnswer ? " (if that PC is on, its firewall may be blocking foobar2000)" : "") + ". " + (m_slow_retry ? "Trying again every 30 seconds." : "Trying again shortly."); break;
 	}
 	return text;
 }
@@ -427,6 +458,12 @@ bool running() {
 std::string status_text() {
 	if (!g_role) return std::string();
 	std::string text = g_role->status();
+	const FollowerEngine& engine = g_role->engine();
+	if (engine.waiting_for_first_backup()) {
+		text = (engine.backup_failing() ? std::string("The backup of this PC's playlists could not be saved, so nothing is changed here yet; trying again every 30 seconds (the console has the reason). ") : std::string("Saving a backup of this PC's playlists before anything is changed. ")) + text;
+	} else if (engine.backup_failing()) {
+		text += " A backup could not be saved, so playlists to be deleted or taken over are left as they are for now (the console has the reason).";
+	}
 	const std::size_t mirrors = g_role->engine().mirror_count();
 	text += " Playlists mirrored: " + std::to_string(mirrors) + ".";
 	const std::size_t waiting = g_role->engine().clashes().size() + (g_role->engine().pending_deletions().empty() ? 0 : 1);

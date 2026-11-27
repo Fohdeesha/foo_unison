@@ -1,7 +1,8 @@
 #requires -Version 5.1
 param(
     [string]$Platform = 'x64',
-    [string]$Only = ''
+    [string]$Only = '',
+    [string]$Case = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,8 +82,40 @@ $cases = @(
         filter = 'net_fetches_playlists_of_every_size_intact'
     },
     @{
+        suite = 'net'
+        name = 'a closing connection is read only 16 chunks at a time'
+        file = 'src\net\server.cpp'
+        find = 'for (std::size_t round = 0; to_the_end || round < kReadsPerEvent; ++round) {'
+        replace = 'for (std::size_t round = 0; (to_the_end && false) || round < kReadsPerEvent; ++round) {'
+        filter = 'net_main_notices_a_follower_that_closes_with_much_left_unread'
+    },
+    @{
         suite = 'core'
-        name = 'a main PC waits forever for a follower that stopped reading'
+        name = 'a playlist the leader cannot send is left out of its list'
+        file = 'src\core\main_engine.cpp'
+        find = 'if (listed.held || !cached->second.sendable) next->entries.push_back(ManifestEntry{listed.id, ContentHash(), 0, Id(), listed.name, kEntryHeld});'
+        replace = 'if (listed.held || !cached->second.sendable) continue;'
+        filter = 'follower_a_playlist_the_main_cannot_send_keeps_its_mirror_as_it_is'
+    },
+    @{
+        suite = 'core'
+        name = 'an empty same-named playlist waits as a clash'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (hash == entry.hash || local.empty()) {'
+        replace = 'if (hash == entry.hash) {'
+        filter = 'follower_an_empty_playlist_of_the_same_name_becomes_the_mirror'
+    },
+    @{
+        suite = 'core'
+        name = 'a refused id write is not retried until the next change'
+        file = 'src\core\main_engine.cpp'
+        find = "`t`t`t`tm_retry_wanted = true;`n"
+        replace = ''
+        filter = 'main_engine_a_playlist_that_cannot_take_an_id_is_left_out_until_it_can'
+    },
+    @{
+        suite = 'core'
+        name = 'a leader waits forever for a follower that stopped reading'
         file = 'src\core\session.cpp'
         find = 'm_state == State::serving && !m_output.empty() && elapsed(now_ms, m_drain_mark) >= m_timings.stall_ms'
         replace = 'm_state == State::serving && m_output.empty() && elapsed(now_ms, m_drain_mark) >= m_timings.stall_ms'
@@ -90,7 +123,7 @@ $cases = @(
     },
     @{
         suite = 'core'
-        name = 'a main PC that filled up still welcomes at the greeting'
+        name = 'a leader that filled up still welcomes at the greeting'
         file = 'src\core\session.h'
         find = 'void set_room(bool has_room) { m_room = has_room; }'
         replace = 'void set_room(bool) {}'
@@ -98,7 +131,7 @@ $cases = @(
     },
     @{
         suite = 'core'
-        name = 'mirrors are not kept when the main PC gives its playlists new ids'
+        name = 'mirrors are not kept when the leader gives its playlists new ids'
         file = 'src\core\follower_engine.cpp'
         find = 'if (const auto orphan = find_orphan(entry)) {'
         replace = 'if (const auto orphan = find_candidate(std::string(), 1000000)) {'
@@ -106,7 +139,87 @@ $cases = @(
     },
     @{
         suite = 'core'
-        name = 'a mirror deleted here comes back when the main PC gives it a new id'
+        name = 'the follower goes on while a backup is still being saved'
+        file = 'src\core\follower_engine.cpp'
+        find = "`tif (m_backup && !backup_finished()) return false;`n"
+        replace = "`tif (m_backup) backup_finished();`n"
+        filter = 'follower_that_starts_following_saves_every_playlist_before_changing_anything'
+    },
+    @{
+        suite = 'core'
+        name = 'the follower asks to be stepped while a backup is being saved'
+        file = 'src\core\follower_engine.cpp'
+        find = "`tif (m_backup) return m_host.backup_progress(m_backup->ticket) != BackupProgress::writing;`n"
+        replace = ''
+        filter = 'follower_that_starts_following_saves_every_playlist_before_changing_anything'
+    },
+    @{
+        suite = 'core'
+        name = 'a follower whose first backup failed syncs anyway'
+        file = 'src\core\follower_engine.cpp'
+        find = "`t} else if (m_first_backup == FirstBackup::failed) {`n`t} else if (m_arrived) {"
+        replace = "`t} else if (m_arrived) {"
+        filter = 'follower_whose_first_backup_cannot_be_saved_changes_nothing_and_tries_again'
+    },
+    @{
+        suite = 'core'
+        name = 'mirrors are deleted without a backup'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (!contains(m_saved_deletions, m_delete_queue.front())) {'
+        replace = 'if (m_host.count() > 1000000000) {'
+        filter = 'follower_saves_mirrors_before_deleting_them'
+    },
+    @{
+        suite = 'core'
+        name = 'mirrors whose backup failed are asked about again'
+        file = 'src\core\follower_engine.cpp'
+        find = "`t`telse add_once(m_approved_deletions, id);`n"
+        replace = ''
+        filter = 'follower_keeps_mirrors_whose_backup_failed_and_deletes_them_later_without_asking_again'
+    },
+    @{
+        suite = 'core'
+        name = 'own playlists are taken over without a backup'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (!m_takeovers.front().saved) {'
+        replace = 'if (m_host.count() > 1000000000) {'
+        filter = 'follower_saves_its_own_playlists_before_taking_them_over'
+    },
+    @{
+        suite = 'core'
+        name = 'a playlist changed while its backup was saved is taken over anyway'
+        file = 'src\core\follower_engine.cpp'
+        find = 'const auto index = find_by_content(item.name, item.local_hash, {});'
+        replace = 'const auto loose = find_candidate(item.name, 0); const auto index = loose ? std::optional<std::size_t>(loose->index) : std::nullopt;'
+        filter = 'follower_does_not_take_over_a_playlist_changed_while_its_backup_was_saved'
+    },
+    @{
+        suite = 'core'
+        name = 'replace mine takes the playlist over without a backup'
+        file = 'src\core\follower_engine.cpp'
+        find = "`tif (!takeover_pending(id)) {`n`t`tTakeover item;"
+        replace = "`tif (!takeover_pending(id)) {`n`t`tif (m_host.count() < 1000000000) { MirrorTag tag; tag.main_id = m_settings.main_id; tag.playlist_id = id; tag.applied_hash = clash.local_hash; tag.applied_name = clash.name; m_host.set_tag(*candidate, &tag); want_fetch(id); return true; }`n`t`tTakeover item;"
+        filter = 'follower_replace_mine_saves_the_playlist_before_replacing_it'
+    },
+    @{
+        suite = 'core'
+        name = 'a mirror is saved again at every retry while foobar2000 refuses to delete it'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (already_saved(SavedContent{id, std::string(), hash})) {'
+        replace = 'if (m_host.count() > 1000000000) {'
+        filter = 'follower_saves_a_mirror_only_once_while_foobar_refuses_to_delete_it'
+    },
+    @{
+        suite = 'core'
+        name = 'a playlist is saved again at every retry while foobar2000 refuses to mark it'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (already_saved(SavedContent{Id(), item.name, item.local_hash})) {'
+        replace = 'if (m_host.count() > 1000000000) {'
+        filter = 'follower_saves_its_playlist_only_once_while_foobar_refuses_to_mark_it'
+    },
+    @{
+        suite = 'core'
+        name = 'a mirror deleted here comes back when the leader gives it a new id'
         file = 'src\core\follower_engine.cpp'
         find = 'if (item.name != entry.name || listed(item.id)) continue;'
         replace = 'if (item.name != entry.name || !listed(item.id)) continue;'
@@ -115,24 +228,25 @@ $cases = @(
 )
 
 $results = @()
-foreach ($case in $cases) {
-    if ($Only -and $case.suite -ne $Only) { continue }
-    $suite = $suites[$case.suite]
+foreach ($mutation in $cases) {
+    if ($Only -and $mutation.suite -ne $Only) { continue }
+    if ($Case -and @($Case -split '\+' | Where-Object { $_ -and $mutation.filter -like "*$_*" }).Count -eq 0) { continue }
+    $suite = $suites[$mutation.suite]
     $log = Join-Path $root "build\logs\$($suite.program)-$Platform.txt"
-    $path = Join-Path $root $case.file
+    $path = Join-Path $root $mutation.file
     $original = [IO.File]::ReadAllText($path)
-    $first = $original.IndexOf($case.find)
-    if ($first -lt 0 -or $original.IndexOf($case.find, $first + 1) -ge 0) {
-        $line = "NOT RUN        $($case.name): the text to change is not there exactly once in $($case.file)"
+    $first = $original.IndexOf($mutation.find)
+    if ($first -lt 0 -or $original.IndexOf($mutation.find, $first + 1) -ge 0) {
+        $line = "NOT RUN        $($mutation.name): the text to change is not there exactly once in $($mutation.file)"
         Write-Host $line
         $results += $line
         continue
     }
     $outcome = 'NOT RUN      '
     try {
-        [IO.File]::WriteAllText($path, $original.Remove($first, $case.find.Length).Insert($first, $case.replace))
+        [IO.File]::WriteAllText($path, $original.Remove($first, $mutation.find.Length).Insert($first, $mutation.replace))
         if (Test-Path $log) { Remove-Item $log -Force }
-        $output = @(& powershell -NoProfile -ExecutionPolicy Bypass -File $build -Platforms $Platform -Only $suite.only -TestFilter $case.filter)
+        $output = @(& powershell -NoProfile -ExecutionPolicy Bypass -File $build -Platforms $Platform -Only $suite.only -TestFilter $mutation.filter)
         $code = $LASTEXITCODE
         if (-not (Test-Path $log)) {
             $outcome = 'DID NOT BUILD'
@@ -146,7 +260,7 @@ foreach ($case in $cases) {
     } finally {
         [IO.File]::WriteAllText($path, $original)
     }
-    $line = "$outcome  $($case.name)  [$($case.filter)]"
+    $line = "$outcome  $($mutation.name)  [$($mutation.filter)]"
     Write-Host $line
     $results += $line
 }

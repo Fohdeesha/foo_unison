@@ -1,16 +1,14 @@
 # foo_unison
 
-A foobar2000 component that keeps playlists in step between several PCs. One foobar2000 is the main one and is only read from; the others find it on the local network and mirror its playlists.
+A foobar2000 component that keeps playlists in step between several PCs. One foobar2000 is the leader and is only read from; the others, its followers, find it on the local network and mirror its playlists.
 
-## Status
+It works on foobar2000 1.6 and 2.x, 32-bit and 64-bit, and a leader and its followers may run different ones.
+All PCs are expected to reach the music under the same paths, for example on one network drive: playlists travel
+as track locations, not as music.
 
-Being built, milestone by milestone, from the design and build plan in [docs/PLAN.md](docs/PLAN.md).
+It also protects foobar2000 1.x against losing playlist changes in a crash (below).
 
-Working now:
-
-- Crash protection on foobar2000 1.x (below)
-- Playlist sync: a foobar2000 set to "Main PC" shares its playlists on the local network, and foobar2000s set to
-  "Follower" mirror them (below)
+The design and build plan is [docs/PLAN.md](docs/PLAN.md).
 
 ## Installing
 
@@ -36,13 +34,13 @@ interval. A playlist changed less than the set number of minutes before a crash 
 
 foobar2000 2.x saves changes by itself, so there the settings are greyed out and Unison saves nothing.
 
-## The main PC
+## The leader
 
-Set **Role of this foobar2000** to **Main PC** at Preferences > Tools > Unison and press Apply. Nothing is opened on
+Set **Role of this foobar2000** to **Leader** at Preferences > Tools > Unison and press Apply. Nothing is opened on
 the network while the role is Off, which is how the component starts.
 
 - **Name shown to other PCs**: starts as the computer name.
-- **TCP port of the main PC**: 47816 unless you change it. Other PCs connect to this port. They find the main PC
+- **TCP port of the leader**: 47816 unless you change it. Other PCs connect to this port. They find the leader
   with a broadcast on UDP port 47816; that port is under Preferences > Advanced > Tools > Unison and has to be the
   same on every PC.
 - **Network key (optional)**: when set, only PCs with the same key are let in. The key itself is never sent, but
@@ -51,16 +49,24 @@ the network while the role is Off, which is how the component starts.
   "Selection" and "Library Viewer Selection", the playlists that foobar2000 and some components fill by themselves.
   Autoplaylists are never shared either.
 
-The page shows what the main PC is doing: the port it listens on, which PCs are connected and how many playlists
+The page shows what the leader is doing: the port it listens on, which PCs are connected and how many playlists
 are shared, or why it cannot listen (for example because another program uses the port; it tries again every 30
 seconds). The same events are written to the console.
 
-The main PC is only read from. The one thing the component writes there is a hidden id on each shared playlist, so
+The leader is only read from. The one thing the component writes there is a hidden id on each shared playlist, so
 that a rename or an edit is recognised as the same playlist.
 
-If Windows Firewall is on, Windows asks once whether foobar2000 may accept connections when the main PC first
-listens. The component does not wait for that answer and never touches the firewall itself; until it is allowed,
-other PCs cannot connect and the page shows no connected PCs.
+A playlist that cannot be sent (more than a million tracks, a track location longer than 32,768 bytes, more than 256 MB
+of track locations in all, or a name longer than 1,024 bytes) is reported once in the console, and followers keep their copy of it as it is until it
+can be sent again.
+
+If Windows Firewall is on, Windows asks once whether foobar2000 may accept connections when the leader first
+listens ("Allow access" needs an administrator). The component does not wait for that answer and never touches
+the firewall itself; until it is allowed, other PCs cannot connect and the page shows no connected PCs, while a
+follower's page says the leader gives no answer and that its firewall may be the reason. Followers never cause
+that question. It has been tried with the firewall on, off, on without its notices, and with the firewall
+service stopped and disabled: foobar2000 starts, syncs where Windows lets it and closes as it does without the
+component.
 
 Up to 16 PCs can be connected at once. After an edit, connected PCs are told about two seconds after the last
 change, or at most ten seconds after the first one while editing goes on.
@@ -69,33 +75,51 @@ change, or at most ten seconds after the first one while editing goes on.
 
 Set **Role of this foobar2000** to **Follower** at Preferences > Tools > Unison.
 
-- **Main PC to follow**: press **Search** to list the main PCs that answer on the local network and pick one. The
+- **Leader to follow**: choosing Follower searches the local network by itself, and **Search** searches again.
+  When exactly one leader answers and none was chosen before, it is picked for you; with more, pick one. The
   search takes about two seconds.
-- **Its address, if the search does not find it**: for a main PC that the search cannot reach, type its address,
-  for example `192.168.1.20` or `192.168.1.20:47816`, and leave the list on "Whichever main PC answers at the
-  address below".
-- **Network key**: the same key as on the main PC, if it has one.
-- **A mirrored playlist deleted here comes back from the main PC**: off by default, so a mirror you delete on this
+- **Its address, if the search does not find it**: for a leader that the search cannot reach, type its address,
+  for example `192.168.1.20` or `192.168.1.20:47816`, and leave the list on "The address typed below".
+- **Network key**: the same key as on the leader, if it has one.
+- **A mirrored playlist deleted here comes back from the leader**: off by default, so a mirror you delete on this
   PC stays gone.
 - **Read the tags of new tracks in the background**: on by default. Tracks that arrive in a mirror are known to
   this foobar2000 only by their path until their tags are read.
 
-After Apply the follower connects, creates a playlist for every playlist the main PC shares and fills it. From then
-on it follows the main PC: new playlists, added, removed and reordered tracks, renames and deletions arrive a few
-seconds after they happen there. The page shows which main PC it is connected to and how many playlists are
+After Apply the follower connects, creates a playlist for every playlist the leader shares and fills it. From then
+on it follows the leader: new playlists, added, removed and reordered tracks, renames and deletions arrive a few
+seconds after they happen there. The page shows which leader it is connected to and how many playlists are
 mirrored, or why it is not connected; it keeps trying by itself. **Sync now** drops the connection, connects again
-and checks every mirror against the main PC.
+and checks every mirror against the leader.
 
-A follower's own playlists are left alone. So are playlists whose names are on its "never sync" list, and the main
-PC's tab order is not copied: new mirrors are added at the end.
+A follower's own playlists are left alone. So are playlists whose names are on its "never sync" list, and the
+leader's tab order is not copied: new mirrors are added at the end.
 
-If the main PC is closed, restarted or crashes, followers keep their mirrors as they are and connect again when it
+If the leader is closed, restarted or crashes, followers keep their mirrors as they are and connect again when it
 is back.
+
+### Backups
+
+A follower saves playlists to files before it changes anything that could be missed later:
+
+- every playlist it has, when it becomes a follower or is set to follow another leader, before anything is synced;
+- its own playlists that are about to become mirrors (one of the same name with the same tracks, an empty one, or
+  one you chose **Replace mine** for);
+- mirrors it is about to delete because the leader deleted them.
+
+Each backup is a folder named with the date, time and reason, for example `2026-11-26 19-05-12 before following`, in
+`unison-backups` in foobar2000's profile folder; **Open backups** on the page opens it. Each playlist is one `.fpl`
+file named after it. To bring one back, drag the file onto foobar2000's playlist tabs or use File > Load playlist.
+The newest 30 backups are kept and older ones removed; files of your own in that folder are left alone.
+
+Until a backup is on disk, nothing it covers is changed. If it cannot be saved (the disk is full, or the folder
+cannot be written), the page and the console say so, and the follower tries again every 30 seconds; after a
+failed first backup it changes nothing at all until one succeeds.
 
 ### Editing or deleting a mirror on a follower
 
 A mirror can be edited like any playlist. About a second and a half after the last change, the edited playlist is
-kept as a copy named after it with "(local)" added, and the mirror is put back to what the main PC has. If the
+kept as a copy named after it with "(local)" added, and the mirror is put back to what the leader has. If the
 mirror was the playlist on screen, the copy takes its place. A renamed mirror works the same way: the copy gets
 your name and the mirror its old one.
 
@@ -108,16 +132,23 @@ The **Decisions** button opens a window for the cases the component does not set
 console say when one is waiting.
 
 - **A playlist of the same name already exists on the follower with other tracks.** Nothing happens to it until
-  you choose: keep yours as a "(local)" copy beside the mirror, replace yours with the main PC's, or do not mirror
-  that playlist on this PC. A playlist with the same name and the same tracks simply becomes the mirror.
-- **The main PC removed five or more playlists at once, or more than a quarter of them.** They are kept until
+  you choose: keep yours as a "(local)" copy beside the mirror, replace yours with the leader's, or do not mirror
+  that playlist on this PC. A playlist with the same name and the same tracks, or an empty one, simply becomes the
+  mirror.
+- **The leader removed five or more playlists at once, or more than a quarter of them.** They are kept until
   you choose **Delete them** or **Keep them**; kept ones become ordinary playlists. Fewer deletions are carried
-  out without asking. A deleted mirror goes to foobar2000's own list of deleted playlists and can be restored
-  from there.
+  out without asking. A deleted mirror is saved to a backup first (above), and also goes to foobar2000's own list of
+  deleted playlists, from which it can be restored.
 - **Playlists not mirrored on this PC**, with **Mirror again**.
 
-All PCs are expected to reach the music under the same paths, for example on one network drive. It works on
-foobar2000 1.6 and on 2.x, 32-bit and 64-bit.
+The window opens only from the button, never by itself, so it cannot get in the way of a program running full
+screen.
+
+## The console
+
+Connections, refusals and their reasons, each backup with its folder, and a summary of each round of changes on a
+follower ("2 new playlists, 1 playlist changed") are written to foobar2000's console. Preferences > Advanced > Tools > Unison has a switch that also
+writes every sync and save step, and any step that held foobar2000 up for 15 ms or more.
 
 ## Building
 

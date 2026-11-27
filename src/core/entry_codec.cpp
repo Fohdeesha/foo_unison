@@ -14,6 +14,26 @@ bool valid_path(std::string_view path) {
 	return !path.empty() && path.size() <= kMaxPathBytes && path.find('\0') == std::string_view::npos;
 }
 
+bool can_send(const std::vector<Entry>& entries) {
+	if (entries.size() > kMaxPlaylistEntries) return false;
+	std::size_t total = 0;
+	for (const Entry& entry : entries) {
+		if (!valid_path(entry.path)) return false;
+		total += entry.path.size();
+		if (total > kMaxPlaylistPathBytes) return false;
+	}
+	return true;
+}
+
+std::string name_within_limit(const std::string& name) {
+	std::string result = name.substr(0, name.find('\0'));
+	if (result.size() <= kMaxNameBytes) return result;
+	std::size_t cut = kMaxNameBytes;
+	while (cut > 0 && (static_cast<unsigned char>(result[cut]) & 0xC0) == 0x80) --cut;
+	result.resize(cut);
+	return result;
+}
+
 void EntryEncoder::append(const Entry& entry, Bytes& out) {
 	const std::size_t limit = (std::min)(m_previous.size(), entry.path.size());
 	std::size_t shared = 0;

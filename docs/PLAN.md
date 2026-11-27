@@ -6,26 +6,28 @@ overruled. Section 18 lists what must be checked before the code that depends on
 
 ## 1. What the component does
 
-One foobar2000 is the **main** PC. It is only read from. Other foobar2000 installs are **followers**: they find the
-main PC on the LAN by themselves, mirror its playlists, and keep them in step within seconds of a change. All PCs see
+One foobar2000 is the **leader**. It is only read from. Other foobar2000 installs are **followers**: they find the
+leader on the LAN by themselves, mirror its playlists, and keep them in step within seconds of a change. All PCs see
 the same network drive under the same paths, so a playlist entry is a path and nothing is translated.
 
 Separately, on foobar2000 1.x the component saves foobar2000's configuration and playlists to disk shortly after they
 change, so a crash no longer loses days of edits. foobar2000 2.x does this by itself.
 
-"Main" and "follower" are working words. The words shown in the user interface are not decided (section 19).
+The user interface says "Leader" and "Follower" (Jon, 2026-11-26, first "Main PC" by question prompt, then in his
+words: "change "main pc" to Leader, so its leader and follower, that makes more sense doesnt it"). Inside the
+code, and in the protocol tables below, the leader is still called main.
 
 In version 1:
 
-- role per install: off, main, follower
-- followers discover main PCs automatically; a manual address is the fallback
+- role per install: off, leader, follower
+- followers discover leaders automatically; a manual address is the fallback
 - mirror: new playlists, content changes, renames, deletions
 - a follower's own playlists are never touched; edits to a mirror are split off into a local copy
 - crash-protection autosave on 1.x
 - one build for foobar2000 1.6.20 (32-bit), 2.x 32-bit and 2.x 64-bit
 
-Designed for now, built later (section 17): followers push their own playlists to the main PC, where they appear as
-separate playlists named after the follower and never change the main PC's own.
+Designed for now, built later (section 17): followers push their own playlists to the leader, where they appear as
+separate playlists named after the follower and never change the leader's own.
 
 Not planned: syncing other foobar2000 settings, syncing over the internet, translating paths.
 
@@ -33,10 +35,10 @@ Not planned: syncing other foobar2000 settings, syncing over the internet, trans
 
 | # | Question | Decision |
 |---|---|---|
-| 1 | How the PCs talk | Direct on the LAN: the main PC listens on one TCP port, followers find it with a UDP broadcast and stay connected. |
-| 2 | Editing a mirrored playlist on a follower | Allowed. The edited version is split off as a separate playlist "Name (local)" and the mirror is put back to match the main PC. |
-| 3 | A playlist is deleted on the main PC | Followers delete their mirror too. Generated playlists such as "Selection" must never be synced or deleted. |
-| 4 | A playlist is renamed on the main PC | The follower's copy is renamed. Names pair playlists the first time; after that a hidden ID inside each playlist tracks it. |
+| 1 | How the PCs talk | Direct on the LAN: the leader listens on one TCP port, followers find it with a UDP broadcast and stay connected. |
+| 2 | Editing a mirrored playlist on a follower | Allowed. The edited version is split off as a separate playlist "Name (local)" and the mirror is put back to match the leader. |
+| 3 | A playlist is deleted on the leader | Followers delete their mirror too. Generated playlists such as "Selection" must never be synced or deleted. |
+| 4 | A playlist is renamed on the leader | The follower's copy is renamed. Names pair playlists the first time; after that a hidden ID inside each playlist tracks it. |
 | 5 | Which playlists sync | Everything except names on an ignore list, which starts with the generated names and can be edited. New playlists sync automatically. |
 | 6 | Autoplaylists | Skipped. |
 | 7 | First sync finds a follower playlist with the same name but other tracks | Ask each time, per playlist. |
@@ -104,7 +106,7 @@ playlist named "Selection".
 ## 4. Architecture
 
 ```
-            main PC                                      follower PC
+            leader                                      follower PC
   +---------------------------+                 +---------------------------+
   | foobar2000 playlists      |                 | foobar2000 playlists      |
   |   read only by us         |                 |   mirrors + own playlists |
@@ -124,8 +126,8 @@ Three layers:
   state machines, the manifest diff, the mirror plan, the split and clash rules. It takes bytes and events in and
   gives bytes and actions out. Everything in it is unit-tested without foobar2000.
 - **net**: plain C++20 and Winsock, no foobar2000 SDK. One worker thread that owns every socket and every timer,
-  and three objects on top of it: the server a main PC runs, the client a follower runs, and the finder that asks
-  the LAN for main PCs. It is tested by its own program with real sockets and threads, outside foobar2000.
+  and three objects on top of it: the server a leader runs, the client a follower runs, and the finder that asks
+  the LAN for leaders. It is tested by its own program with real sockets and threads, outside foobar2000.
 - **host**: the foobar2000 component. Reads and changes playlists through the SDK, shows the settings page, and
   connects the other two.
 
@@ -149,7 +151,7 @@ below, and foobar2000's tag-reading task for new tracks (8.3), which is short-li
 - **Nothing arrives after it was cancelled.** Every hand-over to the main thread carries a token that the owner
   clears when it is destroyed, when the thread is stopped, when a timer is cancelled or replaced, and when a
   follower starts a new connection; a result whose token is cleared is dropped unrun.
-- **Timers** (autosave, the main PC's scan delay, retries) are kept by the network thread and fire on the main
+- **Timers** (autosave, the leader's scan delay, retries) are kept by the network thread and fire on the main
   thread through the same hand-over.
 - no blocking call on the main thread: no `connect`, `send`, `recv`, no name lookup.
 - no single step may hold the main thread for long: one playlist is read or applied per step; at most 4,000
@@ -166,7 +168,7 @@ below, and foobar2000's tag-reading task for new tracks (8.3), which is short-li
 
 - **Instance id**: every install makes a random 16-byte id on first run and keeps it. **Instance name**: defaults to
   the computer name, editable.
-- **Playlist id (main PC)**: a random 16-byte id stored in the playlist as a persistent property (property GUID
+- **Playlist id (leader)**: a random 16-byte id stored in the playlist as a persistent property (property GUID
   `P_MAIN_ID`), given the first time the main role sees the playlist. If two playlists carry the same id (the user
   duplicated one), the one at the lower index keeps it and the other gets a new id.
 - **Mirror tag (follower)**: a persistent property (`P_MIRROR`) on each mirror: format version, main instance id,
@@ -176,15 +178,15 @@ below, and foobar2000's tag-reading task for new tracks (8.3), which is short-li
   together with the playlist's contents, so the two cannot disagree after a crash. If two follower playlists carry
   the same mirror tag, the lower index stays the mirror and the tag is removed from the other.
 - **Entry**: the exact path string from `metadb_handle::get_path()` plus the subsong index. A path is 1 to 32,768
-  bytes and holds no zero byte; a playlist holding anything else is not shared, and the main PC says so in the
+  bytes and holds no zero byte; a playlist holding anything else is not shared, and the leader says so in the
   console.
 - **Content hash**: the first 16 bytes of SHA-256 over all entries in order; for each entry the path length as a
   varint, the path bytes, and the subsong as four little-endian bytes. The name is not part of it. SHA-256 and HMAC
   come from Windows (`bcrypt.dll`), behind a small interface so the core tests can use them too.
-- **Manifest**: the main PC's list of synced playlists: id, name, entry count, content hash, in tab order, with a
+- **Manifest**: the leader's list of synced playlists: id, name, entry count, content hash, in tab order, with a
   generation number that rises with every change.
 
-A playlist is **synced** by the main PC when all are true: its name is not on the ignore list (compared without
+A playlist is **synced** by the leader when all are true: its name is not on the ignore list (compared without
 regard to case), it is not an autoplaylist (`autoplaylist_manager::is_client_present`), and it did not come from a
 follower (reserved for section 17).
 
@@ -193,7 +195,7 @@ follower (reserved for section 17).
 ### 6.1 Discovery (UDP)
 
 - Port 47816 by default (plan's choice; changeable under Advanced preferences, and it must match on all PCs).
-- A main PC binds UDP `0.0.0.0:47816` with `SO_REUSEADDR` and answers queries. It sends nothing by itself.
+- A leader binds UDP `0.0.0.0:47816` with `SO_REUSEADDR` and answers queries. It sends nothing by itself.
 - A follower sends one query from a throwaway socket to `255.255.255.255` and to the directed broadcast address of
   each IPv4 adapter, then collects answers for 1.5 s. It never listens on a fixed port, so a follower needs no
   inbound firewall rule.
@@ -201,8 +203,8 @@ follower (reserved for section 17).
   5 s, 15 s and then every 30 s. Before each query it first tries a plain TCP connect to the last address that
   worked, which also covers networks where broadcast does not pass.
 - IPv4 only in version 1.
-- Several instances on one machine (the test rigs) all receive a broadcast query, because every main PC binds with
-  `SO_REUSEADDR`; a query sent to one address reaches only one of them, so rigs give each main PC its own TCP port.
+- Several instances on one machine (the test rigs) all receive a broadcast query, because every leader binds with
+  `SO_REUSEADDR`; a query sent to one address reaches only one of them, so rigs give each leader its own TCP port.
 
 ```
 query     "FUNI" | kind=1 | proto_major | nonce[8]
@@ -212,10 +214,10 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
 
 ### 6.2 Session (TCP)
 
-- The main PC listens on TCP 47816 by default (a setting). If the port is taken it says so in the settings page and
+- The leader listens on TCP 47816 by default (a setting). If the port is taken it says so in the settings page and
   the console and does not serve. At most 16 followers at a time.
 - A follower connects out, and the connection stays open. The follower sends a ping whenever it has sent nothing for
-  30 s and the main PC answers each one, so both sides see a frame at least every 30 s and an idle connection costs
+  30 s and the leader answers each one, so both sides see a frame at least every 30 s and an idle connection costs
   one ping and one pong per 30 s. Each side drops the connection after 90 s without any frame. A side that has not
   finished the greeting within 10 s is dropped. A follower gives up a playlist request that makes no progress for
   60 s.
@@ -224,7 +226,7 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
   a u16 length and that many bytes, at most 1,024. A frame of an unknown type, a payload that is too short or has
   bytes left over, and any value outside its limit close the connection.
 - Limits: 16,384 playlists in a manifest, 1,000,000 entries and 256 MiB of path text in a playlist, 8 requests
-  waiting on the main PC, 2 MiB of unsent answers per follower.
+  waiting on the leader, 2 MiB of unsent answers per follower.
 
 | Type | Direction | Payload |
 |---|---|---|
@@ -232,7 +234,7 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
 | 2 HELLO | follower to main | proto_major, proto_minor, follower_id[16], nonce_f[16], proof_f[32], name |
 | 3 WELCOME | main to follower | proof_m[32], main name |
 | 4 REFUSED | main to follower | reason: 1 version, 2 key, 3 not serving, 4 full |
-| 5 MANIFEST | main to follower | generation u64, count u32, then per playlist: id[16], hash[16], entry count u32, origin[16] (zero in version 1), name |
+| 5 MANIFEST | main to follower | generation u64, count u32, then per playlist: id[16], hash[16], entry count u32, origin[16] (zero in version 1), flags u8, name. Flag 1, held: the playlist exists on the leader but cannot be sent now (too many tracks, a track location over the limits, or a name over 1,024 bytes, which is then cut at a character boundary); its hash and count are zero |
 | 6 GET | follower to main | id[16] |
 | 7 PLAYLIST_PART | main to follower | id[16], hash[16], total entries u32, part index u32, last u8, bytes |
 | 8 GONE | main to follower | id[16] |
@@ -241,17 +243,17 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
 | 32 to 47 | reserved | follower push (section 17) |
 
 - `proof_f = HMAC-SHA256(key, "F" | nonce_m | nonce_f | follower_id | main_id)`,
-  `proof_m = HMAC-SHA256(key, "M" | nonce_f | nonce_m | main_id | follower_id)`. With an empty key on the main PC the
-  proofs are not checked. A follower with a key set refuses a main PC whose proof is wrong. The key itself never
+  `proof_m = HMAC-SHA256(key, "M" | nonce_f | nonce_m | main_id | follower_id)`. With an empty key on the leader the
+  proofs are not checked. A follower with a key set refuses a leader whose proof is wrong. The key itself never
   travels. Playlist data is not encrypted. The key is stored as plain text in foobar2000's configuration.
-- Versions: the major number must match or the main PC answers REFUSED 1; the lower minor number is used. A
+- Versions: the major number must match or the leader answers REFUSED 1; the lower minor number is used. A
   follower that sees another major number in the CHALLENGE closes the connection itself and shows both versions.
-- A follower that connects to an address and finds another main PC's id in the CHALLENGE than the one it follows
+- A follower that connects to an address and finds another leader's id in the CHALLENGE than the one it follows
   closes the connection and goes on looking.
 - Entries inside PLAYLIST_PART are front-coded, because neighbouring tracks share most of their path:
   `shared varint | rest_len varint | rest bytes | subsong varint`, where `shared` is the number of leading bytes equal
   to the previous entry's path. The byte stream runs across parts; a part is at most 256 KiB.
-- The main PC builds a playlist's bytes when it is asked, from the live playlist, and keeps nothing afterwards. The
+- The leader builds a playlist's bytes when it is asked, from the live playlist, and keeps nothing afterwards. The
   hash in PLAYLIST_PART is the hash of what was sent; if the playlist changed since the manifest, the follower simply
   ends up with the newer state and the next manifest agrees.
 - A follower asks for one playlist at a time, checks that the parts arrive in order with one id, hash and entry
@@ -284,9 +286,9 @@ The three machines looked at on 2026-11-26 (Jon's desktop, the build VM, the sec
 service running with every profile switched off, so "switched off" is the everyday test condition. "On" and "service
 disabled" need a machine put into that state on purpose (15.2, scenario 15).
 
-## 7. Main role
+## 7. Leader role
 
-1. On switching to main: give ids to synced playlists that lack one, hash each (one playlist per message), build the
+1. On switching to leader: give ids to synced playlists that lack one, hash each (one playlist per message), build the
    manifest, open the sockets.
 2. A dynamically registered `playlist_callback` (items added, removed, reordered, replaced; playlist created, renamed,
    removed, reordered, locked) marks playlists dirty and starts a timer: 2 s after the last event, at most 10 s after
@@ -294,7 +296,9 @@ disabled" need a machine put into that state on purpose (15.2, scenario 15).
 3. On the timer: re-check ids, re-hash only the dirty playlists, rebuild the manifest. If it differs from the last
    one, raise the generation and send it to every connected follower.
 4. On GET: read that playlist, encode, send in parts. Unknown id: GONE.
-5. The main role changes nothing in foobar2000 except writing `P_MAIN_ID` properties.
+5. The leader role changes nothing in foobar2000 except writing `P_MAIN_ID` properties. If foobar2000 refuses that
+   write, the playlist is left out for now and the playlists are checked again 30 s later. A playlist that already
+   has an id but cannot be sent stays in the manifest as held (6, MANIFEST), so followers keep their copy.
 6. The startup burst of `on_playlist_created` on 1.x happens before the role starts and is not seen. Callbacks are
    registered only after `on_init`.
 
@@ -302,37 +306,42 @@ disabled" need a machine put into that state on purpose (15.2, scenario 15).
 
 ### 8.1 Connecting
 
-The follower follows one main PC, chosen once from the discovered list (or typed). It stores that main PC's id, name
+The follower follows one leader, chosen once from the discovered list (or typed). It stores that leader's id, name
 and last address. On WELCOME it checks its mirrors (8.4), then processes the manifest.
 
 ### 8.2 Processing a manifest
 
 For each entry, in order, skipping entries whose name is on the follower's own ignore list and ids on its "not wanted
-here" list:
+here" list, and entries the leader marks as held (section 6, MANIFEST: it has the playlist but cannot send it
+now). A held entry leaves an existing mirror exactly as it is, creates nothing and asks nothing, and does not count
+as a deletion; once the leader can send it again it is an ordinary entry.
 
 1. **A mirror with this id exists.** If its name differs from the entry's name and the user did not rename it
    (8.5), rename it. If its applied hash differs from the entry's hash, fetch and apply (8.3).
-2. **No mirror with this id, but a mirror of this main PC with this name whose own id is no longer in the manifest.**
-   The main PC gave the playlist a new id (it lost its ids: on 1.x a kill before the next save loses them, as does a
+2. **No mirror with this id, but a mirror of this leader with this name whose own id is no longer in the manifest.**
+   The leader gave the playlist a new id (it lost its ids: on 1.x a kill before the next save loses them, as does a
    restored profile). The mirror is kept and takes the new id; content is fetched only if the hash differs. Where
    several share the name, one whose applied hash equals the entry's is preferred. The same pairing by name keeps an
-   entry of the "not wanted here" list attached to its playlist. A playlist deleted on the main PC and replaced by
+   entry of the "not wanted here" list attached to its playlist. A playlist deleted on the leader and replaced by
    another of the same name within one manifest ends the same way as a delete and a create would.
 3. **No mirror, and no local playlist has that name.** Create a playlist at the end, fetch, apply, tag it.
 4. **No mirror, and a local untagged playlist has that name.**
    - It is an autoplaylist or locked: leave it alone and go to case 3 (two playlists then share the name).
    - Its content hash equals the entry's hash: adopt it (write the tag).
+   - It is empty: adopt it and fill it (Jon, 2026-11-26: "Becomes the mirror"; nothing can be lost).
+   - Adoption happens after the pass, once the playlists to be adopted are saved to one backup (8.9), and only if
+     the playlist still has the content it had when the pass looked at it; otherwise the next pass looks again.
    - Otherwise it is a **clash**: nothing happens to it until Jon decides (8.6).
    Where several playlists share the name, entries and local playlists pair in order: a local playlist that is
    waiting for a decision is not offered to the next entry of that name. A playlist tagged as a mirror of another
-   main PC counts as untagged here.
+   leader counts as untagged here.
 
-Then, for every mirror of this main PC whose id is not in the manifest: it was deleted on the main PC.
+Then, for every mirror of this leader whose id is not in the manifest: it was deleted on the leader.
 
 - If it has unsplit local edits, split them off first (8.5).
 - If this manifest would delete 5 or more mirrors, or more than a quarter of all mirrors (plan's reading of "a
   quarter": strictly more than 25 percent, counted before deleting), delete none of them and ask (8.7).
-- Otherwise delete it. The mirror tag is removed first: foobar2000 keeps removed playlists in its recycler and
+- Otherwise save the mirrors to be deleted to one backup (8.9), then delete them. The mirror tag is removed first: foobar2000 keeps removed playlists in its recycler and
   restores them with their properties, so a playlist the user brings back that way is an ordinary playlist and is
   not deleted again. If foobar2000 refuses the removal, the tag is put back and the deletion is tried again later.
 - Once a question about deletions is open it stays open until it is answered or nothing is missing any more, even
@@ -341,7 +350,7 @@ Then, for every mirror of this main PC whose id is not in the manifest: it was d
 - With few mirrors the quarter rule asks about single deletions: one of three is more than a quarter. Jon, 2026-11-26:
   "Keep asking".
 
-A playlist with an ignored name is never adopted, renamed, changed or deleted by the follower, whatever the main PC
+A playlist with an ignored name is never adopted, renamed, changed or deleted by the follower, whatever the leader
 says.
 
 ### 8.3 Applying content to a mirror
@@ -356,7 +365,7 @@ says.
   is marked, so after a restart it is fetched again and not taken for an edit. If the playlist changed while the
   handles were being made, the difference is worked out again.
 - Before content is applied, and before a mirror is deleted, the mirror is checked for an edit that was not split
-  off yet (8.5), so an update from the main PC never overwrites one.
+  off yet (8.5), so an update from the leader never overwrites one.
 - No undo point is made for these changes.
 - New entries whose tags are not known are queued and read 500 at a time, one batch at a time, with no window: the
   task from `metadb_io_v4::spawn_load_info` (there since 1.5) is started on the main thread, run on a worker made
@@ -370,7 +379,7 @@ says.
 
 ### 8.4 Checking mirrors after connect
 
-For each mirror of the followed main PC: compute the content hash and compare with the tag. A difference means it was
+For each mirror of the followed leader: compute the content hash and compare with the tag. A difference means it was
 edited when the component was not looking (foobar2000 killed between edit and split, component disabled for a while).
 Treat it as a local edit (8.5). One playlist per message.
 
@@ -389,7 +398,7 @@ edits). On the timer, for each edited mirror:
    from the mirror's own track handles, in one step. Its name is the user's new name if they renamed the mirror,
    else "Name (local)"; if that name exists, "Name (local 2)", "Name (local 3)" and so on.
 5. If the mirror was the active playlist, make the new copy active.
-6. Record the copied content's hash in the tag, mark the tag "needs content", and fetch and apply the main PC's
+6. Record the copied content's hash in the tag, mark the tag "needs content", and fetch and apply the leader's
    content. If there is no connection, the mirror stays as it is and is put back after the next connect.
 
 The copy is the follower's own playlist from then on. It is never changed or deleted by the component.
@@ -408,7 +417,8 @@ settings page while any are open ("3 playlists are waiting for your decision"). 
 
 - **Keep mine as "(local)"**: the follower's playlist is renamed "Name (local)" (numbered if taken) and a fresh
   mirror takes the plain name.
-- **Replace mine**: the follower's playlist becomes the mirror; its content is replaced.
+- **Replace mine**: the follower's playlist is saved to a backup (8.9), becomes the mirror and its content is
+  replaced.
 - **Do not mirror this one here**: the id goes on the "not wanted here" list.
 
 Until a choice is applied, that playlist is not touched and that id is not mirrored. The window is not modal and
@@ -421,16 +431,45 @@ cannot interrupt a fullscreen program; the page and the console say when a decis
 
 ### 8.7 Many deletions at once
 
-A window: "The main PC removed N playlists: [names]. Delete them here too?" with **Delete them** and **Keep them**.
+A window: "The leader removed N playlists: [names]. Delete them here too?" with **Delete them** and **Keep them** ("it"
+for a single playlist).
 Keep removes the mirror tags, so they become ordinary playlists. Until answered, those mirrors stay as they are and
 the rest of the manifest is applied.
 
 ### 8.8 Changing roles
 
+- Becoming a follower, or following another leader, first saves every playlist to a backup (8.9).
 - Follower to off: mirrors stay as they are, tags included.
-- Follower to another main PC: mirrors of the old one are no longer managed (their tag names another main PC). A
-  same-named playlist on the new main PC is adopted if identical, else it is a clash.
+- Follower to another leader: mirrors of the old one are no longer managed (their tag names another leader). A
+  same-named playlist on the new leader is adopted if identical, else it is a clash.
 - Any role change takes effect on Apply, without a restart.
+
+### 8.9 Backups
+
+Jon, 2026-11-26: "it should be safe to accidentally set any foobar to follower, they shoiuldnt just lose all their
+playlists etc. maybe we should back them up first?". Question prompt, same day: back up "When it starts following",
+"Before deleting mirrors" and "Before overwriting one of mine"; keep the "Last 30"; in "foobar2000's profile folder".
+
+- **When**: every playlist, when the follower role starts with a leader (id, or address while the id is not known)
+  other than the one the last such backup was made for; that record is cleared whenever the role is not Follower,
+  so switching to Follower always saves. Before playlists of this PC become mirrors (same name and content, empty,
+  or Replace mine), those playlists. Before mirrors are deleted because the leader deleted them (with or without
+  the question of 8.7), those mirrors.
+- **Order**: the playlists are read on the main thread (names and track handles), written on a worker thread
+  started with `fb2k::splitTask`, and the follower takes no further step until the result is handed back to the
+  main thread. Until the first backup is written nothing at all is changed; a backup before adopting or deleting
+  holds back everything while it is written, which takes moments. A failed write leaves those playlists as they
+  are, says so once in the console and on the page, and is tried again after 30 seconds; deletions the user
+  approved stay approved. The write is aborted when foobar2000 closes; nothing it covers has changed then.
+- **Where**: `<profile>\unison-backups\<YYYY-MM-DD HH-MM-SS> <reason>\<playlist name>.fpl`, the reasons being
+  "before following", "before deleting mirrors" and "before taking over playlists". A backup is written into a
+  folder whose name ends in `.writing` and renamed when complete, so a folder without that ending is always
+  complete; one left by a crash is removed at the next backup. Names are cut to 80 bytes, characters Windows refuses
+  become `_`, device names get a leading `_`, and names that clash get " (2)", " (3)". Files are written with
+  `playlist_loader::g_save_playlist`, the writer foobar2000 itself uses, and load back with File > Load playlist.
+- **How many**: after each backup, folders whose names start with a date and time are sorted, oldest first, and
+  removed until 30 remain. Only `.fpl` files are deleted; a folder that still holds anything else stays.
+- The settings page has **Open backups**, which creates the folder if needed and opens it in Explorer.
 
 ## 9. Autosave (foobar2000 1.x)
 
@@ -452,12 +491,12 @@ Stored as legacy `cfg_var` objects (target 80), one GUID each; seen to persist o
 
 | Setting | Default | Where |
 |---|---|---|
-| Role: off / main / follower | off | page |
+| Role: off / leader / follower | off | page |
 | This PC's name | computer name | page |
-| TCP port (main) | 47816 | page |
+| TCP port (leader) | 47816 | page |
 | Network key | empty | page |
 | Ignore list, one name per line | Selection, Library Viewer Selection | page |
-| Followed main PC: id, name, last address | none | page (list + manual address) |
+| Followed leader: id, name, last address | none | page (list + manual address) |
 | Deleted mirrors come back | off | page |
 | "Not wanted here" list | empty | decisions window (list + Mirror again) |
 | Read tags of new tracks in the background | on | page |
@@ -470,9 +509,10 @@ Stored as legacy `cfg_var` objects (target 80), one GUID each; seen to persist o
 
 The page (Preferences, under Tools) is a plain Win32 dialog resource implementing `preferences_page_v3` with Apply and
 Reset, dark mode on 2.x through `fb2k::CCoreDarkModeHooks` (needs no extra library; does nothing on 1.x). It shows:
-the role; for main, "listening on port N, K followers connected" or the error; for follower, the discovered main PCs
-with a Refresh button, a manual address box, the state ("connected to X, 87 playlists mirrored, last change 14:02"),
-a **Sync now** button, and the waiting decisions. Sync now drops the connection and connects again, which brings a
+the role; for the leader, "listening on port N, K followers connected" or the error; for follower, the discovered leaders
+with a Search button (a search also starts when Follower is chosen; with exactly one leader found and nothing
+chosen yet it is picked, Jon 2026-11-26: "Pick it automatically"), a manual address box, the state ("connected to X, 87 playlists mirrored, last change 14:02"),
+a **Sync now** button, the waiting decisions, and **Open backups** (8.9). Sync now drops the connection and connects again, which brings a
 fresh manifest, and re-checks every mirror against it.
 
 Console: one line for each connect, disconnect, refusal with its reason, and each sync pass with counts ("3 updated,
@@ -480,25 +520,26 @@ Console: one line for each connect, disconnect, refusal with its reason, and eac
 
 ## 11. Efficiency budget
 
-These are requirements, checked in milestone 6.
+These are the plan's own proposal, from Jon's "needs to be very lightweight and efficient", checked in milestone 6.
+Rows Jon has ruled on say so.
 
 | Situation | Allowed |
 |---|---|
 | Any role, nothing changing | no timer shorter than 30 s, no playlist reads, no disk writes |
-| Main PC, connected follower, idle | one ping and pong per 30 s |
-| Follower without a main PC | one small UDP datagram and one TCP attempt per 30 s |
-| Main PC after an edit | re-hash only the playlists that changed, once per 2 to 10 s of editing |
+| Leader, connected follower, idle | one ping and pong per 30 s |
+| Follower without a leader | one small UDP datagram and one TCP attempt per 30 s |
+| Leader after an edit | re-hash only the playlists that changed, once per 2 to 10 s of editing |
 | Any step on the main thread | under 30 ms for a 20,000-entry playlist (first set at 20 ms; Jon accepted the measured 22 to 27 ms, 2026-11-26) |
 | Memory held while idle | under 1 MB beyond the DLL itself; no playlist copies kept |
 | Disk | only foobar2000's own saving: at exit, and by autosave under its rule |
-| DLL size | under 400 KB per architecture |
+| DLL size | no target; the build stops above 1 MB, as a guard against a broken build (Jon, 2026-11-26: "why is there a 400kb dll limit? I never asked for that. Raise it") |
 
 Measured on the build VM, 2026-11-26 (scenario `budget`, foobar2000 1.6.20 and 2.26.3 x64, verbose log on):
 
 | What | Seen |
 |---|---|
-| Main PC and follower connected, two idle minutes | 0 ms of processor time each, no console line |
-| Main PC: reading and hashing one playlist of 20,000 tracks | 16 to 25 ms per step |
+| Leader and follower connected, two idle minutes | 0 ms of processor time each, no console line |
+| Leader: reading and hashing one playlist of 20,000 tracks | 16 to 25 ms per step |
 | Follower: the step that replaces tracks in a mirror of 20,000 (one appended, one removed, all reversed) | 22 to 27 ms |
 | Follower: longest pause of the main thread while 20,000 tracks were replaced | 32 to 42 ms |
 | Follower: first sync of 120,000 tracks in 6 playlists | no step of 15 ms or more |
@@ -511,18 +552,18 @@ The step that replaces tracks reads the mirror once (20,000 paths), hashes it an
 
 | Event | Behaviour |
 |---|---|
-| Main PC not running | Followers keep their mirrors, retry quietly under 6.1. |
-| Main PC restarts | Followers reconnect within about 30 s, check mirrors, process the manifest. |
+| Leader not running | Followers keep their mirrors, retry quietly under 6.1. |
+| Leader restarts | Followers reconnect within about 30 s, check mirrors, process the manifest. |
 | Connection drops in the middle of a playlist | The partial data is thrown away; the mirror is untouched; fetched again after reconnect. |
 | foobar2000 on a follower is killed while applying | Tag and content are saved together by foobar2000; after restart 8.4 finds any mismatch. On 1.x, changes since the last save are simply gone and are fetched again. |
-| Main PC lost playlists (crash without autosave, restored backup) | Deletions above the threshold wait for an answer (8.7); content changes are applied. |
+| Leader lost playlists (crash without autosave, restored backup) | Deletions above the threshold wait for an answer (8.7); content changes are applied. |
 | Wrong key | REFUSED 2; the follower shows "key refused" and retries only every 30 s. |
 | Version mismatch | REFUSED 1; shown in the settings page with both versions. |
-| Port in use on the main PC | Not serving; reason shown in the settings page and console; tried again every 30 s. |
+| Port in use on the leader | Not serving; reason shown in the settings page and console; tried again every 30 s. |
 | Firewall service stopped or disabled, or any socket call failing | Never a hang or a message box. If sockets work, the component works; if a call fails, the reason is shown and it retries every 30 s. |
-| Firewall on and the prompt unanswered or refused | The main PC shows "listening" with no followers connected; followers keep retrying quietly. |
+| Firewall on and the prompt unanswered or refused | The leader shows "listening" with no followers connected; followers keep retrying quietly. |
 | A track's file is missing on the follower | The entry stays in the playlist, as it would in foobar2000. |
-| Two playlists with one name on the main PC | Both sync; ids keep them apart. First pairing by name takes them in order. |
+| Two playlists with one name on the leader | Both sync; ids keep them apart. First pairing by name takes them in order. |
 | A playlist call is refused (modal loop elsewhere, shutdown) | Stop the pass, retry on the next tick; give up at shutdown. |
 | A malformed or oversized frame | Close the connection; never crash. Every length is checked against the frame and the limits. |
 | More than 16 followers | REFUSED 4. |
@@ -532,18 +573,21 @@ The step that replaces tracks reads the mirror once (20,000 paths), hashes it an
 ```
 src/core/            model, codec, protocol, hash interface, sessions, manifest diff, mirror plan, ignore list
 src/net/             the network thread, and the server, client and finder that run on it; no SDK
-src/host/            component entry, settings, playlist host, callbacks, roles, autosave, preferences page,
-                     decision windows, crypto (bcrypt), log, resources
+src/host/            component entry, settings, playlist host, callbacks, roles, autosave, backups, preferences
+                     page, decision windows, crypto (bcrypt), log, resources
 tests/core_tests/    console program, own small test runner
 tests/net_tests/     console program: the network thread with real sockets and threads on loopback
 tests/testdriver/    foo_unison_testdriver: a test-only component that performs scripted playlist edits and dumps
                      playlists to a file; never packaged
-tests/client/        unison_client: a console program built on the core that plays a follower against a real main
-                     PC (discover, fetch everything, watch) and misbehaves on purpose (garbage, silence, floods,
+tests/client/        unison_client: a console program built on the core that plays a follower against a real
+                     leader (discover, fetch everything, watch) and misbehaves on purpose (garbage, silence, floods,
                      seventeen connections); never packaged
 tests/rigs/          PowerShell scenarios that set up portable installs and drive them; Rig.psm1 holds what they share
 tools/build.ps1      builds SDK libraries, core, component (Win32 and x64), tests; checks the DLL's size, imports
                      and export; packages
+tools/lan.ps1        the two-machine test: leader on the build VM and followers on the second PC, or reversed,
+                     optionally with the VM's firewall on; cleans the second PC afterwards
+tools/firewall.ps1   scenario 15 on the build VM, with firewall-remote.ps1 and firewall-guard.ps1 on the VM side
 tools/vm.ps1         sends a commit or the working tree to the build VM, builds and runs scenarios there under the
                      machine locks, brings results back to build/vm/<task>/
 tools/desktop-task.ps1   runs one scenario in the VM's logged-in desktop session and waits for its result
@@ -598,12 +642,12 @@ early, once, replaced, cancelled, set again from their own callback, cancelled a
 and stops; stopping while other threads post; nothing handed over after a stop; a worker that does not stop in time
 is reported and not waited for; the socket limit; the handshake, the manifest and playlists of 0 to 250,000 entries
 compared entry by entry; the key in every combination; 16 followers and the 17th; 24 arriving at once; followers
-that leave politely, abruptly, silently; a main PC closed in the middle of a transfer; a follower that asks and
+that leave politely, abruptly, silently; a leader closed in the middle of a transfer; a follower that asks and
 stops reading; garbage, oversized, early and half messages; a port nobody listens on and an address that never
 answers; forty reconnects in a row; discovery (found, key flag, nothing there, junk, the answer rate limit);
 objects destroyed inside their own callbacks; the thread stopped before its users; processor time of 16 idle
 followers; the time every kind of shutdown takes; handle counts over 210 connect and leave cycles; and a
-randomized run of followers connecting, asking, leaving, the main PC changing its list and restarting, and
+randomized run of followers connecting, asking, leaving, the leader changing its list and restarting, and
 abusive connections, with fixed seeds and one new seed each run (printed, and settable with `UNISON_NET_SEED`).
 
 ### 15.2 Rigs (real foobar2000)
@@ -613,23 +657,24 @@ driver component gives the scenarios hands and eyes: it reads commands from a fi
 reorder, rename, delete, duplicate, save, dump all playlists to a file) and is only ever installed in rigs. A result
 counts only when read back from the receiving foobar2000's dump.
 
-Rig sets: main 1.6.20 with followers 1.6.20, 2.26.3 x86 and 2.26.3 x64; and main 2.26.3 x64 with a 1.6.20 follower.
-On one machine each main PC gets its own TCP port.
+Rig sets: leader 1.6.20 with followers 1.6.20, 2.26.3 x86 and 2.26.3 x64; and leader 2.26.3 x64 with a 1.6.20
+follower.
+On one machine each leader gets its own TCP port.
 
 Scenarios:
 
 1. First sync of 112 playlists and 50,000 entries (the size of Jon's own set, with room), timed; idle afterwards with
    CPU and network measured.
-2. Create, append, remove, reorder, sort, rename, delete on the main PC; each seen on every follower.
+2. Create, append, remove, reorder, sort, rename, delete on the leader; each seen on every follower.
 3. Non-ASCII names and paths; two playlists with one name; an empty playlist; a 20,000-entry playlist.
-4. "Selection" on main and follower: never synced, never touched. An autoplaylist on the main PC: not synced.
+4. "Selection" on leader and follower: never synced, never touched. An autoplaylist on the leader: not synced.
 5. Follower edits a mirror: copy appears, becomes active, mirror restored. Edit twice. Rename a mirror. Undo an edit
    inside the timer.
 6. Follower deletes a mirror: stays gone; "Mirror again" brings it back; with the other setting it comes back by
    itself.
 7. Clash at first pairing: each of the three choices; identical content is adopted without a question.
 8. Six deletions at once: held, both answers. Four deletions: silent.
-9. Follower off while the main PC changes, then back. Main PC restarted. Main PC killed. Follower killed in the
+9. Follower off while the leader changes, then back. Leader restarted. Leader killed. Follower killed in the
    middle of a large apply (with and without the "running" marker removed), then restarted.
 10. Wrong key, right key, key only on one side. Two followers at once. Seventeen connections.
 11. Port already in use. Garbage sent to the port. A client that connects and says nothing.
@@ -637,13 +682,27 @@ Scenarios:
     (this is the test that proves the test). No disk writes during an idle hour. Fallback save.
 13. The same DLL in a 1.6.20 rig carrying the 2020 runtime files.
 14. Install from the packaged `.fb2k-component` through foobar2000's own component installer, on 1.6.20 and 2.26.3.
-15. The firewall in each state, on the main PC and on the follower in turn: profiles switched off (the usual state of
+15. The firewall in each state, on the leader and on the follower in turn: profiles switched off (the usual state of
     the test machines); profiles on with no rule for foobar2000 (the Windows prompt appears, is left unanswered, then
     refused, then allowed); the firewall service (`MpsSvc`) stopped and set to disabled, also with the Base Filtering
     Engine stopped. In every state: install the package, start foobar2000, choose each role, open and close the
     settings page, exit. Passing means no hang, no error box, start and exit times as without the component, and sync
     working wherever Windows lets the traffic through. Changing a machine's firewall state is asked of Jon first
     (section 19) and put back afterwards.
+    As run (2026-11-26, `tools/firewall.ps1` with `tests/rigs/firewall.ps1`, build VM): off; on with notices (the
+    prompt is left unanswered, then cancelled); on with the rule "Allow access" creates (that button needs an
+    administrator on a secure screen, so the rule is made beforehand); on without notices; the firewall service
+    stopped and disabled after a restart. Windows refuses to stop the Base Filtering Engine even for an
+    administrator, so that state cannot be reached. A guard task on the VM puts the services back and restarts it
+    if contact is lost for 15 minutes, and the state before and after is compared line by line.
+
+16. Role changes and backups (`tests/rigs/roles.ps1`): a leader with its own playlists, an autoplaylist and
+    same-named and empty playlists is switched to Follower of another leader, to Off, back to Leader, to Follower
+    again, and nine times in a row; a follower becomes a leader; a leader whose backup folder cannot be written
+    becomes a follower. Passing means no playlist that existed is missing or has other tracks (empty ones may be
+    filled), every backup holds exactly the playlists it should with their tracks as read back by foobar2000, a
+    deleted mirror loads back from its backup, only the newest 30 backups remain with the user's own files left
+    alone, and nothing changes while a first backup cannot be saved.
 
 ### 15.3 Two machines
 
@@ -652,13 +711,16 @@ test PC. Scenarios 1, 2 and 9 are repeated between it and the build VM with the 
 role once, and the firewall prompt is recorded as a user would see it. The second PC runs a portable foobar2000 in a
 throwaway folder like every other rig; nothing is built there, nothing is installed there, and the foobar2000 that
 is installed on it is never started or changed. Its Windows Firewall is off, so the firewall prompt is shown with the
-build VM as the main PC, if the firewall is on there; otherwise that prompt stays untested until Jon's own install.
+build VM as the leader, if the firewall is on there; otherwise that prompt stays untested until Jon's own install.
+As run (`tools/lan.ps1`): the VM as leader with its firewall off, on and blocking (prompt unanswered), and on
+with foobar2000 allowed; and the second PC as leader with the VM following (`-Reverse`). The followers are
+1.6.20 and 2.26.3 x64 each time.
 
 ### 15.4 Walk
 
 Before anything is called working it is used as Jon will use it, start to finish, in real foobar2000 windows:
-install the package on two rigs, set one to main and one to follower from nothing, watch the follower find the main
-PC, change playlists, watch them arrive, edit a mirror, delete things. Every slow, confusing or unexplained moment is
+install the package on two rigs, set one to leader and one to follower from nothing, watch the follower find the
+leader, change playlists, watch them arrive, edit a mirror, delete things. Every slow, confusing or unexplained moment is
 written down, fixed and walked again.
 
 ## 16. Milestones
@@ -671,7 +733,7 @@ x86 and 2.26.3 x64, a commit, and a short report of what was seen and what was n
 | 0 | Repository skeleton, SDK in `third_party/`, `build.ps1`, `vm.ps1`, an empty component that loads and shows its version, packaging | loads in all three hosts and in the old-runtime rig; package installs through foobar2000 (scenarios 13, 14); section 18 checks done |
 | 1 | Settings storage, preferences page skeleton, autosave | scenario 12 |
 | 2 | Core: codec, protocol, sessions, manifest diff, mirror plan | 15.1 in full |
-| 3 | Test driver component and rig scripts; main role with discovery answers and serving | a scripted test client built on the core fetches every playlist from a real main rig; scenario 11 |
+| 3 | Test driver component and rig scripts; leader role with discovery answers and serving | a scripted test client built on the core fetches every playlist from a real leader rig; scenario 11 |
 | 4 | Follower role: discovery, connect, create, update, rename, delete mirrors, tag loading, ignore list, autoplaylist skip | scenarios 1 to 4, 9, 10, 15; then 15.3 |
 | 5 | Local edits split off, local deletes, clash window, deletion guard | scenarios 5 to 8 |
 | 6 | Settings page complete, states and errors shown, Sync now, README; efficiency budget measured; the walk | section 11 numbers; 15.4; all scenarios once more on the final package |
@@ -680,16 +742,16 @@ x86 and 2.26.3 x64, a commit, and a short report of what was seen and what was n
 Milestone 1 comes first after the skeleton because it is small, useful by itself on Jon's 1.6.20, and exercises the
 whole path from settings page to packaged install.
 
-## 17. Later: followers push to the main PC
+## 17. Later: followers push to the leader
 
 Reserved now so it needs no protocol break:
 
-- Manifest entries carry an `origin` id (zero for the main PC's own playlists).
-- Message types 32 to 47 are kept for OFFER and PUT from follower to main, on the same connection the follower
+- Manifest entries carry an `origin` id (zero for the leader's own playlists).
+- Message types 32 to 47 are kept for OFFER and PUT from follower to leader, on the same connection the follower
   already holds.
-- On the main PC a pushed playlist becomes its own playlist named "<follower name> - <playlist name>", tagged with
-  the follower's instance id as origin. It never replaces or changes a playlist the main PC already has.
-- The main PC does not sync a playlist back to the follower it came from; whether other followers receive it is a
+- On the leader a pushed playlist becomes its own playlist named "<follower name> - <playlist name>", tagged with
+  the follower's instance id as origin. It never replaces or changes a playlist the leader already has.
+- The leader does not sync a playlist back to the follower it came from; whether other followers receive it is a
   question for Jon then.
 - What a follower pushes (its "(local)" copies, its other own playlists, chosen ones) is a question for Jon then.
 
@@ -712,9 +774,12 @@ item says what it answered and what is still open.
    "Library Viewer Selection" is the core's; "Selection" in Jon's profile is foo_facets'.
 6. `WSAAsyncSelect` sockets on a message-only window inside foobar2000 on 1.6.20 and 2.x: accept, connect, partial
    sends of a 4 MB transfer, behaviour while a menu or modal dialog is open. Answer: all work. Not used since
-   2026-11-26: sockets and timers moved to a worker thread on Jon's word (section 4).
+   2026-11-26: sockets and timers moved to a worker thread on Jon's word (section 4), and the probe was removed
+   from the test driver on his word the same day; `threads` now checks that the component's own work goes on
+   under a message box and an open menu.
 7. UDP broadcast between two foobar2000 instances on one machine with `SO_REUSEADDR` (needed for the rigs). Answer:
-   broadcasts reach every instance, a unicast datagram only one.
+   broadcasts reach every instance, a unicast datagram only one. (Measured with the probe removed later; not
+   re-runnable since.)
 8. How long `load_info_async` takes for a few thousand files on the real network drive, and whether a visible
    progress window ever appears with the chosen flags. Answer: a window does appear with those flags, so 8.3
    changed. Open: the timing on the real network drive; the build VM cannot reach it, so it is measured on the
@@ -726,7 +791,7 @@ item says what it answered and what is still open.
 
 ## 19. Open, for Jon
 
-- (Answered 2026-11-26: "Unison"; Off, Main PC, Follower; first version 0.1.0.)
+- (Answered 2026-11-26: "Unison"; Off, Leader, Follower; first version 0.1.0.)
 - (Answered 2026-11-26: the decisions window opens only from the settings page; the quarter rule keeps asking
   with few mirrors; the measured 22 to 27 ms step is accepted, section 11.)
 - The licence, and whether there is a GitHub repository.
