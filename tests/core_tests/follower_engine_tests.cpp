@@ -1374,6 +1374,9 @@ TEST(follower_whose_first_backup_cannot_be_saved_changes_nothing_and_tries_again
 		CHECK(world.follower_engine.backup_failing());
 		CHECK(world.follower_engine.waiting_for_first_backup());
 		CHECK(!world.follower_engine.settled());
+		CHECK(!world.follower_engine.has_work());
+		for (int i = 0; i < 5; ++i) world.follower_engine.step();
+		CHECK_EQ(world.follower_side.changes(), 0);
 		CHECK(world.follower_engine.take_retry_wanted());
 		CHECK_EQ(log_lines_with(world, "could not be saved"), std::size_t{1});
 		world.follower_engine.retry_timer_fired();

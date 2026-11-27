@@ -155,6 +155,14 @@ $cases = @(
     },
     @{
         suite = 'core'
+        name = 'a follower whose first backup failed asks to be stepped'
+        file = 'src\core\follower_engine.cpp'
+        find = "`tif (m_first_backup == FirstBackup::failed) return false;`n"
+        replace = ''
+        filter = 'follower_whose_first_backup_cannot_be_saved_changes_nothing_and_tries_again'
+    },
+    @{
+        suite = 'core'
         name = 'a follower whose first backup failed syncs anyway'
         file = 'src\core\follower_engine.cpp'
         find = "`t} else if (m_first_backup == FirstBackup::failed) {`n`t} else if (m_arrived) {"
@@ -267,6 +275,9 @@ foreach ($mutation in $cases) {
 
 Write-Host '==== mutation results'
 $results | ForEach-Object { Write-Host $_ }
+$summary = Join-Path $root 'results\mutations\mutations.txt'
+New-Item -ItemType Directory -Force (Split-Path -Parent $summary) | Out-Null
+[IO.File]::WriteAllLines($summary, [string[]]$results)
 $missed = @($results | Where-Object { $_ -notmatch '^CAUGHT' }).Count
 $restore = @(& powershell -NoProfile -ExecutionPolicy Bypass -File $build -Platforms $Platform -Only 'unison_core+unison_net+core_tests+net_tests' -SkipTests)
 if ($LASTEXITCODE -ne 0) { Write-Host 'the unchanged sources did not build again'; $restore | Select-Object -Last 10 | Out-Host; exit 2 }
