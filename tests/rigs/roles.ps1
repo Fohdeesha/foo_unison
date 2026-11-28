@@ -362,7 +362,7 @@ try {
     }
     [void](Close-UnisonPage $a)
 
-    Write-Rig '---- only the newest 30 backups are kept; nothing else in the folder is touched'
+    Write-Rig '---- the newest 30 backups are kept, and the newest one before following besides; nothing else in the folder is touched'
     foreach ($second in 0..34) { [void](Invoke-Driver $a 'makefolder' @(('2020-01-01 00-00-{0:D2} before following' -f $second))) }
     [void](Invoke-Driver $a 'makefolder' @('2019-12-31 23-59-59 before following', 'notes.txt'))
     [void](Invoke-Driver $a 'makefolder' @('my stuff', 'keep.txt'))
@@ -382,8 +382,8 @@ try {
     Assert-Rig ($new.Count -eq 1 -and $new[0] -like '* before following') "one new backup ($($new -join ', '))"
     $everyBackup = [string[]]@($finishedBefore + $new)
     [Array]::Sort($everyBackup, [StringComparer]::Ordinal)
-    $excess = $everyBackup.Count - 30
-    $expectedGone = @($everyBackup | Where-Object { $_ -ne '2019-12-31 23-59-59 before following' } | Select-Object -First $excess)
+    $excess = $everyBackup.Count - 31
+    $expectedGone = @($everyBackup | Where-Object { $_ -ne '2019-12-31 23-59-59 before following' -and $_ -ne $new[0] } | Select-Object -First $excess)
     $gone = @($finishedBefore | Where-Object { $_ -notin $afterNames })
     Assert-Rig (($gone -join '|') -ceq ($expectedGone -join '|')) "the $excess oldest backups were removed ($($gone.Count) removed: $($gone[0]) ... $($gone[-1]))"
     $notes = @($after.Folders | Where-Object { $_.Name -eq '2019-12-31 23-59-59 before following' })

@@ -215,7 +215,10 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
 ### 6.2 Session (TCP)
 
 - The leader listens on TCP 47816 by default (a setting). If the port is taken it says so in the settings page and
-  the console and does not serve. At most 16 followers at a time.
+  the console and does not serve. At most 16 followers at a time, and at most 4 connections from one address. A
+  connection refused for a wrong key turns that address away for 1 s, then twice as long after each further wrong
+  key up to 60 s, until a connection from it gets in (Jon, 2026-11-28: "Limits only"). The key is checked only in
+  the greeting; nothing afterwards is encrypted or signed, and the README says so.
 - A follower connects out, and the connection stays open. The follower sends a ping whenever it has sent nothing for
   30 s and the leader answers each one, so both sides see a frame at least every 30 s and an idle connection costs
   one ping and one pong per 30 s. Each side drops the connection after 90 s without any frame. A side that has not
@@ -338,7 +341,8 @@ as a deletion; once the leader can send it again it is an ordinary entry.
 
 Then, for every mirror of this leader whose id is not in the manifest: it was deleted on the leader.
 
-- If it has unsplit local edits, split them off first (8.5).
+- If it has unsplit local edits, split them off first (8.5). Changes kept in the mirror (8.5) count: such a mirror
+  is copied as "(local)" before it is deleted, once even if the deletion is retried.
 - If this manifest would delete 5 or more mirrors, or more than a quarter of all mirrors (plan's reading of "a
   quarter": strictly more than 25 percent, counted before deleting), delete none of them and ask (8.7).
 - Otherwise save the mirrors to be deleted to one backup (8.9), then delete them. The mirror tag is removed first: foobar2000 keeps removed playlists in its recycler and
@@ -373,7 +377,14 @@ says.
   handed to it in batches of 500 without asking each handle whether its tags are known: on 2.26.3 that question
   (`is_info_loaded`) cost 2.2 s of main thread per 20,000 new tracks; the load itself skips known ones.
   `load_info_async` is not used: it shows a "Processing Files" window whenever a batch takes over half a second. A
-  setting turns tag reading off.
+  setting turns tag reading off. Only `file://` and `unpack://` paths are read: a stream, a CD track or another
+  component's protocol is left to be read when it is played.
+- A mirror that another component locks (`playlist_lock_is_present`, an autoplaylist for example) is left as it is:
+  no fetch, no change, no copy, no deletion, said once in the console; the follower listens for lock changes and
+  takes it up again when it is unlocked.
+- If a mirror has been split off 3 times within 10 minutes (something keeps changing it after it is put back), it
+  is left alone like a locked one until Sync now or a restart, and the page and the console say so (Jon,
+  2026-11-28: "Stop after 3 in 10 min").
 - While the component changes playlists, a guard flag is set; callbacks seen under the guard are its own and are
   ignored.
 
@@ -392,14 +403,17 @@ edits). On the timer, for each edited mirror:
 1. If its content hash equals the tag's hash and its name equals the tag's name, the user undid the edit: nothing to
    do.
 2. If its content equals the last copy split from it (the hash kept in the tag), nothing to do.
-3. Otherwise, if the user renamed the mirror, rename it back to the tag's name first; if foobar2000 refuses that,
-   nothing else is done and it is tried again later, so a refusal can never produce copy after copy.
-4. Create a new playlist directly after the mirror holding the mirror's current entries, with no tag. It is made
-   from the mirror's own track handles, in one step. Its name is the user's new name if they renamed the mirror,
-   else "Name (local)"; if that name exists, "Name (local 2)", "Name (local 3)" and so on.
-5. If the mirror was the active playlist, make the new copy active.
-6. Record the copied content's hash in the tag, mark the tag "needs content", and fetch and apply the leader's
+3. Otherwise create a new playlist directly after the mirror holding the mirror's current entries, with no tag. It
+   is made from the mirror's own track handles, in one step. Its name is the user's new name if they renamed the
+   mirror, else "Name (local)"; if that name exists, "Name (local 2)", "Name (local 3)" and so on. If the mirror was
+   the active playlist, make the new copy active. The engine remembers that this content has a copy.
+4. If the user renamed the mirror, rename it back to the tag's name, and keep in the tag the name foobar2000 then
+   reports.
+5. Record the copied content's hash in the tag, mark the tag "needs content", and fetch and apply the leader's
    content. If there is no connection, the mirror stays as it is and is put back after the next connect.
+6. If foobar2000 refuses step 4 or 5, it is tried again later without a new copy, since the copy of that content
+   already exists. The copy comes first so that a crash between the steps can leave a spare copy but never a mirror
+   marked as copied whose copy does not exist.
 
 The copy is the follower's own playlist from then on. It is never changed or deleted by the component.
 
@@ -506,7 +520,11 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
   may pass 260 characters. Files are written with `playlist_loader::g_save_playlist`, the writer foobar2000 itself
   uses, and load back with File > Load playlist (on 2.x that dialog runs in foobar2000's `fooHelper` process).
 - **How many**: after each backup, folders whose names start with a date and time are sorted, oldest first, and
-  removed until 30 remain. Only `.fpl` files are deleted; a folder that still holds anything else stays.
+  removed until 30 remain, besides the newest "before following" one, which is always kept (Jon, 2026-11-28:
+  "Always keep it"). The folder just written is never removed, even when the clock was set back and its name sorts
+  first. Only `.fpl` files are deleted; a folder that still holds anything else stays (`core/backup_names`).
+- The engine remembers which content it has saved, so a retry does not save it again; it trusts only the last 10
+  backups for that, since only 30 are kept on disk.
 - The settings page has **Open backups**, which creates the folder if needed and opens it in Explorer.
 
 ## 9. Autosave (foobar2000 1.x)
@@ -756,6 +774,14 @@ Scenarios:
     made; the leader then adds and reorders, and each follower shows exactly the merged result; the 1.6.20 follower is
     restarted and keeps everything; both buttons of the Mirror options window are pressed (the second after its
     question and with a backup); with moving switched off a move splits the mirror off again.
+19. Other components (`tests/rigs/interop.ps1`): a leader 1.6.20 with the nine components of Jon's PCs (foo_beefweb
+    and foo_httpcontrol among them, their DLLs copied from his profile into `extras/components`), a follower 1.6.20
+    with the same set, a follower 2.26.3 x64 with his three 64-bit ones, forty WAV files. The leader's playlists are
+    made and changed through beefweb's and httpcontrol's HTTP interfaces; each change must arrive exactly on both
+    followers; the 1.6.20 follower plays a mirror (Null Output, the VM has no sound device) while the leader
+    removes its playing track, reorders and deletes that playlist; a mirror edited through beefweb keeps the edit;
+    90 s of random HTTP edits on both sides end in step; consoles hold no error from Unison; every close and
+    restart is clean.
 
 ### 15.3 Two machines
 

@@ -54,6 +54,14 @@ private:
 	explicit MirrorOptions(const MirrorRules& rules) : m_rules(rules) {}
 
 	static INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
+		try {
+			return handle(window, message, w, l);
+		} catch (...) {
+			return FALSE;
+		}
+	}
+
+	static INT_PTR handle(HWND window, UINT message, WPARAM w, LPARAM l) {
 		if (message == WM_INITDIALOG) {
 			SetWindowLongPtrW(window, DWLP_USER, l);
 			auto* self = reinterpret_cast<MirrorOptions*>(l);
@@ -116,6 +124,7 @@ public:
 	}
 
 	~PageInstance() {
+		*m_alive = false;
 		m_finder.reset();
 		if (m_window) DestroyWindow(m_window);
 	}
@@ -159,6 +168,14 @@ private:
 	}
 
 	static INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
+		try {
+			return handle(window, message, w, l);
+		} catch (...) {
+			return FALSE;
+		}
+	}
+
+	static INT_PTR handle(HWND window, UINT message, WPARAM w, LPARAM l) {
 		if (message == WM_INITDIALOG) {
 			SetWindowLongPtrW(window, DWLP_USER, l);
 			auto* self = reinterpret_cast<PageInstance*>(l);
@@ -241,9 +258,16 @@ private:
 			if (code == BN_CLICKED) decisions::show();
 			break;
 		case IDC_FOLLOW_OPTIONS:
-			if (code == BN_CLICKED && MirrorOptions::run(m_window, m_rules)) {
-				m_follow_touched = true;
-				edited = true;
+			if (code == BN_CLICKED) {
+				const std::shared_ptr<bool> alive = m_alive;
+				MirrorRules rules = m_rules;
+				const bool changed = MirrorOptions::run(m_window, rules);
+				if (!*alive) return;
+				if (changed) {
+					m_rules = rules;
+					m_follow_touched = true;
+					edited = true;
+				}
 			}
 			break;
 		case IDC_SYNC_BACKUPS:
@@ -491,6 +515,7 @@ private:
 	std::string m_autosave_status = "\x01";
 	fb2k::CCoreDarkModeHooks m_dark;
 	MirrorRules m_rules;
+	std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
 
 class Page : public preferences_page_v3 {

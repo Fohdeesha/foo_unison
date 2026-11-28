@@ -36,6 +36,7 @@
     <ClCompile Include="..\..\src\host\platform_win.cpp" />
     <ClCompile Include="autosave_policy_tests.cpp" />
     <ClCompile Include="backup_names_tests.cpp" />
+    <ClCompile Include="hardening_tests.cpp" />
     <ClCompile Include="kept_changes_tests.cpp" />
     <ClCompile Include="local_changes_tests.cpp" />
     <ClCompile Include="local_changes_reference_tests.cpp" />

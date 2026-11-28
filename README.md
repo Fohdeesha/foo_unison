@@ -44,8 +44,12 @@ the network while the role is Off, which is how the component starts.
 - **TCP port of the leader**: 47816 unless you change it. Other PCs connect to this port. They find the leader
   with a broadcast on UDP port 47816; that port is under Preferences > Advanced > Tools > Unison and has to be the
   same on every PC.
-- **Network key (optional)**: when set, only PCs with the same key are let in. The key itself is never sent, but
-  playlists travel unencrypted, and the key is stored as plain text in foobar2000's configuration.
+- **Network key (optional)**: when set, only PCs with the same key are let in. The key itself is never sent and is
+  stored as plain text in foobar2000's configuration. It is checked only when a PC connects: what travels afterwards
+  is neither encrypted nor signed, so on a network you do not trust, someone who can intercept the traffic could
+  read the playlists or change what a follower receives. Without a key, a follower trusts whichever leader answers.
+  A PC that gives a wrong key is turned away for a second, then for twice as long after each further wrong key up
+  to a minute, and one address can hold at most 4 connections.
 - **Never sync playlists with these names**: one name per line, upper and lower case treated alike. It starts with
   "Selection" and "Library Viewer Selection", the playlists that foobar2000 and some components fill by themselves.
   Autoplaylists are never shared either.
@@ -85,7 +89,8 @@ Set **Role of this foobar2000** to **Follower** at Preferences > Tools > Unison.
 - **A mirrored playlist deleted here comes back from the leader**: off by default, so a mirror you delete on this
   PC stays gone.
 - **Read the tags of new tracks in the background**: on by default. Tracks that arrive in a mirror are known to
-  this foobar2000 only by their path until their tags are read.
+  this foobar2000 only by their path until their tags are read. Only files (and tracks inside archives) are read;
+  streams and CD tracks are left until they are played.
 
 After Apply the follower connects, creates a playlist for every playlist the leader shares and fills it. From then
 on it follows the leader: new playlists, added, removed and reordered tracks, renames and deletions arrive a few
@@ -112,7 +117,8 @@ Each backup is a folder named with the date, time and reason, for example `2026-
 in `unison-backups` in foobar2000's profile folder; **Open backups** on the page opens it. Each playlist is one
 `.fpl` file named after it, with characters Windows does not allow in file names replaced by `_` and very long names
 shortened. To bring one back, use File > Load playlist and pick the file. The newest 30 backups are kept and older
-ones removed; files of your own in that folder are left alone.
+ones removed, but the newest "before following" backup is always kept as well, and a backup just written is never
+the one removed, even when the PC's clock was set back; files of your own in that folder are left alone.
 
 Until a backup is on disk, nothing it covers is changed. If it cannot be saved (the disk is full, or the folder
 cannot be written), the page and the console say so, and the follower tries again every 30 seconds; after a
@@ -142,6 +148,11 @@ to what the leader has. If the mirror was the playlist on screen, the copy takes
 the same way: the copy gets your name and the mirror its old one. A change made while the component was not running
 is also kept as a copy, because there is no record of what the mirror looked like before it. An edit that leaves the
 mirror exactly as the leader has it makes no copy: the mirror is simply an exact copy again.
+
+When the leader deletes a playlist whose mirror holds changes of yours, those changes are kept as a "(local)" copy
+before the mirror goes. A mirror that another component locks (an autoplaylist, for example) is left as it is until it
+is unlocked. If something keeps changing a mirror right after it is put back, so that 3 copies are made within 10
+minutes, that mirror is left alone; the page and the console say so, and **Sync now** or a restart tries again.
 
 A mirror you delete on a follower stays gone, unless the option above says otherwise. It is listed under
 **Decisions** and comes back with **Mirror again**.

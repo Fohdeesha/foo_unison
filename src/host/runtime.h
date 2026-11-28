@@ -29,4 +29,15 @@ void cancel_timer(Timer id);
 void later(const net::Alive& alive, std::function<void()> on_main);
 double precise_ms();
 
+class Busy {
+public:
+	explicit Busy(bool& flag) : m_flag(flag) { m_flag = true; }
+	~Busy() { m_flag = false; }
+	Busy(const Busy&) = delete;
+	Busy& operator=(const Busy&) = delete;
+
+private:
+	bool& m_flag;
+};
+
 }

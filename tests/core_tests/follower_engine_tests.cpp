@@ -812,8 +812,8 @@ TEST(follower_a_refused_rename_back_never_piles_up_copies) {
 		world.follower_engine.retry_timer_fired();
 		world.main_structure_changed();
 	}
-	CHECK_EQ(world.follower_side.copies, 0);
-	CHECK_EQ(world.follower_side.playlists.size(), std::size_t{2});
+	CHECK_EQ(world.follower_side.copies, 1);
+	CHECK_EQ(world.follower_side.playlists.size(), std::size_t{3});
 	world.follower_side.refuse_rename = false;
 	world.follower_engine.retry_timer_fired();
 	world.settle();
@@ -1030,9 +1030,10 @@ TEST(follower_a_refused_tag_write_never_piles_up_copies) {
 		world.follower_engine.retry_timer_fired();
 	}
 	world.settle();
-	CHECK_EQ(world.follower_side.copies, 0);
-	CHECK_EQ(world.follower_side.playlists.size(), std::size_t{2});
+	CHECK_EQ(world.follower_side.copies, 1);
+	CHECK_EQ(world.follower_side.playlists.size(), std::size_t{3});
 	CHECK(world.follower_side.find("List 1")->entries == edited);
+	CHECK(world.follower_side.find("List 1 (local)") != nullptr && world.follower_side.find("List 1 (local)")->entries == edited);
 	CHECK(world.follower_side.find("List 0") != nullptr);
 	world.follower_side.refuse_tag = false;
 	world.follower_engine.retry_timer_fired();

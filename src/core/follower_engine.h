@@ -13,6 +13,9 @@
 namespace unison {
 
 inline constexpr std::size_t kPrepareChunk = 4000;
+inline constexpr std::uint64_t kTrustedBackups = 10;
+inline constexpr std::size_t kSplitsBeforeLeftAlone = 3;
+inline constexpr std::uint64_t kSplitWindowMs = 600000;
 
 struct NotWanted {
 	Id id;
@@ -82,6 +85,8 @@ public:
 	std::size_t make_exact_copies();
 
 	bool step();
+	void clock(std::uint64_t now_ms) { m_now = now_ms; }
+	std::vector<std::string> left_alone() const;
 	bool has_work() const;
 	bool settled() const;
 	std::optional<Id> take_fetch();
@@ -171,6 +176,10 @@ private:
 
 	SplitResult ensure_split(const Found& found, std::vector<Entry>* current = nullptr, ContentHash* current_hash = nullptr, std::vector<std::uint64_t>* current_keys = nullptr);
 	bool keep_local_edit(const Found& found, MirrorTag& tag, const std::vector<Entry>& entries, const ContentHash& hash);
+	void keep_name_as_stored(std::size_t index, MirrorTag& tag);
+	void note_locked(const Found& found);
+	bool leave_alone(const Found& found);
+	void count_split(const MirrorTag& tag);
 	void reset_step();
 	void apply_step();
 	void split_step();
@@ -228,12 +237,19 @@ private:
 
 	std::vector<Takeover> m_takeovers;
 	std::vector<Id> m_resets;
+	std::vector<Id> m_kept_before_deleting;
+	std::vector<Id> m_locked_noted;
+	std::map<Id, ContentHash> m_copied;
+	std::map<Id, std::deque<std::uint64_t>> m_split_times;
+	std::vector<std::pair<Id, std::string>> m_left_alone;
+	std::uint64_t m_now = 0;
 	std::map<Id, std::vector<std::uint64_t>> m_shown;
 	FirstBackup m_first_backup = FirstBackup::not_needed;
 	bool m_first_backup_written = false;
 	std::optional<PendingBackup> m_backup;
 	bool m_backup_failing = false;
-	std::deque<SavedContent> m_saved_content;
+	std::deque<std::pair<std::uint64_t, SavedContent>> m_saved_content;
+	std::uint64_t m_backups_written = 0;
 
 	SyncCounts m_counts;
 	std::vector<std::string> m_log;

@@ -4,9 +4,11 @@
 #include "core/main_engine.h"
 #include "core/session.h"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fakes {
@@ -63,6 +65,7 @@ public:
 	std::vector<Removed> recycler;
 	std::vector<std::string> violations;
 
+	std::function<std::string(std::string_view)> store_name;
 	bool refuse_create = false;
 	bool refuse_copy = false;
 	bool refuse_rename = false;
@@ -124,6 +127,8 @@ private:
 struct World {
 	unison::Platform& platform;
 	std::uint64_t now = 1000;
+	std::uint64_t engine_clock = 0;
+	std::uint64_t engine_clock_step = 660000;
 	unison::Id main_id;
 	MainSide main_side;
 	unison::MainEngine main_engine;

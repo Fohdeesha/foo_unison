@@ -131,6 +131,16 @@ function Send-Cache {
     foreach ($dll in (Get-ChildItem (Join-Path $root 'extras\runtime-14.26.28720') -Filter '*.dll')) {
         if ($present -notcontains $dll.Name) { Send-File $dll.FullName "$remoteUnix/cache/oldrt/$($dll.Name)" }
     }
+    $components = Join-Path $root 'extras\components'
+    if ((Test-Path $components) -and ((Get-Remote "Test-Path $remote\cache\components\fb1.6") -join '') -ne 'True') {
+        Write-Step 'sending the component sets'
+        $tar = Join-Path $stage 'components.tar'
+        & (Join-Path $env:SystemRoot 'System32\tar.exe') -cf $tar -C (Join-Path $root 'extras') components
+        if ($LASTEXITCODE -ne 0) { throw 'packing the component sets failed' }
+        Send-File $tar "$remoteUnix/cache/components.tar"
+        Remove-Item $tar -Force
+        if ((Invoke-Remote "cmd /c 'tar xf $remote\cache\components.tar -C $remote\cache'; if (`$LASTEXITCODE -ne 0) { exit 9 }; Remove-Item $remote\cache\components.tar") -ne 0) { throw 'unpacking the component sets on the VM failed' }
+    }
 }
 
 function Get-Results {

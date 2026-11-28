@@ -114,7 +114,12 @@ void MainEngine::build() {
 bool MainEngine::step() {
 	if (m_scan_requested) {
 		m_scan_requested = false;
-		scan();
+		try {
+			scan();
+		} catch (...) {
+			m_scan_requested = true;
+			throw;
+		}
 	} else if (m_phase == Phase::hash) {
 		hash_one();
 	} else if (m_phase == Phase::build) {

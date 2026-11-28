@@ -982,3 +982,62 @@ TEST(net_repeated_connections_leak_no_handles) {
 	CHECK(handles_after <= handles_before + 8);
 	harness::note("210 connect, fetch and leave cycles: handles %lu after the tenth and %lu after the last", handles_before, handles_after);
 }
+
+TEST(net_main_takes_at_most_four_connections_from_one_address) {
+	LIMIT(60);
+	Bench bench;
+	ServerConfig config = quick_server();
+	config.connections_per_address = 4;
+	Station station(bench.queue, bench.reactor, config);
+	CHECK(station.open());
+	std::vector<std::unique_ptr<Follower>> followers;
+	for (int i = 0; i < 6; ++i) {
+		followers.push_back(std::make_unique<Follower>(bench.queue, bench.reactor, quick_client("Follower " + std::to_string(i))));
+		followers.back()->connect(station.tcp_port);
+	}
+	const auto tally = [&followers](int& established, int& ended) {
+		established = 0;
+		ended = 0;
+		for (const auto& follower : followers) {
+			established += follower->established;
+			ended += follower->ended.empty() ? 0 : 1;
+		}
+	};
+	int established = 0;
+	int ended = 0;
+	CHECK(bench.queue.pump_until([&] {
+		tally(established, ended);
+		return established == 4 && ended == 2;
+	}, 10000));
+	bench.queue.pump_for(300);
+	tally(established, ended);
+	CHECK_EQ(established, 4);
+	CHECK_EQ(ended, 2);
+	CHECK_EQ(station.joined.size(), std::size_t{4});
+}
+
+TEST(net_main_turns_an_address_away_for_a_while_after_a_wrong_key) {
+	LIMIT(60);
+	Bench bench;
+	ServerConfig config = quick_server("orange");
+	config.pause_after_wrong_key = true;
+	Station station(bench.queue, bench.reactor, config);
+	CHECK(station.open());
+	Follower wrong(bench.queue, bench.reactor, quick_client("Wrong", "apple"));
+	wrong.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return !wrong.ended.empty(); }, 5000));
+	if (!wrong.ended.empty()) CHECK(wrong.ended[0].reason == CloseReason::refused_key);
+	Follower right(bench.queue, bench.reactor, quick_client("Right", "orange"));
+	right.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return !right.ended.empty() || right.established > 0; }, 5000));
+	CHECK_EQ(right.established, 0);
+	bench.queue.pump_for(1300);
+	Follower later(bench.queue, bench.reactor, quick_client("Later", "orange"));
+	later.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return later.established == 1; }, 5000));
+	CHECK_EQ(later.established, 1);
+	Follower again(bench.queue, bench.reactor, quick_client("Again", "apple"));
+	again.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return !again.ended.empty(); }, 5000));
+	if (!again.ended.empty()) CHECK(again.ended[0].reason == CloseReason::refused_key);
+}

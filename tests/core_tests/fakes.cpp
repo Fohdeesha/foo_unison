@@ -105,7 +105,7 @@ std::optional<std::size_t> FollowerSide::create(std::string_view name, std::size
 	if (refuse_create) return std::nullopt;
 	const std::size_t index = (std::min)(position, playlists.size());
 	LocalList list;
-	list.name = std::string(name);
+	list.name = store_name ? store_name(name) : std::string(name);
 	list.made_by_user = false;
 	playlists.insert(playlists.begin() + static_cast<std::ptrdiff_t>(index), std::move(list));
 	if (active_index && *active_index >= index) ++*active_index;
@@ -118,7 +118,7 @@ std::optional<std::size_t> FollowerSide::create_copy(std::size_t source, std::st
 	if (refuse_copy) return std::nullopt;
 	const std::size_t index = (std::min)(position, playlists.size());
 	LocalList list;
-	list.name = std::string(name);
+	list.name = store_name ? store_name(name) : std::string(name);
 	list.entries = playlists.at(source).entries;
 	list.made_by_user = true;
 	playlists.insert(playlists.begin() + static_cast<std::ptrdiff_t>(index), std::move(list));
@@ -131,7 +131,7 @@ bool FollowerSide::rename(std::size_t index, std::string_view name) {
 	check_first_backup("rename");
 	check_owned(index, "rename");
 	if (refuse_rename || playlists.at(index).locked) return false;
-	playlists.at(index).name = std::string(name);
+	playlists.at(index).name = store_name ? store_name(name) : std::string(name);
 	++renames;
 	return true;
 }
@@ -312,6 +312,8 @@ bool World::turn() {
 	}
 	if (follower_engine.has_work()) {
 		const int before = follower_side.prepares;
+		engine_clock += engine_clock_step;
+		follower_engine.clock(engine_clock);
 		follower_engine.step();
 		most_prepares_in_a_step = (std::max)(most_prepares_in_a_step, follower_side.prepares - before);
 		moved = true;

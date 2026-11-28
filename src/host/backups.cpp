@@ -92,7 +92,7 @@ bool remove_folder(const std::wstring& path) {
 	return RemoveDirectoryW(long_path(path).c_str()) != 0;
 }
 
-void prune(const std::wstring& root) {
+void prune(const std::wstring& root, const std::wstring& just_written) {
 	std::vector<std::string> names;
 	WIN32_FIND_DATAW data = {};
 	const HANDLE find = FindFirstFileW(long_path(root + L"\\*").c_str(), &data);
@@ -103,9 +103,10 @@ void prune(const std::wstring& root) {
 	FindClose(find);
 	const BackupFolders folders = sort_backup_folders(names);
 	for (const std::string& name : folders.unfinished) remove_folder(root + L"\\" + wide(name));
-	std::size_t excess = folders.finished.size() > kBackupsKept ? folders.finished.size() - kBackupsKept : 0;
-	for (std::size_t i = 0; i < folders.finished.size() && excess > 0; ++i) {
-		if (remove_folder(root + L"\\" + wide(folders.finished[i]))) --excess;
+	BackupPrune plan = plan_backup_prune(folders, narrow(just_written));
+	for (const std::string& name : plan.candidates) {
+		if (plan.excess == 0) break;
+		if (remove_folder(root + L"\\" + wide(name))) --plan.excess;
 	}
 }
 
@@ -161,7 +162,7 @@ Outcome run(const Job& job) {
 		return outcome;
 	}
 	outcome.written = true;
-	prune(job.root);
+	prune(job.root, name);
 	return outcome;
 }
 
@@ -199,21 +200,31 @@ void start_next() {
 			continue;
 		}
 		s.running = true;
-		fb2k::splitTask([job] {
-			Outcome outcome;
-			try {
-				outcome = run(*job);
-			} catch (...) {
-				outcome.written = false;
-				outcome.error = "the backup stopped on an unexpected error";
-			}
-			fb2k::inMainThread([job, outcome] {
+		try {
+			fb2k::splitTask([job] {
+				Outcome outcome;
 				try {
-					job_done(job, outcome);
+					outcome = run(*job);
 				} catch (...) {
+					outcome.written = false;
+					outcome.error = "the backup stopped on an unexpected error";
 				}
+				fb2k::inMainThread([job, outcome] {
+					try {
+						job_done(job, outcome);
+					} catch (...) {
+					}
+				});
 			});
-		});
+		} catch (...) {
+			s.running = false;
+			Outcome outcome;
+			outcome.where = narrow(job->root + L"\\" + job->name);
+			outcome.error = "the backup could not be started";
+			report(job->ticket, job->playlists.size(), outcome);
+			job->playlists.clear();
+			if (job->finished) job->finished();
+		}
 	}
 }
 

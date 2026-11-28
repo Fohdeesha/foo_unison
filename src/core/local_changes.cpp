@@ -21,20 +21,36 @@ std::size_t of(const Counts& counts, std::uint64_t key) {
 	return found == counts.end() ? 0 : found->second;
 }
 
-void erase_last(std::vector<std::uint64_t>& list, std::uint64_t key, std::size_t how_many) {
-	for (std::size_t i = list.size(); i > 0 && how_many > 0; --i) {
-		if (list[i - 1] != key) continue;
-		list.erase(list.begin() + static_cast<std::ptrdiff_t>(i - 1));
-		--how_many;
-	}
+std::uint64_t key_of(std::uint64_t key) {
+	return key;
 }
 
-void erase_last(std::vector<KeptIn>& list, std::uint64_t key, std::size_t how_many) {
-	for (std::size_t i = list.size(); i > 0 && how_many > 0; --i) {
-		if (list[i - 1].key != key) continue;
-		list.erase(list.begin() + static_cast<std::ptrdiff_t>(i - 1));
-		--how_many;
+std::uint64_t key_of(const KeptIn& item) {
+	return item.key;
+}
+
+template <typename Item>
+void erase_last(std::vector<Item>& list, Counts& erasing) {
+	if (erasing.empty()) return;
+	std::vector<char> gone(list.size(), 0);
+	for (std::size_t i = list.size(); i > 0; --i) {
+		const auto found = erasing.find(key_of(list[i - 1]));
+		if (found == erasing.end() || found->second == 0) continue;
+		--found->second;
+		gone[i - 1] = 1;
 	}
+	std::size_t kept = 0;
+	for (std::size_t i = 0; i < list.size(); ++i) {
+		if (!gone[i]) list[kept++] = list[i];
+	}
+	list.resize(kept);
+}
+
+std::vector<std::uint64_t> sorted_keys(const Counts& counts) {
+	std::vector<std::uint64_t> keys;
+	for (const auto& [key, how_many] : counts) keys.insert(keys.end(), how_many, key);
+	std::sort(keys.begin(), keys.end());
+	return keys;
 }
 
 Counts kept_in_counts(const LocalChanges& local) {
@@ -96,25 +112,29 @@ std::unordered_map<std::uint64_t, Touched> settle_records(std::span<const std::u
 		const auto found = touched.find(key);
 		if (found != touched.end()) ++found->second.in_leader;
 	}
+	Counts erase_in;
+	Counts erase_out;
 	for (const auto& [key, counts] : touched) {
 		const long long before = static_cast<long long>(counts.in_current) - static_cast<long long>(of(kept_in, key)) + static_cast<long long>(of(kept_out, key));
 		const long long change = static_cast<long long>(counts.in_leader) - (std::max)(before, 0LL);
 		if (change > 0 && of(kept_in, key) > 0) {
 			const std::size_t merged = (std::min)(of(kept_in, key), static_cast<std::size_t>(change));
-			erase_last(local.kept_in, key, merged);
+			erase_in[key] += merged;
 			kept_in[key] -= merged;
 		}
 		if (change < 0 && of(kept_out, key) > 0) {
 			const std::size_t gone = (std::min)(of(kept_out, key), static_cast<std::size_t>(-change));
-			erase_last(local.kept_out, key, gone);
+			erase_out[key] += gone;
 			kept_out[key] -= gone;
 		}
 		if (of(kept_out, key) > counts.in_leader) {
 			const std::size_t excess = of(kept_out, key) - counts.in_leader;
-			erase_last(local.kept_out, key, excess);
+			erase_out[key] += excess;
 			kept_out[key] -= excess;
 		}
 	}
+	erase_last(local.kept_in, erase_in);
+	erase_last(local.kept_out, erase_out);
 	local.kept_in.erase(std::remove_if(local.kept_in.begin(), local.kept_in.end(), [&touched](const KeptIn& item) { return touched.at(item.key).in_current == 0; }), local.kept_in.end());
 	kept_in = kept_in_counts(local);
 	return touched;
@@ -353,19 +373,20 @@ bool allowed(const LocalEdit& edit, const LocalRules& rules) {
 
 void absorb(LocalChanges& local, const LocalEdit& edit, std::span<const std::uint64_t> now) {
 	if (edit.reordered) local.own_order = true;
+	Counts in = kept_in_counts(local);
+	Counts out = count(local.kept_out);
 	for (const std::uint64_t key : edit.removed) {
-		const auto own = std::find_if(local.kept_in.begin(), local.kept_in.end(), [key](const KeptIn& item) { return item.key == key; });
-		if (own != local.kept_in.end()) local.kept_in.erase(own);
-		else local.kept_out.push_back(key);
+		const auto own = in.find(key);
+		if (own != in.end() && own->second > 0) --own->second;
+		else ++out[key];
 	}
-	Counts local_counts = kept_in_counts(local);
 	for (const std::uint64_t key : edit.added) {
-		const auto removed = std::find(local.kept_out.begin(), local.kept_out.end(), key);
-		if (removed != local.kept_out.end()) local.kept_out.erase(removed);
-		else ++local_counts[key];
+		const auto removed = out.find(key);
+		if (removed != out.end() && removed->second > 0) --removed->second;
+		else ++in[key];
 	}
-	local.kept_in = place_kept_in(now, local_counts);
-	std::sort(local.kept_out.begin(), local.kept_out.end());
+	local.kept_in = place_kept_in(now, in);
+	local.kept_out = sorted_keys(out);
 }
 
 std::vector<Entry> merge_with_leader(std::span<const Entry> current, std::span<const Entry> leader, LocalChanges& local) {

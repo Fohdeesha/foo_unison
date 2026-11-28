@@ -63,6 +63,8 @@ private:
 	std::uint64_t next_backoff();
 	void pump();
 	void on_step();
+	void run_steps();
+	void begin();
 	void after_engine();
 	void save_not_wanted();
 
@@ -79,6 +81,7 @@ private:
 	std::size_t m_backoff = 0;
 	bool m_searched = false;
 	bool m_step_posted = false;
+	bool m_in_step = false;
 	bool m_slow_retry = false;
 	SYSTEMTIME m_last_change = {};
 	bool m_changed_once = false;
@@ -92,13 +95,20 @@ std::unique_ptr<Role> g_role;
 class Watcher : public playlist_callback_impl_base {
 public:
 	Watcher()
-		: playlist_callback_impl_base(flag_on_items_added | flag_on_items_reordered | flag_on_items_removed | flag_on_items_replaced | flag_on_playlist_created | flag_on_playlists_removing | flag_on_playlist_renamed) {}
+		: playlist_callback_impl_base(flag_on_items_added | flag_on_items_reordered | flag_on_items_removed | flag_on_items_replaced | flag_on_playlist_created | flag_on_playlists_removing | flag_on_playlist_renamed | flag_on_playlist_locked) {}
 
 	void on_items_added(t_size playlist, t_size, metadb_handle_list_cref, const bit_array&) noexcept override { touched(playlist); }
 	void on_items_reordered(t_size playlist, const t_size*, t_size) noexcept override { touched(playlist); }
 	void on_items_removed(t_size playlist, const bit_array&, t_size, t_size) noexcept override { touched(playlist); }
 	void on_items_replaced(t_size playlist, const bit_array&, const pfc::list_base_const_t<t_on_items_replaced_entry>&) noexcept override { touched(playlist); }
 	void on_playlist_renamed(t_size playlist, const char*, t_size) noexcept override { touched(playlist); }
+	void on_playlist_locked(t_size, bool locked) noexcept override {
+		if (locked) return;
+		try {
+			if (g_role) g_role->playlists_changed();
+		} catch (...) {
+		}
+	}
 	void on_playlist_created(t_size, const char*, t_size) noexcept override {
 		if (playlists::own_change_in_progress()) return;
 		try {
@@ -125,6 +135,19 @@ private:
 };
 
 Role::Role() : m_engine(windows_platform(), m_side) {
+	try {
+		begin();
+	} catch (...) {
+		m_alive->store(false);
+		runtime::cancel_timer(runtime::Timer::follower_connect);
+		runtime::cancel_timer(runtime::Timer::follower_edit);
+		runtime::cancel_timer(runtime::Timer::follower_retry);
+		runtime::cancel_timer(runtime::Timer::follower_step);
+		throw;
+	}
+}
+
+void Role::begin() {
 	const settings::Sync sync = settings::sync();
 	m_follow = settings::follow();
 	std::vector<NotWanted> not_wanted;
@@ -291,12 +314,29 @@ void Role::pump() {
 }
 
 void Role::on_step() {
+	if (m_in_step) {
+		m_step_posted = true;
+		runtime::set_timer(runtime::Timer::follower_step, kBreathMs, [this] { on_step(); });
+		return;
+	}
 	m_step_posted = false;
+	const runtime::Busy busy(m_in_step);
+	try {
+		run_steps();
+	} catch (...) {
+		m_step_posted = true;
+		runtime::set_timer(runtime::Timer::follower_step, kRetryMs, [this] { on_step(); });
+		throw;
+	}
+}
+
+void Role::run_steps() {
 	const double slice_started = runtime::precise_ms();
 	for (;;) {
 		const double started = runtime::precise_ms();
 		if (m_engine.has_work()) {
 			const playlists::OwnChange guard;
+			m_engine.clock(GetTickCount64());
 			m_engine.step();
 		}
 		const double stepped = runtime::precise_ms();
@@ -471,6 +511,12 @@ std::string status_text() {
 	text += " Playlists mirrored: " + std::to_string(mirrors) + ".";
 	const std::size_t waiting = g_role->engine().clashes().size() + (g_role->engine().pending_deletions().empty() ? 0 : 1);
 	if (waiting > 0) text += " Waiting for your decision: " + std::to_string(waiting) + ".";
+	const std::vector<std::string> left = engine.left_alone();
+	if (!left.empty()) {
+		text += " Left alone because something keeps changing " + std::string(left.size() == 1 ? "it" : "them") + ":";
+		for (std::size_t i = 0; i < left.size(); ++i) text += (i == 0 ? " \"" : ", \"") + left[i] + "\"";
+		text += " (Sync now tries again).";
+	}
 	return text;
 }
 

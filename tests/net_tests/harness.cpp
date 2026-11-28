@@ -478,6 +478,8 @@ ServerConfig server_config(const std::string& key) {
 	config.tcp_port = 0;
 	config.udp_port = 0;
 	config.identity = Identity{random_id(windows_platform()), "Main under test", key};
+	config.connections_per_address = 64;
+	config.pause_after_wrong_key = false;
 	return config;
 }
 

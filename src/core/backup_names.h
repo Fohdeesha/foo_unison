@@ -33,5 +33,11 @@ struct BackupFolders {
 };
 
 BackupFolders sort_backup_folders(const std::vector<std::string>& names);
+struct BackupPrune {
+	std::size_t excess = 0;
+	std::vector<std::string> candidates;
+};
+
+BackupPrune plan_backup_prune(const BackupFolders& folders, std::string_view just_written);
 
 }

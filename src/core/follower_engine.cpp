@@ -37,6 +37,9 @@ void FollowerEngine::configure(const FollowerSettings& settings, std::vector<Not
 		m_fetch_queue.clear();
 		m_fetch_outstanding.reset();
 		m_arrived.reset();
+		m_shown.clear();
+		m_kept_before_deleting.clear();
+		m_copied.clear();
 		m_host.discard_prepared();
 		clear_delete_queue();
 		m_pending_deletions.clear();
@@ -153,6 +156,8 @@ void FollowerEngine::want_fetch(const Id& id) {
 
 void FollowerEngine::connected() {
 	m_connected = true;
+	m_left_alone.clear();
+	m_split_times.clear();
 	m_manifest.reset();
 	m_phase = Phase::idle;
 	m_fetch_outstanding.reset();
@@ -206,6 +211,7 @@ void FollowerEngine::mirror_removed_by_user(const MirrorTag& tag) {
 	if (tag.main_id != m_settings.main_id) return;
 	erase_value(m_edited, tag.playlist_id);
 	erase_value(m_unverified, tag.playlist_id);
+	m_shown.erase(tag.playlist_id);
 	if (m_settings.deleted_mirrors_return) {
 		request_pass();
 		return;
@@ -295,6 +301,7 @@ void FollowerEngine::resolve_deletions(bool delete_them, const std::vector<Id>& 
 		}
 		const auto found = find_mirror(item.id);
 		if (found && !m_host.set_tag(found->index, nullptr)) refused("releasing", found->info.name);
+		else m_shown.erase(item.id);
 	}
 }
 
@@ -318,7 +325,45 @@ bool FollowerEngine::keep_local_edit(const Found& found, MirrorTag& tag, const s
 	return true;
 }
 
+bool FollowerEngine::leave_alone(const Found& found) {
+	const Id& id = found.info.tag->playlist_id;
+	if (std::any_of(m_left_alone.begin(), m_left_alone.end(), [&id](const auto& item) { return item.first == id; })) return true;
+	if (!found.info.locked) return false;
+	note_locked(found);
+	return true;
+}
+
+void FollowerEngine::count_split(const MirrorTag& tag) {
+	std::deque<std::uint64_t>& times = m_split_times[tag.playlist_id];
+	while (!times.empty() && m_now - times.front() >= kSplitWindowMs) times.pop_front();
+	times.push_back(m_now);
+	if (times.size() < kSplitsBeforeLeftAlone) return;
+	m_split_times.erase(tag.playlist_id);
+	m_left_alone.emplace_back(tag.playlist_id, tag.applied_name);
+	note("\"" + tag.applied_name + "\" was changed again and again after it was put back (" + std::to_string(kSplitsBeforeLeftAlone) + " copies within 10 minutes), so it is left alone until Sync now or a restart");
+}
+
+std::vector<std::string> FollowerEngine::left_alone() const {
+	std::vector<std::string> names;
+	for (const auto& item : m_left_alone) names.push_back(item.second);
+	return names;
+}
+
+void FollowerEngine::note_locked(const Found& found) {
+	if (contains(m_locked_noted, found.info.tag->playlist_id)) return;
+	m_locked_noted.push_back(found.info.tag->playlist_id);
+	note("\"" + found.info.name + "\" is locked by another component, so it is left as it is until it is unlocked");
+}
+
+void FollowerEngine::keep_name_as_stored(std::size_t index, MirrorTag& tag) {
+	const std::string stored = m_host.describe(index).name;
+	if (stored == tag.applied_name) return;
+	tag.applied_name = stored;
+	if (!m_host.set_tag(index, &tag)) refused("marking", stored);
+}
+
 FollowerEngine::SplitResult FollowerEngine::ensure_split(const Found& found, std::vector<Entry>* current, ContentHash* current_hash, std::vector<std::uint64_t>* current_keys) {
+	if (leave_alone(found)) return SplitResult::clean;
 	MirrorTag tag = *found.info.tag;
 	std::vector<Entry> entries = m_host.entries(found.index);
 	const ContentHash hash = content_hash(m_platform, entries);
@@ -358,11 +403,27 @@ FollowerEngine::SplitResult FollowerEngine::ensure_split(const Found& found, std
 		if (current) *current = std::move(entries);
 		return SplitResult::clean;
 	}
-	const MirrorTag before = tag;
 	const std::string copy_name = renamed ? found.info.name : local_copy_name(tag.applied_name, all_names());
 	const bool was_active = m_host.active() == std::optional<std::size_t>(found.index);
 	const bool mark = hash != tag.applied_hash;
 	const bool forget = !mark && hash != expected;
+	const auto copied = m_copied.find(tag.playlist_id);
+	if (copied == m_copied.end() || copied->second != hash) {
+		const auto copy = m_host.create_copy(found.index, copy_name, found.index + 1);
+		if (!copy) {
+			refused("copying", found.info.name);
+			return SplitResult::failed;
+		}
+		m_copied[tag.playlist_id] = hash;
+		if (was_active) m_host.activate(*copy);
+		++m_counts.split;
+		note("kept your changes to \"" + tag.applied_name + "\" as \"" + copy_name + "\"");
+		count_split(tag);
+	}
+	if (renamed && !m_host.rename(found.index, tag.applied_name)) {
+		refused("renaming", found.info.name);
+		return SplitResult::failed;
+	}
 	if (mark || forget) {
 		if (mark) {
 			tag.needs_content = true;
@@ -371,28 +432,15 @@ FollowerEngine::SplitResult FollowerEngine::ensure_split(const Found& found, std
 		tag.local = LocalChanges();
 		tag.shown_hash.reset();
 		tag.refresh = false;
-		m_shown.erase(tag.playlist_id);
 		if (!m_host.set_tag(found.index, &tag)) {
 			refused("marking", found.info.name);
 			return SplitResult::failed;
 		}
+		m_shown.erase(tag.playlist_id);
 	}
-	if (renamed && !m_host.rename(found.index, tag.applied_name)) {
-		if (mark || forget) m_host.set_tag(found.index, &before);
-		refused("renaming", found.info.name);
-		return SplitResult::failed;
-	}
-	const auto copy = m_host.create_copy(found.index, copy_name, found.index + 1);
-	if (!copy) {
-		if (renamed) m_host.rename(found.index, found.info.name);
-		if (mark || forget) m_host.set_tag(found.index, &before);
-		refused("copying", found.info.name);
-		return SplitResult::failed;
-	}
+	m_copied.erase(tag.playlist_id);
+	if (renamed) keep_name_as_stored(found.index, tag);
 	if (forget) m_shown[tag.playlist_id] = entry_keys(entries);
-	if (was_active) m_host.activate(*copy);
-	++m_counts.split;
-	note("kept your changes to \"" + tag.applied_name + "\" as \"" + copy_name + "\"");
 	if (tag.needs_content) want_fetch(tag.playlist_id);
 	return SplitResult::split;
 }
@@ -434,7 +482,7 @@ void FollowerEngine::apply_step() {
 		arrived.prepared_count = 0;
 	}
 	const auto found = find_mirror(arrived.id);
-	if (!found || ignored(found->info.name)) {
+	if (!found || ignored(found->info.name) || leave_alone(*found)) {
 		m_host.discard_prepared();
 		m_arrived.reset();
 		return;
@@ -519,7 +567,12 @@ void FollowerEngine::apply_step() {
 	}
 	const ReplaceResult replaced = m_host.replace_range(found->index, wanted.first, wanted.removed);
 	if (replaced != ReplaceResult::done) {
-		if (replaced == ReplaceResult::refused_unchanged) m_host.set_tag(found->index, &before);
+		if (replaced == ReplaceResult::refused_unchanged) {
+			m_host.set_tag(found->index, &before);
+		} else {
+			tag.split_hash = content_hash(m_platform, m_host.entries(found->index));
+			m_host.set_tag(found->index, &tag);
+		}
 		refused("changing", found->info.name);
 		m_host.discard_prepared();
 		m_arrived.reset();
@@ -561,6 +614,7 @@ bool FollowerEngine::entry_step(const ManifestEntry& entry) {
 	if (ignored(entry.name) || not_wanted_contains(entry.id) || (entry.flags & kEntryHeld)) return true;
 	if (const auto mirror = find_mirror(entry.id)) {
 		if (ignored(mirror->info.name)) return true;
+		if (leave_alone(*mirror)) return true;
 		MirrorTag tag = *mirror->info.tag;
 		if (mirror->info.name != tag.applied_name) {
 			const SplitResult split = ensure_split(*mirror);
@@ -579,6 +633,7 @@ bool FollowerEngine::entry_step(const ManifestEntry& entry) {
 				refused("renaming", mirror->info.name);
 				return true;
 			}
+			keep_name_as_stored(mirror->index, tag);
 			++m_counts.renamed;
 		}
 		if (tag.applied_hash != entry.hash || tag.needs_content || tag.refresh) want_fetch(entry.id);
@@ -622,7 +677,7 @@ bool FollowerEngine::entry_step(const ManifestEntry& entry) {
 		tag.main_id = m_settings.main_id;
 		tag.playlist_id = entry.id;
 		tag.applied_hash = content_hash(m_platform, std::span<const Entry>());
-		tag.applied_name = entry.name;
+		tag.applied_name = m_host.describe(*created).name;
 		if (!m_host.set_tag(*created, &tag)) {
 			refused("marking", entry.name);
 			m_host.remove(*created);
@@ -737,9 +792,23 @@ void FollowerEngine::delete_step() {
 	erase_value(m_saved_deletions, id);
 	const auto found = find_mirror(id);
 	if (!found || ignored(found->info.name)) return;
+	if (leave_alone(*found)) return;
 	if (ensure_split(*found) == SplitResult::failed) return;
 	erase_value(m_edited, id);
 	const auto current = m_host.describe(found->index).tag;
+	if (current && !current->local.empty() && !contains(m_kept_before_deleting, id)) {
+		const std::string copy_name = local_copy_name(current->applied_name, all_names());
+		const bool was_active = m_host.active() == std::optional<std::size_t>(found->index);
+		const auto copy = m_host.create_copy(found->index, copy_name, found->index + 1);
+		if (!copy) {
+			refused("copying", found->info.name);
+			return;
+		}
+		if (was_active) m_host.activate(*copy);
+		m_kept_before_deleting.push_back(id);
+		++m_counts.split;
+		note("kept your changes to \"" + current->applied_name + "\" as \"" + copy_name + "\" before deleting it");
+	}
 	if (!m_host.set_tag(found->index, nullptr)) {
 		refused("releasing", found->info.name);
 		return;
@@ -749,6 +818,8 @@ void FollowerEngine::delete_step() {
 		refused("removing", found->info.name);
 		return;
 	}
+	erase_value(m_kept_before_deleting, id);
+	m_shown.erase(id);
 	++m_counts.deleted;
 }
 
@@ -919,13 +990,13 @@ void FollowerEngine::start_backup(const std::vector<std::size_t>& indices, Backu
 }
 
 bool FollowerEngine::already_saved(const SavedContent& content) const {
-	return std::find(m_saved_content.begin(), m_saved_content.end(), content) != m_saved_content.end();
+	return std::any_of(m_saved_content.begin(), m_saved_content.end(), [this, &content](const auto& item) { return item.first + kTrustedBackups > m_backups_written && item.second == content; });
 }
 
 void FollowerEngine::remember_saved(SavedContent content) {
 	if (already_saved(content)) return;
 	if (m_saved_content.size() >= 2000) m_saved_content.pop_front();
-	m_saved_content.push_back(std::move(content));
+	m_saved_content.emplace_back(m_backups_written, std::move(content));
 }
 
 bool FollowerEngine::backup_finished() {
@@ -940,6 +1011,7 @@ bool FollowerEngine::backup_finished() {
 
 void FollowerEngine::backup_written(const PendingBackup& backup) {
 	m_backup_failing = false;
+	++m_backups_written;
 	if (backup.purpose == BackupFor::everything) {
 		m_first_backup = FirstBackup::not_needed;
 		m_first_backup_written = true;

@@ -40,6 +40,7 @@ public:
 private:
 	void pump();
 	void on_step();
+	void run_steps();
 	void schedule_scan();
 	void open();
 	void write_log();
@@ -59,6 +60,7 @@ private:
 	bool m_listening = false;
 	bool m_opening = false;
 	bool m_step_posted = false;
+	bool m_in_step = false;
 	bool m_scan_waiting = false;
 	std::uint64_t m_first_edit = 0;
 };
@@ -138,7 +140,23 @@ void Role::write_log() {
 }
 
 void Role::on_step() {
+	if (m_in_step) {
+		m_step_posted = true;
+		runtime::set_timer(runtime::Timer::main_step, kBreathMs, [this] { on_step(); });
+		return;
+	}
 	m_step_posted = false;
+	const runtime::Busy busy(m_in_step);
+	try {
+		run_steps();
+	} catch (...) {
+		m_step_posted = true;
+		runtime::set_timer(runtime::Timer::main_step, kRetryMs, [this] { on_step(); });
+		throw;
+	}
+}
+
+void Role::run_steps() {
 	const double slice_started = runtime::precise_ms();
 	while (m_engine.has_work()) {
 		const double started = runtime::precise_ms();

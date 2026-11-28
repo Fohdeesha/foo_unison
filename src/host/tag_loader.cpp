@@ -48,21 +48,28 @@ void next_batch() {
 		s.batch_running = true;
 		task->on_init(core_api::get_main_window());
 		const std::shared_ptr<abort_callback_impl> abort = s.abort;
-		fb2k::splitTask([task, abort] {
-			bool aborted = false;
-			try {
-				threaded_process_status status;
-				task->run(status, *abort);
-			} catch (...) {
-				aborted = true;
-			}
-			fb2k::inMainThread([task, aborted] {
+		try {
+			fb2k::splitTask([task, abort] {
+				bool aborted = false;
 				try {
-					task->on_done(core_api::get_main_window(), aborted);
+					threaded_process_status status;
+					task->run(status, *abort);
 				} catch (...) {
+					aborted = true;
 				}
+				fb2k::inMainThread([task, aborted] {
+					try {
+						task->on_done(core_api::get_main_window(), aborted);
+					} catch (...) {
+					}
+				});
 			});
-		});
+		} catch (...) {
+			s.batch_running = false;
+			s.queue.remove_all();
+			log::line("tags of new tracks are not read in the background: the reading could not be started");
+			return;
+		}
 		log::detail("reading tags of " + std::to_string(batch.get_count()) + " new tracks, " + std::to_string(s.queue.get_count()) + " more waiting");
 	}
 }
@@ -87,11 +94,21 @@ void stop() {
 	s.abort.reset();
 }
 
+namespace {
+
+bool readable_here(const char* path) {
+	return pfc::strcmp_partial(path, "file://") == 0 || pfc::strcmp_partial(path, "unpack://") == 0;
+}
+
+}
+
 void add(metadb_handle_list_cref handles) {
 	State& s = state();
 	if (!s.started) return;
 	if (s.queue.get_count() + handles.get_count() > kLongestQueue) return;
-	s.queue.add_items(handles);
+	for (std::size_t i = 0; i < handles.get_count(); ++i) {
+		if (readable_here(handles[i]->get_path())) s.queue.add_item(handles[i]);
+	}
 	next_batch();
 }
 

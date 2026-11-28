@@ -14,6 +14,9 @@ constexpr std::uint64_t kLingerMs = 2000;
 constexpr int kAcceptsPerEvent = 16;
 constexpr int kDatagramsPerEvent = 32;
 constexpr int kAnswersPerSecond = 50;
+constexpr std::uint64_t kFirstKeyPauseMs = 1000;
+constexpr std::uint64_t kLongestKeyPauseMs = 60000;
+constexpr std::size_t kMostPausedAddresses = 1024;
 constexpr std::size_t kReadChunk = 65536;
 
 void shut(SOCKET& socket) {
@@ -155,6 +158,7 @@ private:
 	struct Peer {
 		SOCKET socket = INVALID_SOCKET;
 		std::unique_ptr<MainSession> session;
+		std::uint32_t ip = 0;
 		std::string address;
 		std::string name;
 		std::string failure;
@@ -223,6 +227,29 @@ private:
 		shut(m_datagram);
 	}
 
+	struct Pause {
+		std::uint64_t until = 0;
+		std::uint64_t length = 0;
+	};
+
+	bool turned_away(std::uint32_t ip) {
+		const auto paused = m_pauses.find(ip);
+		if (paused != m_pauses.end() && now_ms() < paused->second.until) return true;
+		const std::size_t from_there = static_cast<std::size_t>(std::count_if(m_peers.begin(), m_peers.end(), [ip](const auto& item) { return item.second.ip == ip; }));
+		return from_there >= m_config.connections_per_address;
+	}
+
+	void pause(std::uint32_t ip) {
+		const std::uint64_t now = now_ms();
+		if (m_pauses.size() >= kMostPausedAddresses) {
+			for (auto it = m_pauses.begin(); it != m_pauses.end();) it = now >= it->second.until ? m_pauses.erase(it) : std::next(it);
+		}
+		if (m_pauses.size() >= kMostPausedAddresses && m_pauses.find(ip) == m_pauses.end()) return;
+		Pause& entry = m_pauses[ip];
+		entry.length = entry.length == 0 ? kFirstKeyPauseMs : (std::min)(entry.length * 2, kLongestKeyPauseMs);
+		entry.until = now + entry.length;
+	}
+
 	std::size_t followers() const {
 		return static_cast<std::size_t>(std::count_if(m_peers.begin(), m_peers.end(), [](const auto& item) { return item.second.session->accepted(); }));
 	}
@@ -233,7 +260,7 @@ private:
 			int size = sizeof(from);
 			SOCKET accepted = accept(m_listener, reinterpret_cast<sockaddr*>(&from), &size);
 			if (accepted == INVALID_SOCKET) return;
-			if (m_peers.size() >= m_config.most_followers + kSpareConnections) {
+			if (m_peers.size() >= m_config.most_followers + kSpareConnections || turned_away(from.sin_addr.s_addr)) {
 				shut(accepted);
 				continue;
 			}
@@ -247,6 +274,7 @@ private:
 			const std::uint32_t id = ++m_last_peer;
 			Peer peer;
 			peer.socket = accepted;
+			peer.ip = from.sin_addr.s_addr;
 			peer.address = describe_address(from);
 			const auto admission = followers() >= m_config.most_followers ? MainSession::Admission::full : MainSession::Admission::welcome;
 			peer.session = std::make_unique<MainSession>(m_platform, m_config.identity, admission, now_ms(), m_config.timings);
@@ -335,6 +363,7 @@ private:
 					if (events.playlist_wanted) events.playlist_wanted(id, playlist);
 				});
 			} else if (const auto* accepted = std::get_if<FollowerAccepted>(&event)) {
+				m_pauses.erase(peer.ip);
 				peer.joined = true;
 				peer.name = accepted->name;
 				post([events = m_events, id, name = peer.name, address = peer.address] {
@@ -345,6 +374,7 @@ private:
 				peer.closing_since = now_ms();
 				peer.reason = closed->reason;
 				peer.detail = closed->detail;
+				if (closed->reason == CloseReason::refused_key && m_config.pause_after_wrong_key) pause(peer.ip);
 			}
 		}
 		if (!send_some(peer)) {
@@ -385,6 +415,7 @@ private:
 	std::uint16_t m_tcp_port = 0;
 	std::uint16_t m_udp_port = 0;
 	std::map<std::uint32_t, Peer> m_peers;
+	std::map<std::uint32_t, Pause> m_pauses;
 	std::uint32_t m_last_peer = 0;
 	std::shared_ptr<const Manifest> m_manifest;
 	std::uint64_t m_answer_second = 0;

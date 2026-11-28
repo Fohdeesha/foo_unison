@@ -179,6 +179,103 @@ $cases = @(
     },
     @{
         suite = 'core'
+        name = 'the backup just written can be pruned'
+        file = 'src\core\backup_names.cpp'
+        find = 'if (name == just_written || name == always_kept) continue;'
+        replace = 'if ((name == just_written && just_written.empty()) || name == always_kept) continue;'
+        filter = 'the_backup_just_written_is_never_pruned_even_when_the_clock_went_back'
+    },
+    @{
+        suite = 'core'
+        name = 'the newest backup before following is pruned like the rest'
+        file = 'src\core\backup_names.cpp'
+        find = 'if (name == just_written || name == always_kept) continue;'
+        replace = 'if (name == just_written) continue;'
+        filter = 'the_newest_backup_before_following_is_never_pruned_and_the_other_thirty_rotate'
+    },
+    @{
+        suite = 'core'
+        name = 'a mirror with changes of its own is deleted without a copy'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (current && !current->local.empty() && !contains(m_kept_before_deleting, id)) {'
+        replace = 'if (m_host.count() > 1000000000 && current && !current->local.empty() && !contains(m_kept_before_deleting, id)) {'
+        filter = 'follower_keeps_changes_of_its_own_as_a_copy_when_the_leader_deletes_the_mirror'
+    },
+    @{
+        suite = 'core'
+        name = 'content saved long ago is trusted to be in a backup'
+        file = 'src\core\follower_engine.cpp'
+        find = 'return item.first + kTrustedBackups > m_backups_written && item.second == content;'
+        replace = 'return item.second == content;'
+        filter = 'follower_saves_content_again_once_its_earlier_backup_may_have_been_pruned'
+    },
+    @{
+        suite = 'core'
+        name = 'a half-done change hides a later edit'
+        file = 'src\core\follower_engine.cpp'
+        find = '			tag.split_hash = content_hash(m_platform, m_host.entries(found->index));
+'
+        replace = ''
+        filter = 'follower_splits_off_an_edit_made_while_a_change_is_half_done'
+    },
+    @{
+        suite = 'core'
+        name = 'a new mirror keeps the name it asked for, not the one stored'
+        file = 'src\core\follower_engine.cpp'
+        find = 'tag.applied_name = m_host.describe(*created).name;'
+        replace = 'tag.applied_name = entry.name;'
+        filter = 'follower_takes_the_name_foobar_stored_and_never_piles_up_copies'
+    },
+    @{
+        suite = 'core'
+        name = 'a renamed mirror keeps the name it asked for, not the one stored'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (stored == tag.applied_name) return;'
+        replace = 'if (m_host.count() < 1000000000) return;'
+        filter = 'follower_takes_the_name_foobar_stored_and_never_piles_up_copies'
+    },
+    @{
+        suite = 'core'
+        name = 'a locked mirror is changed like any other'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (!found.info.locked) return false;'
+        replace = 'if (m_host.count() < 1000000000) return false;'
+        filter = 'follower_leaves_a_locked_mirror_alone_until_it_is_unlocked'
+    },
+    @{
+        suite = 'core'
+        name = 'a mirror that keeps being changed is split off for ever'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (times.size() < kSplitsBeforeLeftAlone) return;'
+        replace = 'if (m_host.count() < 1000000000) return;'
+        filter = 'follower_leaves_a_mirror_alone_after_three_copies_within_ten_minutes'
+    },
+    @{
+        suite = 'core'
+        name = 'a split that is retried makes a new copy each time'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (copied == m_copied.end() || copied->second != hash) {'
+        replace = 'if (m_host.count() < 1000000000 || copied == m_copied.end() || copied->second != hash) {'
+        filter = 'follower_never_loses_an_edit_when_marking_a_split_is_refused'
+    },
+    @{
+        suite = 'net'
+        name = 'one address can open any number of connections'
+        file = 'src\net\server.cpp'
+        find = 'return from_there >= m_config.connections_per_address;'
+        replace = 'return from_there > 1000000;'
+        filter = 'net_main_takes_at_most_four_connections_from_one_address'
+    },
+    @{
+        suite = 'net'
+        name = 'a wrong key does not slow down the next try'
+        file = 'src\net\server.cpp'
+        find = 'if (closed->reason == CloseReason::refused_key && m_config.pause_after_wrong_key) pause(peer.ip);'
+        replace = 'if (closed->reason == CloseReason::refused_key && m_config.pause_after_wrong_key && peer.ip == 1) pause(peer.ip);'
+        filter = 'net_main_turns_an_address_away_for_a_while_after_a_wrong_key'
+    },
+    @{
+        suite = 'core'
         name = 'a mirror tag loses the hash of what the follower shows'
         file = 'src\core\mirror.cpp'
         find = "`tif (tag.shown_hash) more |= kTagHasShown;`n"

@@ -87,4 +87,21 @@ BackupFolders sort_backup_folders(const std::vector<std::string>& names) {
 	return folders;
 }
 
+BackupPrune plan_backup_prune(const BackupFolders& folders, std::string_view just_written) {
+	const std::string_view first_words = backup_reason_words(BackupReason::started_following);
+	std::string_view always_kept;
+	for (const std::string& name : folders.finished) {
+		if (name.size() > 20 && std::string_view(name).substr(20, first_words.size()) == first_words) always_kept = name;
+	}
+	BackupPrune prune;
+	const std::size_t rotating = folders.finished.size() - (always_kept.empty() ? 0 : 1);
+	if (rotating <= kBackupsKept) return prune;
+	prune.excess = rotating - kBackupsKept;
+	for (const std::string& name : folders.finished) {
+		if (name == just_written || name == always_kept) continue;
+		prune.candidates.push_back(name);
+	}
+	return prune;
+}
+
 }
