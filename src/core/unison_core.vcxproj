@@ -26,6 +26,7 @@
   <Import Project="..\..\tools\msbuild\unison.props" />
   <ItemGroup>
     <ClCompile Include="autosave_policy.cpp" />
+    <ClCompile Include="backup_names.cpp" />
     <ClCompile Include="bytes.cpp" />
     <ClCompile Include="entry_codec.cpp" />
     <ClCompile Include="follower_engine.cpp" />
@@ -38,6 +39,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="autosave_policy.h" />
+    <ClInclude Include="backup_names.h" />
     <ClInclude Include="bytes.h" />
     <ClInclude Include="entry_codec.h" />
     <ClInclude Include="follower_engine.h" />

@@ -1,6 +1,7 @@
 # foo_unison
 
-A foobar2000 component that keeps playlists in step between several PCs. One foobar2000 is the leader and is only read from; the others, its followers, find it on the local network and mirror its playlists.
+A foobar2000 component that keeps playlists in step between several PCs. One foobar2000 is the leader and is only
+read from; the others, its followers, find it on the local network and mirror its playlists.
 
 It works on foobar2000 1.6 and 2.x, 32-bit and 64-bit, and a leader and its followers may run different ones.
 All PCs are expected to reach the music under the same paths, for example on one network drive: playlists travel
@@ -12,9 +13,9 @@ The design and build plan is [docs/PLAN.md](docs/PLAN.md).
 
 ## Installing
 
-Open `foo_unison.fb2k-component` with foobar2000 (double-click it, or Preferences > Components > Install), press
-Apply and let foobar2000 restart. The component then shows as Unison under Preferences > Components, and its
-settings are at Preferences > Tools > Unison.
+Download `foo_unison.fb2k-component` from the repository's Releases page and open it with foobar2000 (double-click
+it, or Preferences > Components > Install), press Apply and let foobar2000 restart. The component then shows as
+Unison under Preferences > Components, and its settings are at Preferences > Tools > Unison.
 
 ## Crash protection on foobar2000 1.x
 
@@ -56,9 +57,9 @@ seconds). The same events are written to the console.
 The leader is only read from. The one thing the component writes there is a hidden id on each shared playlist, so
 that a rename or an edit is recognised as the same playlist.
 
-A playlist that cannot be sent (more than a million tracks, a track location longer than 32,768 bytes, more than 256 MB
-of track locations in all, or a name longer than 1,024 bytes) is reported once in the console, and followers keep their copy of it as it is until it
-can be sent again.
+A playlist that cannot be sent (more than a million tracks, a track location longer than 32,768 bytes, more than
+256 MB of track locations in all, or a name longer than 1,024 bytes) is reported once in the console, and followers
+keep their copy of it as it is until it can be sent again.
 
 If Windows Firewall is on, Windows asks once whether foobar2000 may accept connections when the leader first
 listens ("Allow access" needs an administrator). The component does not wait for that answer and never touches
@@ -107,10 +108,11 @@ A follower saves playlists to files before it changes anything that could be mis
   one you chose **Replace mine** for);
 - mirrors it is about to delete because the leader deleted them.
 
-Each backup is a folder named with the date, time and reason, for example `2026-11-26 19-05-12 before following`, in
-`unison-backups` in foobar2000's profile folder; **Open backups** on the page opens it. Each playlist is one `.fpl`
-file named after it. To bring one back, drag the file onto foobar2000's playlist tabs or use File > Load playlist.
-The newest 30 backups are kept and older ones removed; files of your own in that folder are left alone.
+Each backup is a folder named with the date, time and reason, for example `2026-11-26 19-05-12 before following`,
+in `unison-backups` in foobar2000's profile folder; **Open backups** on the page opens it. Each playlist is one
+`.fpl` file named after it, with characters Windows does not allow in file names replaced by `_` and very long names
+shortened. To bring one back, use File > Load playlist and pick the file. The newest 30 backups are kept and older
+ones removed; files of your own in that folder are left alone.
 
 Until a backup is on disk, nothing it covers is changed. If it cannot be saved (the disk is full, or the folder
 cannot be written), the page and the console say so, and the follower tries again every 30 seconds; after a
@@ -136,9 +138,9 @@ console say when one is waiting.
   that playlist on this PC. A playlist with the same name and the same tracks, or an empty one, simply becomes the
   mirror.
 - **The leader removed five or more playlists at once, or more than a quarter of them.** They are kept until
-  you choose **Delete them** or **Keep them**; kept ones become ordinary playlists. Fewer deletions are carried
-  out without asking. A deleted mirror is saved to a backup first (above), and also goes to foobar2000's own list of
-  deleted playlists, from which it can be restored.
+  you choose **Delete them** or **Keep them** ("it" when there is one); kept ones become ordinary playlists. Fewer
+  deletions are carried out without asking. A deleted mirror is saved to a backup first (above), and also goes to
+  foobar2000's own list of deleted playlists, from which it can be restored.
 - **Playlists not mirrored on this PC**, with **Mirror again**.
 
 The window opens only from the button, never by itself, so it cannot get in the way of a program running full
@@ -147,8 +149,9 @@ screen.
 ## The console
 
 Connections, refusals and their reasons, each backup with its folder, and a summary of each round of changes on a
-follower ("2 new playlists, 1 playlist changed") are written to foobar2000's console. Preferences > Advanced > Tools > Unison has a switch that also
-writes every sync and save step, and any step that held foobar2000 up for 15 ms or more.
+follower ("2 new playlists, 1 playlist changed") are written to foobar2000's console. Preferences > Advanced >
+Tools > Unison has a switch that also writes every sync and save step, and any step that held foobar2000 up for
+15 ms or more.
 
 ## Building
 
@@ -161,3 +164,8 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Package
 
 This builds the SDK libraries, the component for 32-bit and 64-bit and the tests, runs the tests, and writes
 `build\package\foo_unison.fb2k-component` with the debug symbols beside it in `build\package\pdb`.
+
+## Licence
+
+foo_unison's own code is under the MIT licence ([LICENSE](LICENSE)). The foobar2000 SDK in `third_party/` keeps its
+own licence, `third_party/foobar2000-sdk/sdk-license.txt`.

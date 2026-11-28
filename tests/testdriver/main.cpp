@@ -298,9 +298,13 @@ std::string utf8(const std::wstring& text) {
 	return result;
 }
 
+std::wstring without_long_prefix(const std::wstring& path) {
+	return path.rfind(L"\\\\?\\", 0) == 0 ? path.substr(4) : path;
+}
+
 metadb_handle_list load_playlist_file(const std::filesystem::path& path) {
 	auto callback = fb2k::service_new<collect_items>();
-	playlist_loader::g_load_playlist(("file://" + utf8(path.wstring())).c_str(), callback, fb2k::noAbort);
+	playlist_loader::g_load_playlist(("file://" + utf8(without_long_prefix(path.wstring()))).c_str(), callback, fb2k::noAbort);
 	return callback->items;
 }
 
@@ -314,7 +318,7 @@ std::map<std::string, Handler> make_handlers() {
 	std::map<std::string, Handler> handlers;
 
 	handlers["backups"] = [](const Args&, std::string& out) {
-		const std::filesystem::path root = profile_folder() / L"unison-backups";
+		const std::filesystem::path root = std::filesystem::path(L"\\\\?\\" + (profile_folder() / L"unison-backups").wstring());
 		std::error_code error;
 		if (!std::filesystem::is_directory(root, error)) {
 			out += std::filesystem::exists(root, error) ? "R\tnot a folder\n" : "R\tnone\n";

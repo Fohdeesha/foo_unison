@@ -1,0 +1,132 @@
+#include "test.h"
+
+#include "core/backup_names.h"
+#include "host/platform_win.h"
+
+#include <string>
+#include <vector>
+
+using namespace unison;
+
+namespace {
+
+std::string name_of(const std::string& playlist) {
+	BackupFileNames names(windows_platform());
+	return names.next(playlist);
+}
+
+bool valid_utf8(const std::string& text) {
+	std::size_t i = 0;
+	while (i < text.size()) {
+		const unsigned char lead = static_cast<unsigned char>(text[i]);
+		std::size_t length = 1;
+		if (lead >= 0xF0) length = 4;
+		else if (lead >= 0xE0) length = 3;
+		else if (lead >= 0xC0) length = 2;
+		else if (lead >= 0x80) return false;
+		if (i + length > text.size()) return false;
+		for (std::size_t k = 1; k < length; ++k) {
+			if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) return false;
+		}
+		i += length;
+	}
+	return true;
+}
+
+}
+
+TEST(backup_file_names_keep_ordinary_names) {
+	CHECK_EQ(name_of("Rock"), std::string("Rock.fpl"));
+	CHECK_EQ(name_of("Late night (2019 mix)"), std::string("Late night (2019 mix).fpl"));
+	CHECK_EQ(name_of("\xC3\x84rger \xE2\x99\xAB"), std::string("\xC3\x84rger \xE2\x99\xAB.fpl"));
+}
+
+TEST(backup_file_names_replace_what_windows_refuses) {
+	CHECK_EQ(name_of("AC/DC: Live?"), std::string("AC_DC_ Live_.fpl"));
+	CHECK_EQ(name_of("a<b>c\"d\\e|f*g"), std::string("a_b_c_d_e_f_g.fpl"));
+	CHECK_EQ(name_of(std::string("tab\there\x01")), std::string("tab_here_.fpl"));
+}
+
+TEST(backup_file_names_avoid_device_names) {
+	CHECK_EQ(name_of("CON"), std::string("_CON.fpl"));
+	CHECK_EQ(name_of("con.txt"), std::string("_con.txt.fpl"));
+	CHECK_EQ(name_of("COM1"), std::string("_COM1.fpl"));
+	CHECK_EQ(name_of("lpt9"), std::string("_lpt9.fpl"));
+	CHECK_EQ(name_of("NUL  "), std::string("_NUL.fpl"));
+	CHECK_EQ(name_of("COM0"), std::string("COM0.fpl"));
+	CHECK_EQ(name_of("CONSOLE"), std::string("CONSOLE.fpl"));
+}
+
+TEST(backup_file_names_trim_what_windows_would_drop) {
+	CHECK_EQ(name_of("Name. . ."), std::string("Name.fpl"));
+	CHECK_EQ(name_of("   Spaced   "), std::string("Spaced.fpl"));
+	CHECK_EQ(name_of(""), std::string("Playlist.fpl"));
+	CHECK_EQ(name_of("..."), std::string("Playlist.fpl"));
+	CHECK_EQ(name_of("   "), std::string("Playlist.fpl"));
+}
+
+TEST(backup_file_names_cut_long_names_on_a_character_boundary) {
+	const std::string ascii(200, 'x');
+	CHECK_EQ(name_of(ascii), std::string(kLongestBackupFileName, 'x') + ".fpl");
+	std::string two_byte(79, 'a');
+	two_byte += "\xC3\xA9tude";
+	const std::string cut_two = name_of(two_byte);
+	CHECK_EQ(cut_two, std::string(79, 'a') + ".fpl");
+	std::string notes;
+	for (int i = 0; i < 30; ++i) notes += "\xE2\x99\xAB";
+	const std::string cut_three = name_of(notes);
+	CHECK(valid_utf8(cut_three));
+	CHECK_EQ(cut_three.size(), std::size_t{78 + 4});
+}
+
+TEST(backup_file_names_never_repeat_ignoring_case) {
+	BackupFileNames names(windows_platform());
+	CHECK_EQ(names.next("Rock"), std::string("Rock.fpl"));
+	CHECK_EQ(names.next("rock"), std::string("rock (2).fpl"));
+	CHECK_EQ(names.next("ROCK"), std::string("ROCK (3).fpl"));
+	CHECK_EQ(names.next("\xC3\x84rger"), std::string("\xC3\x84rger.fpl"));
+	CHECK_EQ(names.next("\xC3\xA4rger"), std::string("\xC3\xA4rger (2).fpl"));
+	CHECK_EQ(names.next("a/b"), std::string("a_b.fpl"));
+	CHECK_EQ(names.next("a:b"), std::string("a_b (2).fpl"));
+	CHECK_EQ(names.next(""), std::string("Playlist.fpl"));
+	CHECK_EQ(names.next("Playlist"), std::string("Playlist (2).fpl"));
+	CHECK_EQ(names.next("Rock (2)"), std::string("Rock (2) (2).fpl"));
+}
+
+TEST(backup_folder_names_carry_the_stamp_and_reason) {
+	CHECK_EQ(backup_folder_name("2026-11-27 10-00-05", BackupReason::started_following), std::string("2026-11-27 10-00-05 before following"));
+	CHECK_EQ(backup_folder_name("2026-11-27 10-00-05", BackupReason::deleting_mirrors), std::string("2026-11-27 10-00-05 before deleting mirrors"));
+	CHECK_EQ(backup_folder_name("2026-11-27 10-00-05", BackupReason::taking_over), std::string("2026-11-27 10-00-05 before taking over playlists"));
+	CHECK(backup_folder_stamped("2026-11-27 10-00-05 before following"));
+	CHECK(backup_folder_stamped("2026-11-27 10-00-05 before following (2)"));
+	CHECK(backup_folder_stamped("2026-11-27 10-00-05 before following.writing"));
+	CHECK(!backup_folder_stamped("my stuff"));
+	CHECK(!backup_folder_stamped("2026-11-27 10-00-05"));
+	CHECK(!backup_folder_stamped("2026-11-27 10-00-05 "));
+	CHECK(!backup_folder_stamped("2026-1x-27 10-00-05 before following"));
+	CHECK(!backup_folder_stamped("2026-11-27_10-00-05 before following"));
+	CHECK(!backup_folder_stamped("2026-11-27 10:00:05 before following"));
+}
+
+TEST(backup_folders_are_sorted_oldest_first_and_unfinished_ones_apart) {
+	const std::vector<std::string> names = {
+		"2026-11-27 10-00-05 before following",
+		"my stuff",
+		"2025-01-01 00-00-00 before deleting mirrors",
+		"2026-11-27 10-00-05 before following (2)",
+		"2026-11-26 23-59-59 before taking over playlists.writing",
+		"2026-11-27 09-00-00 before taking over playlists",
+		".",
+		"..",
+	};
+	const BackupFolders folders = sort_backup_folders(names);
+	const std::vector<std::string> finished = {
+		"2025-01-01 00-00-00 before deleting mirrors",
+		"2026-11-27 09-00-00 before taking over playlists",
+		"2026-11-27 10-00-05 before following",
+		"2026-11-27 10-00-05 before following (2)",
+	};
+	const std::vector<std::string> unfinished = {"2026-11-26 23-59-59 before taking over playlists.writing"};
+	CHECK(folders.finished == finished);
+	CHECK(folders.unfinished == unfinished);
+}

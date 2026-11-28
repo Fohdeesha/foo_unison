@@ -35,6 +35,7 @@
     <ClCompile Include="support.cpp" />
     <ClCompile Include="..\..\src\host\platform_win.cpp" />
     <ClCompile Include="autosave_policy_tests.cpp" />
+    <ClCompile Include="backup_names_tests.cpp" />
     <ClCompile Include="bytes_tests.cpp" />
     <ClCompile Include="entry_codec_tests.cpp" />
     <ClCompile Include="fakes.cpp" />

@@ -15,7 +15,6 @@ constexpr int kAcceptsPerEvent = 16;
 constexpr int kDatagramsPerEvent = 32;
 constexpr int kAnswersPerSecond = 50;
 constexpr std::size_t kReadChunk = 65536;
-constexpr std::size_t kReadsPerEvent = 16;
 
 void shut(SOCKET& socket) {
 	if (socket != INVALID_SOCKET) closesocket(socket);
@@ -287,7 +286,7 @@ private:
 
 	bool receive_some(Peer& peer, bool to_the_end) {
 		if (!peer.session->accepted()) peer.session->set_room(followers() < m_config.most_followers);
-		for (std::size_t round = 0; to_the_end || round < kReadsPerEvent; ++round) {
+		for (std::size_t round = 0; to_the_end || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {
 			const int received = recv(peer.socket, m_buffer.data(), static_cast<int>(m_buffer.size()), 0);
 			if (received > 0) {
 				peer.session->receive(ByteView(reinterpret_cast<const std::uint8_t*>(m_buffer.data()), static_cast<std::size_t>(received)), now_ms());

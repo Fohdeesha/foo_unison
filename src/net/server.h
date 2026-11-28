@@ -18,6 +18,7 @@ struct ServerConfig {
 	Identity identity;
 	SessionTimings timings;
 	std::size_t most_followers = kMaxFollowers;
+	std::size_t reads_per_event = 16;
 };
 
 struct PeerLeft {

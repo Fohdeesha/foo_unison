@@ -402,32 +402,92 @@ TEST(net_main_drops_a_follower_that_asks_and_then_stops_reading) {
 }
 
 TEST(net_main_notices_a_follower_that_closes_with_much_left_unread) {
-	LIMIT(60);
-	Bench bench;
-	Station station(bench.queue, bench.reactor, harness::server_config());
-	station.publish();
-	CHECK(station.open());
-	for (int round = 0; round < 5; ++round) {
-		RawFollower raw(station.tcp_port);
-		CHECK(raw.establish(3000));
-		int buffer = 8 << 20;
-		setsockopt(raw.socket, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buffer), sizeof(buffer));
-		Bytes burst;
-		for (std::uint64_t i = 0; i < 300000; ++i) encode_frame(Pong{i}, burst);
-		CHECK(harness::raw_send(raw.socket, burst));
-		shutdown(raw.socket, SD_SEND);
-		const std::size_t expected = static_cast<std::size_t>(round) + 1;
-		const std::uint64_t start = harness::now();
-		CHECK(bench.queue.pump_until([&] { return station.left.size() == expected; }, 10000));
-		Bytes rest;
-		harness::raw_closed_within(raw.socket, 2000, rest);
-		closesocket(raw.socket);
-		raw.socket = INVALID_SOCKET;
-		if (station.left.size() == expected) {
-			CHECK(station.left.back().was_follower);
-			CHECK_EQ(station.left.back().why, std::string("the other side closed the connection"));
+	LIMIT(120);
+	for (const std::size_t reads : {std::size_t{16}, std::size_t{1}}) {
+		Bench bench;
+		ServerConfig config = harness::server_config();
+		config.reads_per_event = reads;
+		Station station(bench.queue, bench.reactor, config);
+		station.publish();
+		CHECK(station.open());
+		for (int round = 0; round < 5; ++round) {
+			RawFollower raw(station.tcp_port);
+			CHECK(raw.establish(3000));
+			int buffer = 8 << 20;
+			setsockopt(raw.socket, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buffer), sizeof(buffer));
+			Bytes burst;
+			for (std::uint64_t i = 0; i < 300000; ++i) encode_frame(Pong{i}, burst);
+			CHECK(harness::raw_send(raw.socket, burst));
+			shutdown(raw.socket, SD_SEND);
+			const std::size_t expected = static_cast<std::size_t>(round) + 1;
+			const std::uint64_t start = harness::now();
+			CHECK(bench.queue.pump_until([&] { return station.left.size() == expected; }, 10000));
+			Bytes rest;
+			harness::raw_closed_within(raw.socket, 2000, rest);
+			closesocket(raw.socket);
+			raw.socket = INVALID_SOCKET;
+			if (station.left.size() == expected) {
+				CHECK(station.left.back().was_follower);
+				CHECK_EQ(station.left.back().why, std::string("the other side closed the connection"));
+			}
+			if (round == 0) harness::note("%zu reads an event: a follower that sent %zu bytes and closed at once was seen leaving %llu ms later", reads, burst.size(), harness::now() - start);
 		}
-		if (round == 0) harness::note("a follower that sent %zu bytes and closed at once was seen leaving %llu ms later", burst.size(), harness::now() - start);
+	}
+}
+
+TEST(net_follower_notices_a_leader_that_closes_with_much_left_unread) {
+	LIMIT(120);
+	for (const std::size_t reads : {std::size_t{16}, std::size_t{1}}) {
+		for (int round = 0; round < 3; ++round) {
+			Bench bench;
+			const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+			sockaddr_in address = harness::loopback(0);
+			CHECK(bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
+			CHECK(listen(listener, 1) == 0);
+			int size = sizeof(address);
+			getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size);
+			ClientConfig config = harness::client_config("Follower under test");
+			config.reads_per_event = reads;
+			Follower follower(bench.queue, bench.reactor, config);
+			follower.connect(ntohs(address.sin_port));
+			fd_set waiting;
+			FD_ZERO(&waiting);
+			FD_SET(listener, &waiting);
+			timeval patience = {5, 0};
+			CHECK(select(0, &waiting, nullptr, nullptr, &patience) == 1);
+			const SOCKET peer = accept(listener, nullptr, nullptr);
+			CHECK(peer != INVALID_SOCKET);
+			if (peer == INVALID_SOCKET) {
+				closesocket(listener);
+				return;
+			}
+			MainSession leader(windows_platform(), Identity{random_id(windows_platform()), "Raw leader", ""}, MainSession::Admission::welcome, harness::now());
+			const std::uint64_t deadline = harness::now() + 5000;
+			while (harness::now() < deadline && follower.established == 0) {
+				const ByteView out = leader.output();
+				if (!out.empty()) {
+					const Bytes copy(out.begin(), out.end());
+					leader.consumed(copy.size());
+					harness::raw_send(peer, copy);
+				}
+				Bytes data;
+				if (harness::raw_read(peer, data, 20) > 0) leader.receive(data, harness::now());
+				bench.queue.pump();
+			}
+			CHECK_EQ(follower.established, 1);
+			int buffer = 8 << 20;
+			setsockopt(peer, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buffer), sizeof(buffer));
+			Bytes burst;
+			for (std::uint64_t i = 0; i < 300000; ++i) encode_frame(Pong{i}, burst);
+			CHECK(harness::raw_send(peer, burst));
+			shutdown(peer, SD_SEND);
+			const std::uint64_t start = harness::now();
+			CHECK(bench.queue.pump_until([&] { return !follower.ended.empty(); }, 10000));
+			if (!follower.ended.empty()) CHECK_EQ(follower.ended.back().why, std::string("the other side closed the connection"));
+			if (round == 0) harness::note("%zu reads an event: a leader that sent %zu bytes and closed at once was seen leaving %llu ms later", reads, burst.size(), harness::now() - start);
+			closesocket(peer);
+			closesocket(listener);
+		}
 	}
 }
 

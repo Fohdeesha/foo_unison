@@ -8,7 +8,6 @@ namespace unison::net {
 namespace {
 
 constexpr std::size_t kReadChunk = 65536;
-constexpr std::size_t kReadsPerEvent = 16;
 
 }
 
@@ -141,7 +140,7 @@ private:
 	}
 
 	bool receive_some(bool to_the_end) {
-		for (std::size_t round = 0; to_the_end || round < kReadsPerEvent; ++round) {
+		for (std::size_t round = 0; to_the_end || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {
 			const int received = recv(m_socket, m_buffer.data(), static_cast<int>(m_buffer.size()), 0);
 			if (received > 0) {
 				m_session->receive(ByteView(reinterpret_cast<const std::uint8_t*>(m_buffer.data()), static_cast<std::size_t>(received)), now_ms());

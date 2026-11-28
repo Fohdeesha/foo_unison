@@ -14,8 +14,6 @@ struct Playlist {
 	metadb_handle_list items;
 };
 
-inline constexpr std::size_t kKept = 30;
-
 void start();
 void stop();
 std::uint64_t save(BackupReason reason, std::vector<Playlist> playlists, std::function<bool()> wanted, std::function<void()> finished);

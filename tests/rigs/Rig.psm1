@@ -191,6 +191,47 @@ public static class RigWindows {
         return true;
     }
 
+    public static uint WindowProcess(IntPtr window) {
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        return owner;
+    }
+
+    public static bool ClickAnyControl(string titlePart, int id) {
+        var window = FindAnyWindow(titlePart);
+        if (window == IntPtr.Zero) return false;
+        foreach (var child in Children(window)) {
+            if (GetDlgCtrlID(child) != id || !IsWindowVisible(child) || !IsWindowEnabled(child)) continue;
+            SendMessage(child, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+            return true;
+        }
+        return false;
+    }
+
+    public static int SetAnyFileName(string titlePart, string text) {
+        return SetFileNameIn(FindAnyWindow(titlePart), text);
+    }
+
+    public static int SetFileName(uint process, string titlePart, string text) {
+        return SetFileNameIn(FindWindow(process, titlePart), text);
+    }
+
+    static int SetFileNameIn(IntPtr window, string text) {
+        if (window == IntPtr.Zero) return 0;
+        int set = 0;
+        foreach (var child in Children(window)) {
+            if (GetDlgCtrlID(child) != 1148 || !IsWindowVisible(child)) continue;
+            SendMessage(child, 0x000C, IntPtr.Zero, text);
+            ++set;
+            foreach (var inner in Children(child)) {
+                if (Class(inner) != "Edit") continue;
+                SendMessage(inner, 0x000C, IntPtr.Zero, text);
+                ++set;
+            }
+        }
+        return set;
+    }
+
     public static bool ControlEnabled(uint process, string titlePart, int id) {
         var control = FindControl(process, titlePart, id);
         return control != IntPtr.Zero && IsWindowEnabled(control);

@@ -83,11 +83,43 @@ $cases = @(
     },
     @{
         suite = 'net'
-        name = 'a closing connection is read only 16 chunks at a time'
+        name = 'the leader reads a closing connection only so many chunks at a time'
         file = 'src\net\server.cpp'
-        find = 'for (std::size_t round = 0; to_the_end || round < kReadsPerEvent; ++round) {'
-        replace = 'for (std::size_t round = 0; (to_the_end && false) || round < kReadsPerEvent; ++round) {'
+        find = 'for (std::size_t round = 0; to_the_end || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {'
+        replace = 'for (std::size_t round = 0; (to_the_end && false) || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {'
         filter = 'net_main_notices_a_follower_that_closes_with_much_left_unread'
+    },
+    @{
+        suite = 'net'
+        name = 'a follower reads a closing connection only so many chunks at a time'
+        file = 'src\net\client.cpp'
+        find = 'for (std::size_t round = 0; to_the_end || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {'
+        replace = 'for (std::size_t round = 0; (to_the_end && false) || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {'
+        filter = 'net_follower_notices_a_leader_that_closes_with_much_left_unread'
+    },
+    @{
+        suite = 'core'
+        name = 'backup file names may be Windows device names'
+        file = 'src\core\backup_names.cpp'
+        find = "`tif (reserved(clean)) clean = `"_`" + clean;`n"
+        replace = ''
+        filter = 'backup_file_names_avoid_device_names'
+    },
+    @{
+        suite = 'core'
+        name = 'a long backup file name is cut inside a character'
+        file = 'src\core\backup_names.cpp'
+        find = "`t`twhile (cut > 0 && (static_cast<unsigned char>(clean[cut]) & 0xC0) == 0x80) --cut;`n"
+        replace = ''
+        filter = 'backup_file_names_cut_long_names_on_a_character_boundary'
+    },
+    @{
+        suite = 'core'
+        name = 'backup file names that differ only in case overwrite each other'
+        file = 'src\core\backup_names.cpp'
+        find = 'm_taken.push_back(m_platform.fold_case(candidate));'
+        replace = 'm_taken.push_back(candidate);'
+        filter = 'backup_file_names_never_repeat_ignoring_case'
     },
     @{
         suite = 'core'

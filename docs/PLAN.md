@@ -466,8 +466,10 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
   "before following", "before deleting mirrors" and "before taking over playlists". A backup is written into a
   folder whose name ends in `.writing` and renamed when complete, so a folder without that ending is always
   complete; one left by a crash is removed at the next backup. Names are cut to 80 bytes, characters Windows refuses
-  become `_`, device names get a leading `_`, and names that clash get " (2)", " (3)". Files are written with
-  `playlist_loader::g_save_playlist`, the writer foobar2000 itself uses, and load back with File > Load playlist.
+  become `_`, device names get a leading `_`, and names that clash ignoring case get " (2)", " (3)" (the rules are
+  `core/backup_names`, with unit tests). The component's own folder calls use the `\\?\` form, so a backup path
+  may pass 260 characters. Files are written with `playlist_loader::g_save_playlist`, the writer foobar2000 itself
+  uses, and load back with File > Load playlist (on 2.x that dialog runs in foobar2000's `fooHelper` process).
 - **How many**: after each backup, folders whose names start with a date and time are sorted, oldest first, and
   removed until 30 remain. Only `.fpl` files are deleted; a folder that still holds anything else stays.
 - The settings page has **Open backups**, which creates the folder if needed and opens it in Explorer.
@@ -532,7 +534,7 @@ Rows Jon has ruled on say so.
 | Leader after an edit | re-hash only the playlists that changed, once per 2 to 10 s of editing |
 | Any step on the main thread | under 30 ms for a 20,000-entry playlist (first set at 20 ms; Jon accepted the measured 22 to 27 ms, 2026-11-26) |
 | Memory held while idle | under 1 MB beyond the DLL itself; no playlist copies kept |
-| Disk | only foobar2000's own saving: at exit, and by autosave under its rule |
+| Disk | only foobar2000's own saving (at exit, and by autosave under its rule) and a follower's backups (8.9) |
 | DLL size | no target; the build stops above 1 MB, as a guard against a broken build (Jon, 2026-11-26: "why is there a 400kb dll limit? I never asked for that. Raise it") |
 
 Measured on the build VM, 2026-11-26 (scenario `budget`, foobar2000 1.6.20 and 2.26.3 x64, verbose log on):
@@ -704,6 +706,12 @@ Scenarios:
     filled), every backup holds exactly the playlists it should with their tracks as read back by foobar2000, a
     deleted mirror loads back from its backup, only the newest 30 backups remain with the user's own files left
     alone, and nothing changes while a first backup cannot be saved.
+
+17. Backup names and restoring (`tests/rigs/restore.ps1`): followers on 1.6.20 and 2.26.3 x86 installed in a folder
+    with spaces and non-ASCII characters, with playlists named "AC/DC: Live?", "CON", "Rock" and "rock" and one of
+    over 100 characters, so that one backup path is over 260 characters. Every playlist is in the first backup under
+    its expected file name and reads back; a mirror the leader deleted is saved, deleted, and loaded back through
+    the real File > Load playlist dialog.
 
 ### 15.3 Two machines
 

@@ -33,6 +33,7 @@ struct ClientConfig {
 	Identity identity;
 	SessionTimings timings;
 	std::uint64_t connect_timeout_ms = 5000;
+	std::size_t reads_per_event = 16;
 };
 
 class Client {
