@@ -79,7 +79,32 @@ function New-Music {
         }
         $made[$album] = $files.ToArray()
     }
+    $folder = Join-Path $music 'Cue Album'
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    New-Wav (Join-Path $folder 'album.wav') 60 330
+    $cue = @(
+        'PERFORMER "Rig Band"',
+        'TITLE "Cue Album"',
+        'FILE "album.wav" WAVE',
+        '  TRACK 01 AUDIO',
+        '    TITLE "First Song"',
+        '    INDEX 01 00:00:00',
+        '  TRACK 02 AUDIO',
+        '    TITLE "Second Song"',
+        '    INDEX 01 00:20:00',
+        '  TRACK 03 AUDIO',
+        '    TITLE "Third Song"',
+        '    INDEX 01 00:40:00'
+    )
+    [IO.File]::WriteAllLines((Join-Path $folder 'album.cue'), [string[]]$cue, (New-Object Text.UTF8Encoding $false))
+    $made['Cue Album'] = @((Join-Path $folder 'album.cue'))
     return $made
+}
+
+function Get-Titles($rig, [string]$name) {
+    $list = Get-List $rig $name
+    if (-not $list) { return '' }
+    return (@((Invoke-Driver $rig 'titles' @("$($list.Index)", '%title%')) | Where-Object { $_.StartsWith("T`t") } | ForEach-Object { ($_ -split "`t", 2)[1] }) -join '|')
 }
 
 function New-Instance([string]$name, [string]$installer, [string]$platform, [string]$set, [string[]]$skip, [int]$beefweb, [bool]$httpTemplates) {
@@ -268,6 +293,34 @@ try {
     Assert-InStep $leader $followers 'Album C sorted by title, descending'
     [void](Invoke-Beefweb $leader 'Post' "api/playlists/$c" @{ title = 'Album C renamed' })
     Assert-InStep $leader $followers 'Album C renamed'
+
+    Write-Rig '---- tracks from a cue sheet'
+    [void](Invoke-Beefweb $leader 'Post' 'api/playlists/add' @{ title = 'Cue Album' })
+    $cueId = Get-BeefwebId $leader 'Cue Album'
+    [void](Invoke-Beefweb $leader 'Post' "api/playlists/$cueId/items/add" @{ items = @($files['Cue Album']); async = $false })
+    $cueEntries = @((Invoke-Driver $leader 'dump' @() 30) | Where-Object { $_.StartsWith("E`t") -and $_ -like '*album.cue*' })
+    Note "the leader's Cue Album: $($cueEntries -join ' / ')"
+    $titles = 'First Song|Second Song|Third Song'
+    Assert-Rig (Wait-Until { (Get-Titles $leader 'Cue Album') -ceq $titles } 20) "leader: the cue sheet gave three tracks with their titles ('$(Get-Titles $leader 'Cue Album')')"
+    Assert-InStep $leader $followers 'a playlist from a cue sheet'
+    foreach ($follower in $followers) {
+        $shown = Wait-Until { (Get-Titles $follower 'Cue Album') -ceq $titles } 30
+        Assert-Rig $shown "$($follower.Name): the cue tracks show their own titles ('$(Get-Titles $follower 'Cue Album')')"
+    }
+
+    Write-Rig '---- what httpcontrol answers when asked to add a file'
+    [void](Invoke-Driver $leader 'console' @('clear'))
+    $probe = Get-List $leader 'Album C renamed'
+    [void](Invoke-Http "cmd=SwitchPlaylist&param1=$($probe.Index)")
+    $answer = Invoke-WebRequest -UseBasicParsing -Uri ("http://127.0.0.1:8888/?cmd=Browse&param1=" + [uri]::EscapeDataString($files['Album B'][0])) -TimeoutSec 20
+    Start-Sleep -Seconds 2
+    $after = Get-List $leader 'Album C renamed'
+    Note "httpcontrol Browse of one file: HTTP $($answer.StatusCode), $($answer.Content.Length) bytes; the active playlist went from $($probe.Paths.Count) to $($after.Paths.Count) tracks"
+    foreach ($line in @((Invoke-Driver $leader 'console') | Where-Object { $_ -like "L`t*" })) { Note "leader console after Browse: $(($line -split "`t", 2)[1])" }
+    $page = $answer.Content -replace '<[^>]+>', ' ' -replace '\s+', ' '
+    $hint = [regex]::Match($page, '(?i)[^.]{0,80}(allow|denied|refus|not permitted|error)[^.]{0,80}').Value
+    if ($hint) { Note "httpcontrol page says: $hint" }
+    if ($after.Paths.Count -ne $probe.Paths.Count) { Assert-InStep $leader $followers 'a file added through httpcontrol' }
 
     Write-Rig '---- the leader edits through httpcontrol'
     $bIndex = (Get-List $leader 'Album B').Index

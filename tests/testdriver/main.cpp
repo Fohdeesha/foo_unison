@@ -467,6 +467,19 @@ std::map<std::string, Handler> make_handlers() {
 		out += "modal_depth\t" + number(g_modal_depth) + "\n";
 	};
 
+	handlers["titles"] = [](const Args& args, std::string& out) {
+		const size_t playlist = playlist_arg(args, 0);
+		titleformat_object::ptr script;
+		titleformat_compiler::get()->compile_safe(script, arg(args, 1).c_str());
+		metadb_handle_list items;
+		playlist_manager::get()->playlist_get_all_items(playlist, items);
+		for (size_t i = 0; i < items.get_count(); ++i) {
+			pfc::string8 text;
+			items[i]->format_title(nullptr, text, script, nullptr);
+			out += "T\t" + escape(text.get_ptr()) + "\n";
+		}
+	};
+
 	handlers["components"] = [](const Args&, std::string& out) {
 		for (auto entry : componentversion::enumerate()) {
 			pfc::string8 file;

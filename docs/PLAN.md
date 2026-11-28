@@ -779,7 +779,9 @@ Scenarios:
     with the same set, a follower 2.26.3 x64 with his three 64-bit ones, forty WAV files. The leader's playlists are
     made and changed through beefweb's and httpcontrol's HTTP interfaces; each change must arrive exactly on both
     followers; the 1.6.20 follower plays a mirror (Null Output, the VM has no sound device) while the leader
-    removes its playing track, reorders and deletes that playlist; a mirror edited through beefweb keeps the edit;
+    removes its playing track, reorders and deletes that playlist; a playlist made from a cue sheet (one WAV image,
+    three tracks) arrives with the cue file and its subsongs and shows the cue's titles on every follower (the test
+    driver's `titles` command formats each track); a mirror edited through beefweb keeps the edit;
     90 s of random HTTP edits on both sides end in step; consoles hold no error from Unison; every close and
     restart is clean.
 
