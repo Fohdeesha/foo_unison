@@ -31,6 +31,7 @@ const char* backup_reason_words(BackupReason reason) {
 	case BackupReason::started_following: return "before following";
 	case BackupReason::deleting_mirrors: return "before deleting mirrors";
 	case BackupReason::taking_over: return "before taking over playlists";
+	case BackupReason::making_exact_copies: return "before making exact copies";
 	}
 	return "backup";
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/bytes.h"
+#include "core/local_changes.h"
 #include "core/model.h"
 #include "core/platform.h"
 
@@ -19,7 +20,11 @@ struct MirrorTag {
 	std::string applied_name;
 	bool needs_content = false;
 	std::optional<ContentHash> split_hash;
+	LocalChanges local;
+	std::optional<ContentHash> shown_hash;
+	bool refresh = false;
 
+	ContentHash shown() const { return shown_hash ? *shown_hash : applied_hash; }
 	friend bool operator==(const MirrorTag&, const MirrorTag&) = default;
 };
 
@@ -35,7 +40,7 @@ struct LocalPlaylist {
 
 enum class ReplaceResult { done, refused_unchanged, failed_changed };
 
-enum class BackupReason { started_following, deleting_mirrors, taking_over };
+enum class BackupReason { started_following, deleting_mirrors, taking_over, making_exact_copies };
 enum class BackupProgress { writing, written, failed };
 
 class PlaylistHost {

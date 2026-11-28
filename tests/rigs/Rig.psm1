@@ -93,6 +93,16 @@ public static class RigWindows {
         return IntPtr.Zero;
     }
 
+    public static bool ClickButtonAnywhere(uint process, string buttonText) {
+        foreach (var window in TopLevel(process)) {
+            var button = FindChild(window, "Button", buttonText);
+            if (button == IntPtr.Zero || !IsWindowEnabled(button)) continue;
+            PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+            return true;
+        }
+        return false;
+    }
+
     public static bool ClickButton(uint process, string titlePart, string buttonText) {
         var window = FindWindow(process, titlePart);
         if (window == IntPtr.Zero) return false;

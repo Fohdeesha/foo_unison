@@ -48,7 +48,8 @@ BEGIN
 	LTEXT "Its address, if the search does not find it:", IDC_FOLLOW_ADDRESS_LABEL, 10, 80, 150, 8
 	EDITTEXT IDC_FOLLOW_ADDRESS, 164, 78, 120, 12, ES_AUTOHSCROLL | WS_TABSTOP
 	AUTOCHECKBOX "A mirrored playlist deleted here comes back from the leader", IDC_FOLLOW_RETURN, 10, 95, 306, 10, WS_TABSTOP
-	AUTOCHECKBOX "Read the tags of new tracks in the background", IDC_FOLLOW_TAGS, 10, 107, 306, 10, WS_TABSTOP
+	AUTOCHECKBOX "Read the tags of new tracks in the background", IDC_FOLLOW_TAGS, 10, 107, 210, 10, WS_TABSTOP
+	PUSHBUTTON "Mirror options", IDC_FOLLOW_OPTIONS, 236, 104, 80, 13, WS_TABSTOP
 	LTEXT "Never sync playlists with these names (one per line):", IDC_STATIC, 10, 123, 306, 8
 	EDITTEXT IDC_SYNC_IGNORE, 10, 134, 306, 20, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_TABSTOP
 	LTEXT "", IDC_SYNC_STATUS, 10, 158, 244, 36
@@ -62,6 +63,21 @@ BEGIN
 	LTEXT "Also save every so many minutes, changed or not (0 = never):", IDC_AUTOSAVE_FALLBACK_LABEL, 10, 247, 236, 8
 	EDITTEXT IDC_AUTOSAVE_FALLBACK, 250, 245, 36, 12, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
 	LTEXT "", IDC_AUTOSAVE_STATUS, 10, 262, 306, 18
+END
+
+IDD_MIRROR_OPTIONS DIALOGEX 0, 0, 300, 112
+STYLE DS_SETFONT | DS_FIXEDSYS | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Unison: mirror options"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+	AUTOCHECKBOX "Moving tracks around in a mirror does not split it off as a local copy", IDC_OPTION_ORDER, 8, 8, 284, 10, WS_TABSTOP
+	AUTOCHECKBOX "Removing tracks from a mirror does not split it off as a local copy", IDC_OPTION_REMOVED, 8, 21, 284, 10, WS_TABSTOP
+	AUTOCHECKBOX "Adding tracks to a mirror does not split it off as a local copy", IDC_OPTION_ADDED, 8, 34, 284, 10, WS_TABSTOP
+	PUSHBUTTON "Use the leader's order", IDC_OPTION_LEADER_ORDER, 8, 52, 110, 14, WS_TABSTOP
+	PUSHBUTTON "Make exact copies again", IDC_OPTION_EXACT, 124, 52, 110, 14, WS_TABSTOP
+	LTEXT "", IDC_OPTION_RESULT, 8, 70, 284, 18
+	DEFPUSHBUTTON "OK", IDOK, 188, 92, 50, 14, WS_TABSTOP
+	PUSHBUTTON "Cancel", IDCANCEL, 242, 92, 50, 14, WS_TABSTOP
 END
 
 IDD_DECISIONS DIALOGEX 0, 0, 320, 264

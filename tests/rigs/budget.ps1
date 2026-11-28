@@ -71,7 +71,27 @@ function Read-Steps($rig, [string]$label) {
     return $longest
 }
 
-function Measure-Edit($main, $follower, [string]$label, [scriptblock]$edit, [int]$waitSeconds) {
+function Get-Index($rig, [string]$name) {
+    foreach ($line in (Invoke-Driver $rig 'list')) {
+        if ($line.StartsWith("P`t")) {
+            $parts = $line -split "`t"
+            if ($parts[2] -ceq $name) { return $parts[1] }
+        }
+    }
+    throw "no playlist $name on $($rig.Name)"
+}
+
+function Get-Count($rig, [string]$name) {
+    foreach ($line in (Invoke-Driver $rig 'list')) {
+        if ($line.StartsWith("P`t")) {
+            $parts = $line -split "`t"
+            if ($parts[2] -ceq $name) { return [int]$parts[3] }
+        }
+    }
+    return -1
+}
+
+function Measure-Edit($main, $follower, [string]$label, [scriptblock]$edit, [int]$waitSeconds, [bool]$compare = $true) {
     [void](Invoke-Driver $main 'console' @('clear'))
     [void](Invoke-Driver $follower 'console' @('clear'))
     [void](Invoke-Driver $follower 'stall' @('start'))
@@ -83,7 +103,7 @@ function Measure-Edit($main, $follower, [string]$label, [scriptblock]$edit, [int
     Note "${label}: longest pause of the main thread $followerPause ms on the follower, $mainPause ms on the leader (which includes the edit itself)"
     [void](Read-Steps $follower $label)
     [void](Read-Steps $main $label)
-    Assert-Rig ((Get-MirrorSummary $follower) -eq (Get-MainSummary $main)) "${label}: the follower's mirrors have the leader's names and track counts"
+    if ($compare) { Assert-Rig ((Get-MirrorSummary $follower) -eq (Get-MainSummary $main)) "${label}: the follower's mirrors have the leader's names and track counts" }
 }
 
 function Test-Host($definition, [int]$port) {
@@ -112,6 +132,16 @@ function Test-Host($definition, [int]$port) {
         [void](Close-UnisonPage $follower)
         Start-Sleep -Seconds 6
         Measure-Edit $main $follower '20,000 tracks reversed, tag reading off' { [void](Invoke-Driver $main 'reverse' @('4') 60) } 12
+
+        Measure-Edit $main $follower 'a track moved in a mirror of 20,000 on the follower, kept' { [void](Invoke-Driver $follower 'moveitem' @((Get-Index $follower 'Set 05'), '19999', '0')) } 6
+        Measure-Edit $main $follower 'one track appended on the leader to a mirror of 20,000 with its own order' { [void](Invoke-Driver $main 'additems' @((Get-Index $main 'Set 05'), 'end', "0`tfile://D:\Music\appended to own order.flac")) } 8
+        Measure-Edit $main $follower '20,000 tracks reversed on the leader, the follower keeps its own order' { [void](Invoke-Driver $main 'reverse' @((Get-Index $main 'Set 05')) 60) } 12
+        Measure-Edit $main $follower 'a track removed from a mirror of 20,000 on the follower, kept' { [void](Invoke-Driver $follower 'removeitems' @((Get-Index $follower 'Set 04'), '5000', '1')) } 6 $false
+        Measure-Edit $main $follower 'one track appended on the leader to a mirror of 20,000 with a track kept out' { [void](Invoke-Driver $main 'additems' @((Get-Index $main 'Set 04'), 'end', "0`tfile://D:\Music\appended past a removal.flac")) } 8 $false
+        $copies = @((Invoke-Driver $follower 'list') | Where-Object { $_ -like "P`t*(local*" })
+        Assert-Rig ($copies.Count -eq 0) "kept changes on mirrors of 20,000: no local copy was made ($($copies.Count))"
+        Assert-Rig ((Get-Count $follower 'Set 05') -eq (Get-Count $main 'Set 05')) "the mirror with its own order has the leader's track count ($(Get-Count $follower 'Set 05') and $(Get-Count $main 'Set 05'))"
+        Assert-Rig ((Get-Count $follower 'Set 04') -eq (Get-Count $main 'Set 04') - 1) "the mirror with a track kept out has one track fewer than the leader ($(Get-Count $follower 'Set 04') and $(Get-Count $main 'Set 04'))"
 
         $before = @{ main = (Get-Process -Id $main.Process.Id).TotalProcessorTime.TotalMilliseconds; follower = (Get-Process -Id $follower.Process.Id).TotalProcessorTime.TotalMilliseconds }
         [void](Invoke-Driver $main 'console' @('clear'))

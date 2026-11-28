@@ -173,11 +173,29 @@ try {
 
     $mirror = Find-Index $follower 'Evening'
     [void](Invoke-Driver $follower 'activate' @("$mirror"))
+    $before = @(Invoke-Driver $follower 'dump' | Where-Object { $_.StartsWith("P`t$mirror`t") })
     [void](Invoke-Driver $follower 'removeitems' @("$mirror", '0', '1'))
-    Assert-Rig (Wait-Until { (Get-Names $follower) -contains 'Evening (local)' } 10) 'follower: my edit of the Evening mirror was kept as Evening (local)'
+    [void](Invoke-Driver $follower 'moveitem' @("$mirror", '0', '2'))
+    Start-Sleep -Seconds 4
+    $names = Get-Names $follower
+    Assert-Rig (($names -contains 'Evening (mirror)') -and -not ($names -contains 'Evening (local)')) 'follower: a track removed from the Evening mirror and another moved keep it a mirror, with no local copy'
+    $after = @(Invoke-Driver $follower 'list' | Where-Object { $_ -like "P`t*`tEvening`t*" })
+    Note "Evening on the follower before and after my edit: $($before -join ' ') / $($after -join ' ')"
+    [void](Invoke-Driver $main 'additems' @("$evening", 'end', "0`tfile://D:\Music\Evening\05.flac"))
+    $grew = Wait-Until { @(Invoke-Driver $follower 'list' | Where-Object { $_ -like "P`t*`tEvening`t4`t*" }).Count -eq 1 } 15
+    Assert-Rig $grew "follower: the leader's next Evening track arrived and the removed one stayed out ($(@(Invoke-Driver $follower 'list' | Where-Object { $_ -like "P`t*`tEvening`t*" }) -join ' '))"
     Shoot-Main $follower 'follower-after-editing-a-mirror'
+    [void](Invoke-Driver $follower 'rename' @("$(Find-Index $follower 'Evening')", 'Evening, my way'))
+    Assert-Rig (Wait-Until { $names = Get-Names $follower; ($names -contains 'Evening, my way') -and ($names -contains 'Evening (mirror)') } 10) 'follower: a renamed mirror is kept as a copy under my name and the mirror is Evening again'
     Note "follower playlists: $((Get-Names $follower) -join ' | ')"
     Get-Console $follower 'edit of a mirror'
+    Assert-Rig (Open-UnisonPage $follower) 'follower: the page opens'
+    Assert-Rig ([RigWindows]::ClickButton([uint32]$follower.Process.Id, 'Preferences', 'Mirror options')) 'follower: Mirror options'
+    Assert-Rig (Wait-Until { [RigWindows]::FindWindow([uint32]$follower.Process.Id, 'Unison: mirror options') -ne [IntPtr]::Zero } 10) 'follower: the mirror options window opened'
+    Shoot $follower 'Unison: mirror options' 'follower-mirror-options'
+    [void][RigWindows]::ClickButton([uint32]$follower.Process.Id, 'Unison: mirror options', 'Cancel')
+    [void](Wait-Until { [RigWindows]::FindWindow([uint32]$follower.Process.Id, 'Unison: mirror options') -eq [IntPtr]::Zero } 10)
+    [void](Close-UnisonPage $follower)
 
     [void](Invoke-Driver $follower 'remove' @("$(Find-Index $follower 'New this week')"))
     Start-Sleep -Seconds 3

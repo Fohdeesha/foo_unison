@@ -120,10 +120,28 @@ failed first backup it changes nothing at all until one succeeds.
 
 ### Editing or deleting a mirror on a follower
 
-A mirror can be edited like any playlist. About a second and a half after the last change, the edited playlist is
-kept as a copy named after it with "(local)" added, and the mirror is put back to what the leader has. If the
-mirror was the playlist on screen, the copy takes its place. A renamed mirror works the same way: the copy gets
-your name and the mirror its old one.
+A mirror can be edited like any playlist. Three options, all on by default, keep your changes in the mirror itself;
+they are in the window that **Mirror options** on the page opens:
+
+- **Moving tracks around in a mirror does not split it off as a local copy**: the mirror keeps your order. Tracks the
+  leader adds later go right after the track they follow on the leader, and a new order on the leader does not
+  change yours.
+- **Removing tracks from a mirror does not split it off as a local copy**: a track you removed stays out, however
+  often the leader sends the playlist again, until the leader removes it too.
+- **Adding tracks to a mirror does not split it off as a local copy**: a track you added stays in, after the track it
+  followed when you added it. If the leader adds the same track, it is there once.
+
+Everything else the leader does still arrives. The same window has two buttons for every mirror on this PC: **Use the
+leader's order** puts tracks back in the leader's order and keeps your removed and added tracks as they are; **Make
+exact copies again** makes every mirror with changes of yours an exact copy of the leader's playlist again, after
+saving each one to a backup.
+
+A change that one of these options does not cover (with an option switched off, or a rename) is kept as a copy named
+after the mirror with "(local)" added, about a second and a half after the last change, and the mirror is put back
+to what the leader has. If the mirror was the playlist on screen, the copy takes its place. A renamed mirror works
+the same way: the copy gets your name and the mirror its old one. A change made while the component was not running
+is also kept as a copy, because there is no record of what the mirror looked like before it. An edit that leaves the
+mirror exactly as the leader has it makes no copy: the mirror is simply an exact copy again.
 
 A mirror you delete on a follower stays gone, unless the option above says otherwise. It is listed under
 **Decisions** and comes back with **Mirror again**.

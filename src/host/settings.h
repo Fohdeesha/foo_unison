@@ -26,6 +26,9 @@ struct Follow {
 	std::string address;
 	bool deleted_mirrors_return = false;
 	bool read_tags = true;
+	bool keep_order = true;
+	bool keep_removed = true;
+	bool keep_added = true;
 
 	friend bool operator==(const Follow&, const Follow&) = default;
 };

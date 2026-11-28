@@ -30,6 +30,7 @@
     <ClCompile Include="bytes.cpp" />
     <ClCompile Include="entry_codec.cpp" />
     <ClCompile Include="follower_engine.cpp" />
+    <ClCompile Include="local_changes.cpp" />
     <ClCompile Include="main_engine.cpp" />
     <ClCompile Include="messages.cpp" />
     <ClCompile Include="mirror.cpp" />
@@ -43,6 +44,7 @@
     <ClInclude Include="bytes.h" />
     <ClInclude Include="entry_codec.h" />
     <ClInclude Include="follower_engine.h" />
+    <ClInclude Include="local_changes.h" />
     <ClInclude Include="main_engine.h" />
     <ClInclude Include="messages.h" />
     <ClInclude Include="mirror.h" />

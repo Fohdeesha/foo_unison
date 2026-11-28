@@ -17,6 +17,9 @@ struct Chosen {
 	std::string address;
 	bool deleted_mirrors_return = false;
 	bool read_tags = true;
+	bool keep_order = true;
+	bool keep_removed = true;
+	bool keep_added = true;
 
 	friend bool operator==(const Chosen&, const Chosen&) = default;
 };
@@ -34,6 +37,9 @@ Chosen chosen() {
 	value.address = follow.address;
 	value.deleted_mirrors_return = follow.deleted_mirrors_return;
 	value.read_tags = follow.read_tags;
+	value.keep_order = follow.keep_order;
+	value.keep_removed = follow.keep_removed;
+	value.keep_added = follow.keep_added;
 	return value;
 }
 

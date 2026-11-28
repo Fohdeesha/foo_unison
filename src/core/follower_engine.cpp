@@ -298,19 +298,63 @@ void FollowerEngine::resolve_deletions(bool delete_them, const std::vector<Id>& 
 	}
 }
 
-FollowerEngine::SplitResult FollowerEngine::ensure_split(const Found& found, std::vector<Entry>* current) {
+bool FollowerEngine::keep_local_edit(const Found& found, MirrorTag& tag, const std::vector<Entry>& entries, const ContentHash& hash) {
+	const auto shown = m_shown.find(tag.playlist_id);
+	if (shown == m_shown.end()) return false;
+	std::vector<std::uint64_t> now = entry_keys(entries);
+	const LocalEdit edit = compare_with_shown(shown->second, now);
+	if (!edit.any() || !allowed(edit, m_settings.rules)) return false;
+	MirrorTag kept = tag;
+	absorb(kept.local, edit, now);
+	kept.shown_hash = hash;
+	if (kept.local.empty() && hash == kept.applied_hash) kept.shown_hash.reset();
+	if (!m_host.set_tag(found.index, &kept)) {
+		refused("marking", found.info.name);
+		return false;
+	}
+	tag = kept;
+	shown->second = std::move(now);
+	++m_counts.kept;
+	return true;
+}
+
+FollowerEngine::SplitResult FollowerEngine::ensure_split(const Found& found, std::vector<Entry>* current, ContentHash* current_hash, std::vector<std::uint64_t>* current_keys) {
 	MirrorTag tag = *found.info.tag;
 	std::vector<Entry> entries = m_host.entries(found.index);
 	const ContentHash hash = content_hash(m_platform, entries);
 	const bool renamed = found.info.name != tag.applied_name;
-	bool edited = hash != tag.applied_hash;
+	const ContentHash expected = tag.shown();
+	bool edited = hash != expected;
 	if (edited && tag.needs_content) edited = tag.split_hash.has_value() && *tag.split_hash != hash;
+	if (!renamed && edited && !tag.needs_content) {
+		if (keep_local_edit(found, tag, entries, hash)) {
+			if (current_hash) *current_hash = hash;
+			if (current_keys) *current_keys = m_shown[tag.playlist_id];
+			if (current) *current = std::move(entries);
+			return SplitResult::clean;
+		}
+		if (hash == tag.applied_hash) {
+			tag.local = LocalChanges();
+			tag.shown_hash.reset();
+			tag.split_hash.reset();
+			tag.refresh = false;
+			if (!m_host.set_tag(found.index, &tag)) {
+				refused("marking", found.info.name);
+				return SplitResult::failed;
+			}
+			edited = false;
+		}
+	}
 	if (!renamed && !edited) {
-		if (hash == tag.applied_hash && (tag.needs_content || tag.split_hash)) {
+		if (hash == expected && (tag.needs_content || tag.split_hash)) {
 			tag.needs_content = false;
 			tag.split_hash.reset();
 			m_host.set_tag(found.index, &tag);
 		}
+		std::vector<std::uint64_t> keys = entry_keys(entries);
+		if (current_keys) *current_keys = keys;
+		if (!tag.needs_content) m_shown[tag.playlist_id] = std::move(keys);
+		if (current_hash) *current_hash = hash;
 		if (current) *current = std::move(entries);
 		return SplitResult::clean;
 	}
@@ -318,26 +362,34 @@ FollowerEngine::SplitResult FollowerEngine::ensure_split(const Found& found, std
 	const std::string copy_name = renamed ? found.info.name : local_copy_name(tag.applied_name, all_names());
 	const bool was_active = m_host.active() == std::optional<std::size_t>(found.index);
 	const bool mark = hash != tag.applied_hash;
-	if (mark) {
-		tag.needs_content = true;
-		tag.split_hash = hash;
+	const bool forget = !mark && hash != expected;
+	if (mark || forget) {
+		if (mark) {
+			tag.needs_content = true;
+			tag.split_hash = hash;
+		}
+		tag.local = LocalChanges();
+		tag.shown_hash.reset();
+		tag.refresh = false;
+		m_shown.erase(tag.playlist_id);
 		if (!m_host.set_tag(found.index, &tag)) {
 			refused("marking", found.info.name);
 			return SplitResult::failed;
 		}
 	}
 	if (renamed && !m_host.rename(found.index, tag.applied_name)) {
-		if (mark) m_host.set_tag(found.index, &before);
+		if (mark || forget) m_host.set_tag(found.index, &before);
 		refused("renaming", found.info.name);
 		return SplitResult::failed;
 	}
 	const auto copy = m_host.create_copy(found.index, copy_name, found.index + 1);
 	if (!copy) {
 		if (renamed) m_host.rename(found.index, found.info.name);
-		if (mark) m_host.set_tag(found.index, &before);
+		if (mark || forget) m_host.set_tag(found.index, &before);
 		refused("copying", found.info.name);
 		return SplitResult::failed;
 	}
+	if (forget) m_shown[tag.playlist_id] = entry_keys(entries);
 	if (was_active) m_host.activate(*copy);
 	++m_counts.split;
 	note("kept your changes to \"" + tag.applied_name + "\" as \"" + copy_name + "\"");
@@ -372,7 +424,7 @@ void FollowerEngine::apply_step() {
 	if (arrived.prepared && arrived.prepared_count < arrived.planned.inserted) {
 		m_last_step = "making tracks for a mirror";
 		const std::size_t count = (std::min)(kPrepareChunk, arrived.planned.inserted - arrived.prepared_count);
-		const std::span<const Entry> chunk(arrived.entries.data() + arrived.planned.first + arrived.prepared_count, count);
+		const std::span<const Entry> chunk(arrived.wanted().data() + arrived.planned.first + arrived.prepared_count, count);
 		if (m_host.prepare(chunk)) {
 			arrived.prepared_count += count;
 			return;
@@ -388,7 +440,9 @@ void FollowerEngine::apply_step() {
 		return;
 	}
 	std::vector<Entry> current;
-	const SplitResult split = ensure_split(*found, &current);
+	ContentHash current_hash;
+	std::vector<std::uint64_t> current_keys;
+	const SplitResult split = ensure_split(*found, &current, &current_hash, &current_keys);
 	if (split == SplitResult::failed) {
 		m_host.discard_prepared();
 		m_arrived.reset();
@@ -401,29 +455,48 @@ void FollowerEngine::apply_step() {
 		return;
 	}
 	MirrorTag tag = *m_host.describe(found->index).tag;
-	const ContentDifference wanted = difference(current, arrived.entries);
+	LocalChanges local = tag.local;
+	const bool exact = local.empty();
+	std::vector<Entry> target;
+	std::vector<std::uint64_t> target_keys;
+	if (!exact) {
+		if (arrived.leader_keys.size() != arrived.entries.size()) arrived.leader_keys = entry_keys(arrived.entries);
+		target = merge_with_leader(current, current_keys, arrived.entries, arrived.leader_keys, local, &target_keys);
+	}
+	const std::vector<Entry>& wanted_entries = exact ? arrived.entries : target;
+	const ContentDifference wanted = difference(current, wanted_entries);
 	if (wanted.removed == 0 && wanted.inserted == 0) {
 		m_host.discard_prepared();
-		if (tag.applied_hash != arrived.hash || tag.needs_content || tag.split_hash) {
+		const std::optional<ContentHash> shown = local.empty() ? std::optional<ContentHash>() : std::optional<ContentHash>(current_hash);
+		if (tag.applied_hash != arrived.hash || tag.needs_content || tag.split_hash || tag.refresh || !(tag.local == local) || tag.shown_hash != shown) {
 			tag.applied_hash = arrived.hash;
 			tag.needs_content = false;
 			tag.split_hash.reset();
+			tag.refresh = false;
+			tag.local = local;
+			tag.shown_hash = shown;
+			if (tag.shown_hash && *tag.shown_hash == tag.applied_hash && tag.local.empty()) tag.shown_hash.reset();
 			if (!m_host.set_tag(found->index, &tag)) refused("marking", found->info.name);
 		}
+		m_shown[tag.playlist_id] = std::move(current_keys);
 		m_arrived.reset();
 		return;
 	}
-	const bool same_plan = arrived.prepared && arrived.planned.first == wanted.first && arrived.planned.removed == wanted.removed && arrived.planned.inserted == wanted.inserted;
+	const bool same_plan = arrived.prepared && arrived.planned.first == wanted.first && arrived.planned.removed == wanted.removed && arrived.planned.inserted == wanted.inserted && arrived.exact == exact && (exact || arrived.target == target);
 	if (!same_plan) {
 		m_host.discard_prepared();
 		arrived.prepared = true;
 		arrived.planned = wanted;
 		arrived.prepared_count = 0;
+		arrived.exact = exact;
+		arrived.target = std::move(target);
+		arrived.target_keys = std::move(target_keys);
+		arrived.local = local;
 	}
 	if (arrived.prepared_count < wanted.inserted) {
 		m_last_step = "making tracks for a mirror";
 		const std::size_t count = (std::min)(kPrepareChunk, wanted.inserted - arrived.prepared_count);
-		const std::span<const Entry> chunk(arrived.entries.data() + wanted.first + arrived.prepared_count, count);
+		const std::span<const Entry> chunk(arrived.wanted().data() + wanted.first + arrived.prepared_count, count);
 		if (!m_host.prepare(chunk)) {
 			refused("adding tracks to", found->info.name);
 			m_host.discard_prepared();
@@ -454,7 +527,12 @@ void FollowerEngine::apply_step() {
 	}
 	tag.applied_hash = arrived.hash;
 	tag.needs_content = false;
+	tag.refresh = false;
+	tag.local = arrived.exact ? LocalChanges() : arrived.local;
+	tag.shown_hash.reset();
+	if (!tag.local.empty()) tag.shown_hash = content_hash(m_platform, arrived.wanted());
 	if (!m_host.set_tag(found->index, &tag)) refused("marking", found->info.name);
+	m_shown[tag.playlist_id] = arrived.exact ? entry_keys(arrived.entries) : std::move(arrived.target_keys);
 	if (contains(m_fresh, arrived.id)) erase_value(m_fresh, arrived.id);
 	else ++m_counts.updated;
 	m_arrived.reset();
@@ -503,7 +581,7 @@ bool FollowerEngine::entry_step(const ManifestEntry& entry) {
 			}
 			++m_counts.renamed;
 		}
-		if (tag.applied_hash != entry.hash || tag.needs_content) want_fetch(entry.id);
+		if (tag.applied_hash != entry.hash || tag.needs_content || tag.refresh) want_fetch(entry.id);
 		return true;
 	}
 	for (NotWanted& item : m_not_wanted) {
@@ -521,6 +599,10 @@ bool FollowerEngine::entry_step(const ManifestEntry& entry) {
 			return true;
 		}
 		for (std::vector<Id>* list : {&m_edited, &m_split_later, &m_unverified}) std::replace(list->begin(), list->end(), old_id, entry.id);
+		if (const auto shown = m_shown.find(old_id); shown != m_shown.end()) {
+			m_shown[entry.id] = std::move(shown->second);
+			m_shown.erase(old_id);
+		}
 		++m_counts.repaired;
 		return false;
 	}
@@ -746,6 +828,76 @@ void FollowerEngine::takeover_step() {
 	if (item.fetch) want_fetch(item.id);
 }
 
+std::size_t FollowerEngine::use_leader_order() {
+	std::size_t changed = 0;
+	const std::size_t count = m_host.count();
+	for (std::size_t index = 0; index < count; ++index) {
+		const LocalPlaylist info = m_host.describe(index);
+		if (!mine(info) || !info.tag->local.own_order) continue;
+		MirrorTag tag = *info.tag;
+		if (!tag.shown_hash) tag.shown_hash = content_hash(m_platform, m_host.entries(index));
+		tag.local.own_order = false;
+		tag.refresh = true;
+		if (!m_host.set_tag(index, &tag)) {
+			refused("marking", info.name);
+			continue;
+		}
+		++changed;
+	}
+	request_pass();
+	return changed;
+}
+
+std::size_t FollowerEngine::make_exact_copies() {
+	const std::size_t count = m_host.count();
+	for (std::size_t index = 0; index < count; ++index) {
+		const LocalPlaylist info = m_host.describe(index);
+		if (!mine(info) || info.tag->local.empty() || ignored(info.name)) continue;
+		add_once(m_resets, info.tag->playlist_id);
+	}
+	return m_resets.size();
+}
+
+void FollowerEngine::reset_step() {
+	std::vector<Id> present;
+	std::vector<ContentHash> present_hashes;
+	std::vector<std::size_t> unsaved;
+	std::vector<Id> unsaved_ids;
+	std::vector<ContentHash> unsaved_hashes;
+	for (const Id& id : m_resets) {
+		const auto found = find_mirror(id);
+		if (!found) continue;
+		const ContentHash hash = content_hash(m_platform, m_host.entries(found->index));
+		present.push_back(id);
+		present_hashes.push_back(hash);
+		if (already_saved(SavedContent{id, std::string(), hash})) continue;
+		unsaved.push_back(found->index);
+		unsaved_ids.push_back(id);
+		unsaved_hashes.push_back(hash);
+	}
+	m_resets = std::move(present);
+	if (!unsaved.empty()) {
+		m_last_step = "saving a backup of mirrors before making them exact copies";
+		start_backup(unsaved, BackupReason::making_exact_copies, BackupFor::resets, std::move(unsaved_ids), std::move(unsaved_hashes));
+		return;
+	}
+	for (std::size_t i = 0; i < m_resets.size(); ++i) {
+		const auto found = find_mirror(m_resets[i]);
+		if (!found) continue;
+		MirrorTag tag = *found->info.tag;
+		tag.shown_hash = present_hashes[i];
+		tag.local = LocalChanges();
+		tag.refresh = true;
+		if (!m_host.set_tag(found->index, &tag)) {
+			refused("marking", found->info.name);
+			continue;
+		}
+		m_shown.erase(m_resets[i]);
+	}
+	m_resets.clear();
+	request_pass();
+}
+
 void FollowerEngine::first_backup_step() {
 	std::vector<std::size_t> indices(m_host.count());
 	for (std::size_t index = 0; index < indices.size(); ++index) indices[index] = index;
@@ -817,6 +969,11 @@ void FollowerEngine::backup_failed(BackupFor purpose, std::size_t count) {
 		if (first_failure) note("the backup of this PC's playlists could not be saved, so nothing is changed here yet; trying again in 30 seconds");
 		return;
 	}
+	if (purpose == BackupFor::resets) {
+		m_resets.clear();
+		if (first_failure) note("the backup of " + number + (count == 1 ? " mirror" : " mirrors") + " could not be saved, so " + (count == 1 ? "it was" : "they were") + " not made " + (count == 1 ? "an exact copy" : "exact copies") + " of the leader's playlists");
+		return;
+	}
 	if (purpose == BackupFor::takeovers) {
 		m_takeovers.erase(std::remove_if(m_takeovers.begin(), m_takeovers.end(), [](const Takeover& item) { return !item.saved; }), m_takeovers.end());
 		if (first_failure) note("the backup of " + number + (count == 1 ? " playlist" : " playlists") + " could not be saved, so " + (count == 1 ? "it is" : "they are") + " not taken over as " + (count == 1 ? "a mirror" : "mirrors") + " yet; trying again in 30 seconds");
@@ -853,6 +1010,9 @@ bool FollowerEngine::step() {
 	} else if (!m_takeovers.empty()) {
 		m_last_step = "taking over a playlist as a mirror";
 		takeover_step();
+	} else if (!m_resets.empty()) {
+		m_last_step = "making mirrors exact copies again";
+		reset_step();
 	} else if (m_pass_requested && m_connected && m_manifest) {
 		m_pass_requested = false;
 		clear_delete_queue();
@@ -868,7 +1028,7 @@ bool FollowerEngine::has_work() const {
 	if (m_backup) return m_host.backup_progress(m_backup->ticket) != BackupProgress::writing;
 	if (m_first_backup == FirstBackup::needed) return true;
 	if (m_first_backup == FirstBackup::failed) return false;
-	return m_arrived.has_value() || (m_edit_due && !m_edited.empty()) || !m_unverified.empty() || m_phase != Phase::idle || !m_takeovers.empty() || (m_pass_requested && m_connected && m_manifest.has_value()) || !m_delete_queue.empty();
+	return m_arrived.has_value() || (m_edit_due && !m_edited.empty()) || !m_unverified.empty() || m_phase != Phase::idle || !m_takeovers.empty() || !m_resets.empty() || (m_pass_requested && m_connected && m_manifest.has_value()) || !m_delete_queue.empty();
 }
 
 bool FollowerEngine::settled() const {

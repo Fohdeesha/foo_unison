@@ -99,6 +99,94 @@ $cases = @(
     },
     @{
         suite = 'core'
+        name = 'a change of the follower is never kept in the mirror'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (keep_local_edit(found, tag, entries, hash)) {'
+        replace = 'if (m_host.count() > 1000000000 && keep_local_edit(found, tag, entries, hash)) {'
+        filter = 'follower_keeps_its_own_order_in_a_mirror_and_still_takes_the_leaders_changes'
+    },
+    @{
+        suite = 'core'
+        name = 'a reorder is kept although its setting is off'
+        file = 'src\core\local_changes.cpp'
+        find = "`tif (edit.reordered && !rules.keep_order) return false;`n"
+        replace = ''
+        filter = 'follower_splits_an_edit_whose_setting_is_off'
+    },
+    @{
+        suite = 'core'
+        name = 'a track removed on the follower comes back with the leader''s next update'
+        file = 'src\core\local_changes.cpp'
+        find = '			if (found != skip.end() && found->second > 0) {'
+        replace = '			if (found != skip.end() && found->second > leader.size()) {'
+        filter = 'a_removed_track_stays_out_while_the_leader_changes'
+    },
+    @{
+        suite = 'core'
+        name = 'a track the leader adds goes to the end of an own order'
+        file = 'src\core\local_changes.cpp'
+        find = 'else if (match[i] == kInsert) placed.push_back(Placed{last, i});'
+        replace = 'else if (match[i] == kInsert) placed.push_back(Placed{static_cast<long long>(kept_total) - 1, i});'
+        filter = 'an_own_order_is_kept_while_tracks_come_and_go'
+    },
+    @{
+        suite = 'core'
+        name = 'a track added here and on the leader is there twice'
+        file = 'src\core\local_changes.cpp'
+        find = '		if (change > 0 && of(kept_in, key) > 0) {'
+        replace = '		if (change > 0 && of(kept_in, key) > leader_keys.size()) {'
+        filter = 'a_track_added_here_and_on_the_leader_is_there_once'
+    },
+    @{
+        suite = 'core'
+        name = 'use the leader''s order waits for the leader''s next change'
+        file = 'src\core\follower_engine.cpp'
+        find = "`t`ttag.local.own_order = false;`n`t`ttag.refresh = true;`n"
+        replace = "`t`ttag.local.own_order = false;`n"
+        filter = 'follower_puts_mirrors_back_in_the_leaders_order_on_request'
+    },
+    @{
+        suite = 'core'
+        name = 'mirrors are made exact copies without a backup'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (already_saved(SavedContent{id, std::string(), hash})) continue;'
+        replace = 'if (m_host.count() < 1000000000) continue;'
+        filter = 'follower_makes_exact_copies_again_after_saving_a_backup'
+    },
+    @{
+        suite = 'core'
+        name = 'a mirror changed while its backup was saved is made an exact copy without saving it again'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (already_saved(SavedContent{id, std::string(), hash})) continue;'
+        replace = 'if (!m_saved_content.empty()) continue;'
+        filter = 'follower_saves_a_mirror_changed_during_its_backup_again_before_making_it_an_exact_copy'
+    },
+    @{
+        suite = 'core'
+        name = 'an edit that brings a mirror back to the leader''s tracks is split off as a copy'
+        file = 'src\core\follower_engine.cpp'
+        find = "`t`tif (hash == tag.applied_hash) {"
+        replace = "`t`tif (m_host.count() > 1000000000) {"
+        filter = 'follower_makes_no_copy_when_an_edit_brings_a_mirror_back_to_the_leaders_tracks'
+    },
+    @{
+        suite = 'core'
+        name = 'the faster merge keeps a track the leader removed'
+        file = 'src\core\local_changes.cpp'
+        find = 'for (std::size_t k = kept_count; k < in_current; ++k) keep[static_cast<std::size_t>(items[g + k].place)] = 0;'
+        replace = 'for (std::size_t k = kept_count; k + 1 < in_current; ++k) keep[static_cast<std::size_t>(items[g + k].place)] = 0;'
+        filter = 'the_faster_local_change_code_gives_the_same_results_as_the_plain_one'
+    },
+    @{
+        suite = 'core'
+        name = 'a mirror tag loses the hash of what the follower shows'
+        file = 'src\core\mirror.cpp'
+        find = "`tif (tag.shown_hash) more |= kTagHasShown;`n"
+        replace = ''
+        filter = 'tags_carry_local_changes_and_plain_mirrors_keep_the_old_format'
+    },
+    @{
+        suite = 'core'
         name = 'backup file names may be Windows device names'
         file = 'src\core\backup_names.cpp'
         find = "`tif (reserved(clean)) clean = `"_`" + clean;`n"

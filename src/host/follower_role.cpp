@@ -180,6 +180,7 @@ void Role::configure_engine(std::vector<NotWanted> not_wanted) {
 	engine_settings.main_id = m_follow.main_id;
 	engine_settings.ignore_names = settings::ignore_names();
 	engine_settings.deleted_mirrors_return = m_follow.deleted_mirrors_return;
+	engine_settings.rules = LocalRules{m_follow.keep_order, m_follow.keep_removed, m_follow.keep_added};
 	m_engine.configure(engine_settings, std::move(not_wanted));
 }
 
@@ -344,6 +345,7 @@ void Role::after_engine() {
 	m_counts.adopted += counts.adopted;
 	m_counts.split += counts.split;
 	m_counts.repaired += counts.repaired;
+	m_counts.kept += counts.kept;
 	if (counts.any()) {
 		GetLocalTime(&m_last_change);
 		m_changed_once = true;
@@ -365,6 +367,7 @@ void Role::after_engine() {
 			add(m_counts.adopted, "existing playlist taken over as a mirror", "existing playlists taken over as mirrors");
 			add(m_counts.split, "local copy kept", "local copies kept");
 			add(m_counts.repaired, "mirror kept under a new id from the leader", "mirrors kept under new ids from the leader");
+			add(m_counts.kept, "change of yours kept in a mirror", "changes of yours kept in mirrors");
 			log::line("changes from the leader: " + parts);
 			m_counts = SyncCounts();
 		}
@@ -503,6 +506,26 @@ void resolve_deletions(bool delete_them, const std::vector<Id>& shown) {
 		g_role->engine().resolve_deletions(delete_them, shown);
 	}
 	g_role->after_decision();
+}
+
+std::size_t use_leader_order() {
+	if (!g_role) return 0;
+	std::size_t changed = 0;
+	{
+		const playlists::OwnChange guard;
+		changed = g_role->engine().use_leader_order();
+	}
+	if (changed > 0) log::line("putting " + std::to_string(changed) + (changed == 1 ? " mirror" : " mirrors") + " back in the leader's order");
+	g_role->after_decision();
+	return changed;
+}
+
+std::size_t make_exact_copies() {
+	if (!g_role) return 0;
+	const std::size_t queued = g_role->engine().make_exact_copies();
+	if (queued > 0) log::line("making " + std::to_string(queued) + (queued == 1 ? " mirror an exact copy" : " mirrors exact copies") + " of the leader's playlists again, after a backup");
+	g_role->after_decision();
+	return queued;
 }
 
 void mirror_again(const Id& id) {

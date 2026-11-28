@@ -28,6 +28,9 @@ constexpr GUID guid_mirrors_return = {0x4624822d, 0x786e, 0x4e83, {0xa5, 0x66, 0
 constexpr GUID guid_read_tags = {0x72a015c9, 0xc501, 0x436c, {0x93, 0xc6, 0x60, 0x24, 0x6b, 0xec, 0x47, 0x24}};
 constexpr GUID guid_not_wanted = {0xdaafaabf, 0x73ed, 0x425b, {0x89, 0xc3, 0x93, 0x8e, 0xdc, 0x5d, 0x09, 0xea}};
 constexpr GUID guid_backed_up_for = {0xfb31561f, 0xbd65, 0x44c1, {0x84, 0x8e, 0x02, 0x68, 0x85, 0xd3, 0xd5, 0x00}};
+constexpr GUID guid_keep_order = {0x025b2970, 0xff49, 0x450e, {0x85, 0x68, 0x38, 0x84, 0x92, 0xd7, 0x2f, 0xd1}};
+constexpr GUID guid_keep_removed = {0xfdd0e15f, 0x690f, 0x40fd, {0x9e, 0x09, 0xef, 0x6a, 0x9e, 0x92, 0xbd, 0x4b}};
+constexpr GUID guid_keep_added = {0x831067f6, 0xdce8, 0x441b, {0xbf, 0x4d, 0x8e, 0xc5, 0x7f, 0x69, 0xbd, 0x1a}};
 
 cfg_bool cfg_autosave_enabled(guid_autosave_enabled, true);
 cfg_uint cfg_autosave_delay(guid_autosave_delay, kAutosaveDefaultDelayMinutes);
@@ -43,6 +46,9 @@ cfg_string cfg_follow_name(guid_follow_name, "");
 cfg_string cfg_follow_address(guid_follow_address, "");
 cfg_bool cfg_mirrors_return(guid_mirrors_return, false);
 cfg_bool cfg_read_tags(guid_read_tags, true);
+cfg_bool cfg_keep_order(guid_keep_order, true);
+cfg_bool cfg_keep_removed(guid_keep_removed, true);
+cfg_bool cfg_keep_added(guid_keep_added, true);
 cfg_string cfg_not_wanted(guid_not_wanted, "");
 cfg_string cfg_backed_up_for(guid_backed_up_for, "");
 
@@ -115,6 +121,9 @@ Follow follow() {
 	value.address = limited(cfg_follow_address.get_ptr(), 300);
 	value.deleted_mirrors_return = cfg_mirrors_return.get();
 	value.read_tags = cfg_read_tags.get();
+	value.keep_order = cfg_keep_order.get();
+	value.keep_removed = cfg_keep_removed.get();
+	value.keep_added = cfg_keep_added.get();
 	return value;
 }
 
@@ -124,6 +133,9 @@ void set_follow(const Follow& value) {
 	cfg_follow_address = limited(value.address.c_str(), 300).c_str();
 	cfg_mirrors_return = value.deleted_mirrors_return;
 	cfg_read_tags = value.read_tags;
+	cfg_keep_order = value.keep_order;
+	cfg_keep_removed = value.keep_removed;
+	cfg_keep_added = value.keep_added;
 }
 
 std::vector<NotWantedItem> not_wanted() {

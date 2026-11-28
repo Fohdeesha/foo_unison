@@ -232,6 +232,7 @@ World::World()
 	: platform(windows_platform()), main_id(support::id_of(0xA1)), main_engine(platform, main_side), follower_engine(platform, follower_side) {
 	settings.main_id = main_id;
 	settings.ignore_names = {"Selection", "Library Viewer Selection"};
+	settings.rules = LocalRules{false, false, false};
 	main_engine.configure(settings.ignore_names);
 	follower_engine.configure(settings, {});
 }
@@ -327,6 +328,7 @@ bool World::turn() {
 	counts.adopted += step_counts.adopted;
 	counts.split += step_counts.split;
 	counts.repaired += step_counts.repaired;
+	counts.kept += step_counts.kept;
 	for (auto& line : follower_engine.take_log()) log.push_back(std::move(line));
 	for (auto& line : main_engine.take_log()) log.push_back(std::move(line));
 	return moved;

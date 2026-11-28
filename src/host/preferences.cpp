@@ -34,6 +34,74 @@ std::string without_default_port(const std::string& address) {
 	return address;
 }
 
+struct MirrorRules {
+	bool keep_order = true;
+	bool keep_removed = true;
+	bool keep_added = true;
+};
+
+class MirrorOptions {
+public:
+	static bool run(HWND parent, MirrorRules& rules) {
+		MirrorOptions options(rules);
+		const INT_PTR result = DialogBoxParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_MIRROR_OPTIONS), parent, &MirrorOptions::dialog_proc, reinterpret_cast<LPARAM>(&options));
+		if (result != IDOK) return false;
+		rules = options.m_rules;
+		return true;
+	}
+
+private:
+	explicit MirrorOptions(const MirrorRules& rules) : m_rules(rules) {}
+
+	static INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
+		if (message == WM_INITDIALOG) {
+			SetWindowLongPtrW(window, DWLP_USER, l);
+			auto* self = reinterpret_cast<MirrorOptions*>(l);
+			self->m_window = window;
+			self->m_dark.AddDialogWithControls(window);
+			CheckDlgButton(window, IDC_OPTION_ORDER, self->m_rules.keep_order ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(window, IDC_OPTION_REMOVED, self->m_rules.keep_removed ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(window, IDC_OPTION_ADDED, self->m_rules.keep_added ? BST_CHECKED : BST_UNCHECKED);
+			const BOOL following = follower_role::running() ? TRUE : FALSE;
+			EnableWindow(GetDlgItem(window, IDC_OPTION_LEADER_ORDER), following);
+			EnableWindow(GetDlgItem(window, IDC_OPTION_EXACT), following);
+			if (!following) uSetDlgItemText(window, IDC_OPTION_RESULT, "The two buttons work while this foobar2000 follows a leader.");
+			return TRUE;
+		}
+		auto* self = reinterpret_cast<MirrorOptions*>(GetWindowLongPtrW(window, DWLP_USER));
+		if (!self || message != WM_COMMAND || HIWORD(w) != BN_CLICKED) return FALSE;
+		switch (LOWORD(w)) {
+		case IDC_OPTION_LEADER_ORDER: {
+			const std::size_t changed = follower_role::use_leader_order();
+			uSetDlgItemText(window, IDC_OPTION_RESULT, changed == 0 ? "No mirror has an order of its own." : (std::to_string(changed) + (changed == 1 ? " mirror goes" : " mirrors go") + " back to the leader's order as soon as the leader sends it.").c_str());
+			return TRUE;
+		}
+		case IDC_OPTION_EXACT: {
+			const int answer = MessageBoxW(window, L"Every mirror with changes of yours becomes an exact copy of the leader's playlist again: the leader's order, tracks you removed back, tracks you added gone. Each one is saved to a backup first. Go ahead?", L"Unison", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+			if (answer != IDYES) return TRUE;
+			const std::size_t queued = follower_role::make_exact_copies();
+			uSetDlgItemText(window, IDC_OPTION_RESULT, queued == 0 ? "Every mirror is already an exact copy of the leader's playlist." : (std::to_string(queued) + (queued == 1 ? " mirror is" : " mirrors are") + " saved to a backup and then made " + (queued == 1 ? "an exact copy" : "exact copies") + " again.").c_str());
+			return TRUE;
+		}
+		case IDOK:
+			self->m_rules.keep_order = IsDlgButtonChecked(window, IDC_OPTION_ORDER) == BST_CHECKED;
+			self->m_rules.keep_removed = IsDlgButtonChecked(window, IDC_OPTION_REMOVED) == BST_CHECKED;
+			self->m_rules.keep_added = IsDlgButtonChecked(window, IDC_OPTION_ADDED) == BST_CHECKED;
+			EndDialog(window, IDOK);
+			return TRUE;
+		case IDCANCEL:
+			EndDialog(window, IDCANCEL);
+			return TRUE;
+		default:
+			return FALSE;
+		}
+	}
+
+	MirrorRules m_rules;
+	HWND m_window = nullptr;
+	fb2k::CCoreDarkModeHooks m_dark;
+};
+
 struct Choice {
 	Id id;
 	std::string name;
@@ -172,6 +240,12 @@ private:
 		case IDC_SYNC_DECISIONS:
 			if (code == BN_CLICKED) decisions::show();
 			break;
+		case IDC_FOLLOW_OPTIONS:
+			if (code == BN_CLICKED && MirrorOptions::run(m_window, m_rules)) {
+				m_follow_touched = true;
+				edited = true;
+			}
+			break;
 		case IDC_SYNC_BACKUPS:
 			if (code == BN_CLICKED) {
 				std::string error;
@@ -224,6 +298,9 @@ private:
 		value.follow.address = text_in(IDC_FOLLOW_ADDRESS);
 		value.follow.deleted_mirrors_return = IsDlgButtonChecked(m_window, IDC_FOLLOW_RETURN) == BST_CHECKED;
 		value.follow.read_tags = IsDlgButtonChecked(m_window, IDC_FOLLOW_TAGS) == BST_CHECKED;
+		value.follow.keep_order = m_rules.keep_order;
+		value.follow.keep_removed = m_rules.keep_removed;
+		value.follow.keep_added = m_rules.keep_added;
 		value.autosave.enabled = IsDlgButtonChecked(m_window, IDC_AUTOSAVE_ENABLED) == BST_CHECKED;
 		value.autosave.delay_minutes = number_in(IDC_AUTOSAVE_DELAY, kAutosaveMinDelayMinutes);
 		value.autosave.fallback_minutes = number_in(IDC_AUTOSAVE_FALLBACK, 0);
@@ -252,6 +329,7 @@ private:
 		uSetDlgItemText(m_window, IDC_FOLLOW_ADDRESS, follow.address.c_str());
 		CheckDlgButton(m_window, IDC_FOLLOW_RETURN, follow.deleted_mirrors_return ? BST_CHECKED : BST_UNCHECKED);
 		CheckDlgButton(m_window, IDC_FOLLOW_TAGS, follow.read_tags ? BST_CHECKED : BST_UNCHECKED);
+		m_rules = MirrorRules{follow.keep_order, follow.keep_removed, follow.keep_added};
 		m_loading = false;
 		m_known = follow;
 		list_choices(follow.main_id);
@@ -364,7 +442,7 @@ private:
 		for (int control : {IDC_SYNC_PORT_LABEL, IDC_SYNC_PORT}) {
 			ShowWindow(GetDlgItem(m_window, control), role == settings::Role::main ? SW_SHOW : SW_HIDE);
 		}
-		for (int control : {IDC_FOLLOW_MAIN_LABEL, IDC_FOLLOW_MAIN, IDC_FOLLOW_REFRESH, IDC_FOLLOW_ADDRESS_LABEL, IDC_FOLLOW_ADDRESS, IDC_FOLLOW_RETURN, IDC_FOLLOW_TAGS, IDC_SYNC_NOW, IDC_SYNC_DECISIONS}) {
+		for (int control : {IDC_FOLLOW_MAIN_LABEL, IDC_FOLLOW_MAIN, IDC_FOLLOW_REFRESH, IDC_FOLLOW_ADDRESS_LABEL, IDC_FOLLOW_ADDRESS, IDC_FOLLOW_RETURN, IDC_FOLLOW_TAGS, IDC_FOLLOW_OPTIONS, IDC_SYNC_NOW, IDC_SYNC_DECISIONS}) {
 			ShowWindow(GetDlgItem(m_window, control), role == settings::Role::follower ? SW_SHOW : SW_HIDE);
 		}
 		EnableWindow(GetDlgItem(m_window, IDC_SYNC_NOW), follower_role::running());
@@ -412,6 +490,7 @@ private:
 	std::string m_sync_status = "\x01";
 	std::string m_autosave_status = "\x01";
 	fb2k::CCoreDarkModeHooks m_dark;
+	MirrorRules m_rules;
 };
 
 class Page : public preferences_page_v3 {

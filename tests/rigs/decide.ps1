@@ -120,6 +120,17 @@ function Close-Decisions($rig) {
     return (Wait-RigUntil { (Get-ListCount $rig $decisions $idClashList) -lt 0 } 5)
 }
 
+function Set-SplitOnEveryEdit($rig) {
+    $id = [uint32]$rig.Process.Id
+    $options = 'Unison: mirror options'
+    if (-not ([RigWindows]::ClickButton($id, 'Preferences', 'Mirror options'))) { return $false }
+    if (-not (Wait-RigUntil { [RigWindows]::FindWindow($id, $options) -ne [IntPtr]::Zero } 10)) { return $false }
+    $unchecked = $true
+    foreach ($control in 1301, 1302, 1303) { $unchecked = [RigWindows]::SetChecked($id, $options, $control, $false) -and $unchecked }
+    $closed = [RigWindows]::ClickButton($id, $options, 'OK') -and (Wait-RigUntil { [RigWindows]::FindWindow($id, $options) -eq [IntPtr]::Zero } 10)
+    return ($unchecked -and $closed)
+}
+
 function Get-FollowerStatus($rig) {
     Assert-Rig (Open-UnisonPage $rig) "$($rig.Name): the Unison page opens"
     $text = Get-PageText $rig $idStatus
@@ -148,7 +159,9 @@ function Test-Pair($definition, [int]$port) {
         Assert-Rig (Wait-RigUntil { (Get-PageText $main $idStatus) -like "Listening on port $port.*" } 30) "listening: '$(Get-PageText $main $idStatus)'"
         [void](Close-UnisonPage $main)
         Assert-Rig (Open-UnisonPage $follower) 'the follower page opens'
-        Assert-Rig ((Set-PageChoice $follower $idRole 2) -and (Set-PageChoice $follower $idMain 0) -and (Set-PageText $follower $idAddress "127.0.0.1:$port") -and (Push-RigApply $follower)) 'follower role applied'
+        Assert-Rig ((Set-PageChoice $follower $idRole 2) -and (Set-PageChoice $follower $idMain 0) -and (Set-PageText $follower $idAddress "127.0.0.1:$port")) 'follower role chosen'
+        Assert-Rig (Set-SplitOnEveryEdit $follower) 'mirror options: moving, removing and adding tracks all split a mirror off, as this scenario tests'
+        Assert-Rig (Push-RigApply $follower) 'follower role applied'
 
         $clashNames = @('Clash A', 'Clash B', 'Clash C')
         Assert-Rig (Wait-Synced $main $follower 60 $clashNames) 'everything without a clash is mirrored'

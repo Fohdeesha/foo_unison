@@ -43,14 +43,16 @@ struct SyncCounts {
 	unsigned adopted = 0;
 	unsigned split = 0;
 	unsigned repaired = 0;
+	unsigned kept = 0;
 
-	bool any() const { return created + updated + renamed + deleted + adopted + split + repaired > 0; }
+	bool any() const { return created + updated + renamed + deleted + adopted + split + repaired + kept > 0; }
 };
 
 struct FollowerSettings {
 	Id main_id;
 	std::vector<std::string> ignore_names;
 	bool deleted_mirrors_return = false;
+	LocalRules rules;
 };
 
 class FollowerEngine {
@@ -76,6 +78,8 @@ public:
 	void resolve_deletions(bool delete_them, const std::vector<Id>& shown);
 	void mirror_again(const Id& id);
 	void verify_all();
+	std::size_t use_leader_order();
+	std::size_t make_exact_copies();
 
 	bool step();
 	bool has_work() const;
@@ -103,7 +107,7 @@ private:
 	enum class Phase { idle, normalize, entries, deletions };
 	enum class SplitResult { clean, split, failed };
 	enum class FirstBackup { not_needed, needed, failed };
-	enum class BackupFor { everything, takeovers, deletions };
+	enum class BackupFor { everything, takeovers, deletions, resets };
 
 	struct PendingBackup {
 		std::uint64_t ticket = 0;
@@ -140,6 +144,13 @@ private:
 		bool prepared = false;
 		ContentDifference planned;
 		std::size_t prepared_count = 0;
+		bool exact = true;
+		std::vector<Entry> target;
+		std::vector<std::uint64_t> target_keys;
+		std::vector<std::uint64_t> leader_keys;
+		LocalChanges local;
+
+		const std::vector<Entry>& wanted() const { return exact ? entries : target; }
 	};
 
 	bool mine(const LocalPlaylist& playlist) const;
@@ -158,7 +169,9 @@ private:
 	void refused(const char* what, const std::string& name);
 	void split_failed(const Id& id);
 
-	SplitResult ensure_split(const Found& found, std::vector<Entry>* current = nullptr);
+	SplitResult ensure_split(const Found& found, std::vector<Entry>* current = nullptr, ContentHash* current_hash = nullptr, std::vector<std::uint64_t>* current_keys = nullptr);
+	bool keep_local_edit(const Found& found, MirrorTag& tag, const std::vector<Entry>& entries, const ContentHash& hash);
+	void reset_step();
 	void apply_step();
 	void split_step();
 	void verify_step();
@@ -214,6 +227,8 @@ private:
 	bool m_hold = false;
 
 	std::vector<Takeover> m_takeovers;
+	std::vector<Id> m_resets;
+	std::map<Id, std::vector<std::uint64_t>> m_shown;
 	FirstBackup m_first_backup = FirstBackup::not_needed;
 	bool m_first_backup_written = false;
 	std::optional<PendingBackup> m_backup;

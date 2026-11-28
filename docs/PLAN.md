@@ -403,6 +403,41 @@ edits). On the timer, for each edited mirror:
 
 The copy is the follower's own playlist from then on. It is never changed or deleted by the component.
 
+Changes kept in the mirror (Jon, 2026-11-27, his request and question-prompt answers): three options, on by default, in the window
+**Mirror options** opens from the page: moving tracks, removing tracks and adding tracks each "does not split it off
+as a local copy". As built:
+
+- Each mirror's tag (version 2, written only when there is something to carry; ordinary mirrors keep version 1, which
+  0.1.0 reads) holds: the follower's own order (a flag), the tracks kept out (a 64-bit key per removed occurrence),
+  the tracks kept in (a key and the key of the leader track it followed, or none for the top), the hash of the
+  playlist as the component last left it, and a "fetch again" flag. A key is a 64-bit hash of the path, eight bytes at a time
+  with MurmurHash3's 64-bit finaliser as the mixer, and of the subsong.
+- In memory the engine keeps, per mirror, the keys of the playlist as it last left it (8 bytes a track), filled when
+  a mirror is checked clean, after each apply, and after a kept change.
+- On the edit timer a changed mirror is compared with that record: counts per key give the removed and added tracks,
+  and a walk of both lists that skips them shows whether the order changed. If each part is allowed by its option,
+  it is recorded in the tag and the mirror stays a mirror; a track removed that had been added here, or added that
+  had been removed here, cancels the earlier record. Otherwise, or with no record (a change made while the component
+  was not running), the mirror is split as above, its local changes cleared; but a mirror whose tracks are then
+  exactly the leader's is not split: its records are cleared and it is an exact copy again.
+- Cost on the main thread: the records touch only the keys they name, and a reorder kept as the follower's own order
+  is merged with one sort of both key lists; the keys of the leader's playlist are worked out once per arrival, those
+  of the mirror come from the check that precedes the merge. Steps under 100 ms are acceptable here (Jon,
+  2026-11-28: "50ms is fine, under 100ms even is fine ... i just dont want the code bloated and complicated and
+  touchy"), so nothing is cached across steps for speed.
+- When the leader's content arrives it is merged: for each key the leader's earlier count is worked out from the
+  playlist and the records; a track the leader adds that was added here, or removes that was removed here, ends that
+  record. Without an own order the result is the leader's order without the kept-out tracks, with each kept-in track
+  after the first occurrence of the track it followed (at the end if that one is gone). With an own order the
+  follower's playlist stays as it is except that tracks the leader removed leave (the last occurrences) and tracks
+  the leader added go right after the track they follow on the leader (Jon: "Next to its neighbours"); a reorder on
+  the leader changes nothing (Jon: "Keep the follower's order").
+- **Use the leader's order** clears the own-order flag on every mirror and asks for the leader's content again.
+  **Make exact copies again** (Jon: "Two buttons") first saves every mirror with changes to one backup ("before making
+  exact copies"), then clears their records and asks for the leader's content again; a mirror whose tracks changed
+  while that backup was being saved is saved again first. It asks for confirmation first, as it removes tracks the
+  user added.
+
 A follower deletes a mirror (`on_playlists_removing` reads the tag before it is gone):
 
 - default: the id goes on the "not wanted here" list with its name; the settings page lists it with a "Mirror again"
@@ -501,6 +536,9 @@ Stored as legacy `cfg_var` objects (target 80), one GUID each; seen to persist o
 | Ignore list, one name per line | Selection, Library Viewer Selection | page |
 | Followed leader: id, name, last address | none | page (list + manual address) |
 | Deleted mirrors come back | off | page |
+| Moving tracks around in a mirror does not split it off as a local copy | on | Mirror options window |
+| Removing tracks from a mirror does not split it off as a local copy | on | Mirror options window |
+| Adding tracks to a mirror does not split it off as a local copy | on | Mirror options window |
 | "Not wanted here" list | empty | decisions window (list + Mirror again) |
 | Read tags of new tracks in the background | on | page |
 | Autosave on | on | page |
@@ -712,6 +750,12 @@ Scenarios:
     over 100 characters, so that one backup path is over 260 characters. Every playlist is in the first backup under
     its expected file name and reads back; a mirror the leader deleted is saved, deleted, and loaded back through
     the real File > Load playlist dialog.
+
+18. Changes kept in mirrors (`tests/rigs/kept.ps1`): a leader on 2.26.3 x64 and followers on 1.6.20 and 2.26.3 x86.
+    On each follower a track is moved in one mirror, removed from another and added to a third; no local copy is
+    made; the leader then adds and reorders, and each follower shows exactly the merged result; the 1.6.20 follower is
+    restarted and keeps everything; both buttons of the Mirror options window are pressed (the second after its
+    question and with a backup); with moving switched off a move splits the mirror off again.
 
 ### 15.3 Two machines
 

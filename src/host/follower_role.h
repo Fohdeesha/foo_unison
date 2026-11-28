@@ -13,6 +13,8 @@ bool running();
 std::string status_text();
 
 void sync_now();
+std::size_t use_leader_order();
+std::size_t make_exact_copies();
 std::vector<Clash> clashes();
 std::vector<PendingDeletion> pending_deletions();
 std::vector<NotWanted> not_wanted();
