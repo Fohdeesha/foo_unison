@@ -1,7 +1,7 @@
 #pragma once
 
 #define UNISON_VERSION_MAJOR 0
-#define UNISON_VERSION_MINOR 1
+#define UNISON_VERSION_MINOR 2
 #define UNISON_VERSION_PATCH 0
 
 #define UNISON_TEXT_OF_(value) #value
