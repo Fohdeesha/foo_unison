@@ -809,6 +809,24 @@ std::map<std::string, Handler> make_handlers() {
 		out += std::string("returned\t") + (result ? "1" : "0") + "\n";
 	};
 
+	handlers["menunames"] = [](const Args&, std::string& out) {
+		pfc::string8 name;
+		for (auto commands : mainmenu_commands::enumerate()) {
+			const t_uint32 count = commands->get_command_count();
+			for (t_uint32 i = 0; i < count; ++i) {
+				commands->get_name(i, name);
+				out += std::string("C\t") + name.get_ptr() + "\t" + pfc::print_guid(commands->get_command(i)).get_ptr() + "\n";
+			}
+		}
+	};
+
+	handlers["mainmenuname"] = [](const Args& args, std::string& out) {
+		GUID command = {};
+		if (!mainmenu_commands::g_find_by_name(arg(args, 0).c_str(), command)) throw std::runtime_error("no main menu command with that name");
+		out += std::string("found\t") + pfc::print_guid(command).get_ptr() + "\n";
+		fb2k::inMainThread([command] { standard_commands::run_main(command); });
+	};
+
 	handlers["recycler"] = [](const Args&, std::string& out) {
 		auto manager = playlist_manager_v3::get();
 		const size_t count = manager->recycler_get_count();

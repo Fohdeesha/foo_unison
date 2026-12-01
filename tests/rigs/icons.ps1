@@ -168,6 +168,51 @@ try {
                 $calls = Invoke-Driver $rig 'menucalls'
                 foreach ($line in $calls) { Note "${label} after the $($target[0]) menu: $($line -replace "`t", ' | ')" }
             }
+            $menuNames = Invoke-Driver $rig 'menunames'
+            foreach ($line in @($menuNames | Where-Object { $_ -match '(?i)playlist' })) { Note "${label} main menu command: $($line -replace "`t", ' | ')" }
+            $opened = $false
+            foreach ($candidate in @('Playlist Manager', 'Playlist manager')) {
+                try {
+                    $found = Invoke-Driver $rig 'mainmenuname' @($candidate)
+                    Note "${label}: main menu command '$candidate': $($found -join ' ' -replace "`t", ' ')"
+                    $opened = $true
+                    break
+                } catch {
+                    Note "${label}: no main menu command '$candidate'"
+                }
+            }
+            $manager = [IntPtr]::Zero
+            if ($opened) {
+                $deadline = (Get-Date).AddSeconds(10)
+                while ((Get-Date) -lt $deadline -and $manager -eq [IntPtr]::Zero) {
+                    $manager = [RigWindows]::FindWindow([uint32]$rig.Process.Id, 'Playlist Manager')
+                    Start-Sleep -Milliseconds 200
+                }
+            }
+            Assert-Rig ($manager -ne [IntPtr]::Zero) "${label}: the Playlist Manager window opened"
+            if ($manager -ne [IntPtr]::Zero) {
+                [IconProbe]::Front($manager)
+                Save-Screen "$label-4-playlist-manager"
+                foreach ($entry in [IconProbe]::Classes($manager)) { Note "${label} playlist manager child: $entry" }
+                $list = [IconProbe]::FirstVisible($manager, 'SysListView32')
+                if ($list -eq [IntPtr]::Zero) { $list = $manager }
+                $listBounds = [IconProbe]::Bounds($list)
+                Note "${label}: playlist manager list at $($listBounds -join ',')"
+                [void](Invoke-Driver $rig 'menucalls')
+                foreach ($row in @(1, 2)) {
+                    $x = $listBounds[0] + 40
+                    $y = $listBounds[1] + 28 + 18 * $row
+                    [IconProbe]::Front($manager)
+                    [IconProbe]::LeftClick($x, $y)
+                    Start-Sleep -Milliseconds 400
+                    [IconProbe]::RightClick($x, $y)
+                    Save-Screen "$label-5-playlist-manager-menu-row-$row"
+                    Close-Menu
+                    $calls = Invoke-Driver $rig 'menucalls'
+                    foreach ($line in $calls) { Note "${label} after the playlist manager menu on row ${row}: $($line -replace "`t", ' | ')" }
+                }
+                [void][RigWindows]::CloseWindow([uint32]$rig.Process.Id, 'Playlist Manager')
+            }
             [void](Invoke-Driver $rig 'probeunlock' @("$locked"))
             $stopped = Stop-Rig $rig
             Assert-Rig $stopped.Clean "$label closed cleanly"
