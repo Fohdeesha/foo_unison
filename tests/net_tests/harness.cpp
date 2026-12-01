@@ -354,6 +354,10 @@ sockaddr_in loopback(std::uint16_t port) {
 	return address;
 }
 
+void start_sockets() {
+	use_sockets();
+}
+
 std::uint16_t closed_tcp_port() {
 	use_sockets();
 	const SOCKET probe = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);

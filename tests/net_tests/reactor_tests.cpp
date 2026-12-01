@@ -62,6 +62,25 @@ TEST(reactor_runs_commands_in_order_on_its_own_thread) {
 	CHECK(!bench.reactor.running());
 }
 
+TEST(reactor_drops_a_command_given_while_it_is_stopped) {
+	LIMIT(30);
+	MainQueue queue;
+	Reactor reactor(queue.poster());
+	std::string error;
+	CHECK(reactor.start(error));
+	CHECK(reactor.stop(3000));
+	const auto held = std::make_shared<int>(0);
+	reactor.run([held] { ++*held; });
+	CHECK(held.use_count() == 1);
+	CHECK(reactor.start(error));
+	bool reached = false;
+	CHECK(reactor.run_and_wait([&reached] { reached = true; }, 3000));
+	CHECK(reached);
+	CHECK_EQ(*held, 0);
+	CHECK(reactor.stop(3000));
+	CHECK(held.use_count() == 1);
+}
+
 TEST(reactor_starts_and_stops_many_times) {
 	LIMIT(120);
 	MainQueue queue;

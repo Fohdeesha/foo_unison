@@ -467,6 +467,7 @@ TEST(net_follower_notices_a_leader_that_closes_with_much_left_unread) {
 	for (const std::size_t reads : {std::size_t{16}, std::size_t{1}}) {
 		for (int round = 0; round < 3; ++round) {
 			Bench bench;
+			harness::start_sockets();
 			const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 			sockaddr_in address = harness::loopback(0);
 			CHECK(bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
@@ -830,6 +831,20 @@ TEST(net_objects_can_be_destroyed_inside_their_own_callbacks) {
 
 TEST(net_thread_may_stop_before_the_objects_that_use_it) {
 	LIMIT(60);
+	{
+		Bench warm;
+		Station station(warm.queue, warm.reactor, harness::server_config());
+		station.add("Warm", support::sample_entries(10, 1));
+		station.publish();
+		CHECK(station.open());
+		Follower follower(warm.queue, warm.reactor, harness::client_config("Warm"));
+		follower.connect(station.tcp_port);
+		CHECK(warm.queue.pump_until([&] { return !follower.manifests.empty(); }, 5000));
+		Finder finder(warm.reactor, windows_platform());
+		finder.query(station.udp_port, [](std::vector<FoundMain>, std::string) {}, 200, {"127.0.0.1"});
+		warm.queue.pump_for(400);
+		CHECK(warm.reactor.stop(3000));
+	}
 	Bench bench;
 	const DWORD handles_before = harness::handle_count();
 	ServerConfig same_ports = harness::server_config();

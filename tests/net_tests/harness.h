@@ -138,6 +138,7 @@ struct Follower {
 };
 
 sockaddr_in loopback(std::uint16_t port);
+void start_sockets();
 std::uint16_t closed_tcp_port();
 SOCKET raw_connect(std::uint16_t port);
 SOCKET raw_connect_from(std::uint16_t port, const char* source);

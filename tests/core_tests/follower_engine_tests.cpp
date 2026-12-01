@@ -1478,6 +1478,29 @@ TEST(follower_keeps_mirrors_whose_backup_failed_and_deletes_them_later_without_a
 	expect_in_step(world);
 }
 
+TEST(follower_keeps_mirrors_whose_backup_failed_and_deletes_them_later_without_asking_again_after_small_rounds) {
+	World world;
+	sync(world, 40);
+	world.follower_side.fail_backups = true;
+	world.main_side.playlists.erase(world.main_side.playlists.begin(), world.main_side.playlists.begin() + 3);
+	world.main_structure_changed();
+	world.settle();
+	CHECK_EQ(world.counts.deleted, 0u);
+	CHECK(world.follower_engine.pending_deletions().empty());
+	CHECK(world.follower_engine.backup_failing());
+	world.main_side.playlists.erase(world.main_side.playlists.begin(), world.main_side.playlists.begin() + 3);
+	world.main_structure_changed();
+	world.settle();
+	CHECK(world.follower_engine.pending_deletions().empty());
+	world.follower_side.fail_backups = false;
+	world.follower_engine.retry_timer_fired();
+	world.settle();
+	CHECK(world.follower_engine.pending_deletions().empty());
+	CHECK_EQ(world.counts.deleted, 6u);
+	CHECK(!world.follower_engine.backup_failing());
+	expect_in_step(world);
+}
+
 TEST(follower_saves_its_own_playlists_before_taking_them_over) {
 	World world;
 	world.follower_side.playlists.push_back(own("Same", tracks(6, 2)));

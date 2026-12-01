@@ -42,11 +42,11 @@ $cases = @(
     },
     @{
         suite = 'net'
-        name = 'commands given while the thread is stopped run at the next start'
+        name = 'a command given while the thread is stopped is kept until the next start'
         file = 'src\net\reactor.cpp'
         find = "$tab${tab}if (!m_accepting) return;"
         replace = ''
-        filter = 'net_thread_may_stop_before_the_objects_that_use_it'
+        filter = 'reactor_drops_a_command_given_while_it_is_stopped'
     },
     @{
         suite = 'net'

@@ -208,6 +208,7 @@ TEST(messages_manifest_is_checked) {
 	claims_two.raw(support::hash_of(2).view());
 	claims_two.u32(5);
 	claims_two.raw(Id().view());
+	claims_two.u8(0);
 	claims_two.u16(1);
 	claims_two.text("a");
 	CHECK(!decode_message(5, claims_two.bytes()).has_value());
@@ -217,27 +218,30 @@ TEST(messages_manifest_is_checked) {
 	const Frame frame = frame_of(zero_id);
 	CHECK(!decode_message(frame.type, frame.payload).has_value());
 
-	ByteWriter long_name;
-	long_name.u64(1);
-	long_name.u32(1);
-	long_name.raw(support::id_of(1).view());
-	long_name.raw(support::hash_of(2).view());
-	long_name.u32(5);
-	long_name.raw(Id().view());
-	long_name.u16(static_cast<std::uint16_t>(kMaxNameBytes + 1));
-	long_name.text(std::string(kMaxNameBytes + 1, 'n'));
-	CHECK(!decode_message(5, long_name.bytes()).has_value());
-
-	ByteWriter zero_byte_name;
-	zero_byte_name.u64(1);
-	zero_byte_name.u32(1);
-	zero_byte_name.raw(support::id_of(1).view());
-	zero_byte_name.raw(support::hash_of(2).view());
-	zero_byte_name.u32(5);
-	zero_byte_name.raw(Id().view());
-	zero_byte_name.u16(3);
-	zero_byte_name.text(std::string_view("a\0b", 3));
-	CHECK(!decode_message(5, zero_byte_name.bytes()).has_value());
+	const auto one_entry_named = [](std::uint16_t size, std::string_view name) {
+		ByteWriter writer;
+		writer.u64(1);
+		writer.u32(1);
+		writer.raw(support::id_of(1).view());
+		writer.raw(support::hash_of(2).view());
+		writer.u32(5);
+		writer.raw(Id().view());
+		writer.u8(0);
+		writer.u16(size);
+		writer.text(name);
+		return decode_message(5, writer.bytes());
+	};
+	const std::string longest(kMaxNameBytes, 'n');
+	const auto at_limit = one_entry_named(static_cast<std::uint16_t>(longest.size()), longest);
+	CHECK(at_limit.has_value());
+	if (at_limit) {
+		const auto* manifest = std::get_if<Manifest>(&*at_limit);
+		CHECK(manifest != nullptr && manifest->entries.size() == 1 && manifest->entries[0].name == longest);
+	}
+	const std::string too_long(kMaxNameBytes + 1, 'n');
+	CHECK(!one_entry_named(static_cast<std::uint16_t>(too_long.size()), too_long).has_value());
+	CHECK(one_entry_named(3, std::string_view("a_b", 3)).has_value());
+	CHECK(!one_entry_named(3, std::string_view("a\0b", 3)).has_value());
 }
 
 TEST(frame_reader_byte_by_byte_and_many_at_once) {
