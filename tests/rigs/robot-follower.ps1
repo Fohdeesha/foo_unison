@@ -93,10 +93,10 @@ try {
     Note "this foobar2000 holds $($before.Count) playlists, $(@($before | Where-Object { $_.Mirror }).Count) of them tagged as mirrors"
     Assert-Rig (@($own | Where-Object { $_.Name -ceq $ClashName }).Count -ge 1) "a playlist of its own is named '$ClashName'"
     $existingFollowing = (Get-BackupFolders 'before following').Count
-    [void](Invoke-Driver $rig 'stall' @('start'))
 
     Write-Rig '---- Follower of the leader on the build VM'
     Assert-Rig (Open-UnisonPage $rig) 'the Unison page opens'
+    [void](Invoke-Driver $rig 'stall' @('start'))
     $done = Set-PageChoice $rig $idRole 2
     Start-Sleep -Seconds 3
     $found = Get-PageChoiceCount $rig $idMain
@@ -134,18 +134,22 @@ try {
     Assert-Rig (Wait-Until { -not (Get-Mirror $rig 'Unison B') } 180) 'the mirror the leader deleted is gone'
     Assert-Rig (Wait-Until { (Get-BackupFolders 'before deleting mirrors').Count -ge 1 } 30) 'it was saved to a backup before it went'
 
+    $first = (Invoke-Driver $rig 'stall' @('read'))[0] -replace "`t", ' '
+    Note "longest pause of the main thread from Apply through the first sync, the backups, the kept removal and the deleted mirror: $first"
+
     Write-Rig '---- closed and started again'
     $stopped = Stop-Rig $rig
     Assert-Rig $stopped.Clean "foobar2000 closes cleanly ($($stopped.Milliseconds) ms)"
     Assert-Rig ((Start-Rig $rig) -ge 0) 'started again'
     Assert-Rig (Open-UnisonPage $rig) 'the page opens'
+    [void](Invoke-Driver $rig 'stall' @('start'))
     Assert-Rig (Wait-Until { (Get-PageText $rig $idStatus) -like '*Connected to *' } 60) "connected again: '$(Get-PageText $rig $idStatus)'"
     Start-Sleep -Seconds 5
     $m = Get-Mirror $rig 'Unison A'
     Assert-Rig ($m -and $m.Count -eq 10 -and -not $m.Entries.Contains($removed)) 'the kept removal survived the restart'
     Assert-Rig ((Get-BackupFolders 'before following').Count -eq $existingFollowing + 1) 'no second "before following" backup after the restart'
     $stall = (Invoke-Driver $rig 'stall' @('read'))[0] -replace "`t", ' '
-    Note "main thread since the start: $stall"
+    Note "longest pause of the main thread after the restart, while it connected again and checked every mirror: $stall"
     foreach ($line in (Invoke-Driver $rig 'console' @())) { if ($line -match 'Unison') { Note "console: $line" } }
     Assert-Rig ((Set-PageChoice $rig $idRole 0) -and (Push-RigApply $rig)) 'Off applied'
     Assert-Rig (Close-UnisonPage $rig) 'the page closes'

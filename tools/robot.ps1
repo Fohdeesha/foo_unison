@@ -23,7 +23,8 @@ $results = Join-Path $root 'build\vm\robot'
 $vm = "jon@$VmHost"
 $robot = "jon@$RobotHost"
 $sshOptions = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'LogLevel=ERROR')
-$busyPrograms = @('Arena', 'Avenue', 'Resolume', 'RobotStudio', 'Liberation', 'Roon')
+$busyPrograms = @('Arena', 'Avenue', 'Resolume', 'RobotStudio', 'Liberation')
+$quietMinutes = 10
 $held = @()
 $failed = $false
 $backedUp = $false
@@ -119,6 +120,12 @@ if ($process) {
 Set-Content -Path 'C:\work\foo_unison-robot\close.txt' -Value $result
 '@
 
+$idleScript = @'
+$code = '[StructLayout(LayoutKind.Sequential)] struct Info { public uint Size; public uint Time; } [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Info info); public static long Seconds() { var info = new Info(); info.Size = 8; if (!GetLastInputInfo(ref info)) return -1; return (long)(unchecked((uint)Environment.TickCount - info.Time) / 1000); }'
+Add-Type -MemberDefinition $code -Name IdleProbe -Namespace UnisonRobot
+Set-Content -Path 'C:\work\foo_unison-robot\idle.txt' -Value ([UnisonRobot.IdleProbe]::Seconds())
+'@
+
 $startScript = @'
 Start-Process 'C:\Program Files (x86)\foobar2000\foobar2000.exe' -WorkingDirectory 'C:\Program Files (x86)\foobar2000'
 Start-Sleep -Seconds 5
@@ -130,6 +137,12 @@ try {
     $running = @((Get-Remote $robot '(Get-Process | Where-Object { $_.SessionId -ne 0 } | Select-Object -ExpandProperty Name | Sort-Object -Unique) -join '';''') -join '' -split ';')
     $busy = @($running | Where-Object { $name = $_; @($busyPrograms | Where-Object { $name -like "$_*" }).Count -gt 0 })
     if ($busy.Count -gt 0) { throw "robot-pc is in use ($($busy -join ', ') running); nothing was changed there" }
+    $playing = (Get-Remote $robot '$a = (Get-Process RAATServer -ErrorAction SilentlyContinue | Measure-Object CPU -Sum).Sum; Start-Sleep -Seconds 5; $b = (Get-Process RAATServer -ErrorAction SilentlyContinue | Measure-Object CPU -Sum).Sum; [math]::Round([double]$b - [double]$a, 2)') -join ''
+    if ([double]$playing -gt 0.5) { throw "Roon is playing on robot-pc (its audio engine used $playing s of processor time in 5 s); nothing was changed there" }
+    [void](Get-Remote $robot "if (Test-Path $far) { throw 'a folder $far is already there' }; foreach (`$folder in 'tests\rigs', 'tools', 'bin', 'results') { New-Item -ItemType Directory -Force (Join-Path '$far' `$folder) | Out-Null }; 'ok'")
+    $idle = [long]((Invoke-ConsoleTask 'idle' $idleScript) -join '')
+    if ($idle -lt 0 -or $idle -lt $quietMinutes * 60) { throw "robot-pc was used $idle s ago (keyboard or mouse); nothing was changed there" }
+    Write-Step ("robot-pc: no keyboard or mouse input for {0:N1} hours, Roon not playing" -f ($idle / 3600))
     $wasRunning = $running -contains 'foobar2000'
     Write-Step "robot-pc runs none of: $($busyPrograms -join ', '); its foobar2000 is $(if ($wasRunning) { 'running' } else { 'not running' })"
     if ($wasRunning -and -not $AllowRunningFoobar) { throw 'robot-pc''s foobar2000 is running; pass -AllowRunningFoobar to close it for the test (Jon''s word needed)' }
@@ -151,7 +164,6 @@ try {
     }
 
     Write-Step 'preparing robot-pc'
-    [void](Get-Remote $robot "if (Test-Path $far) { throw 'a folder $far is already there' }; foreach (`$folder in 'tests\rigs', 'tools', 'bin', 'results') { New-Item -ItemType Directory -Force (Join-Path '$far' `$folder) | Out-Null }; 'ok'")
     foreach ($file in 'Rig.psm1', 'robot-leader.ps1', 'robot-follower.ps1') { Send-Text $robot (Join-Path $root "tests\rigs\$file") "$farUnix/tests/rigs/$file" }
     Send-Text $robot (Join-Path $root 'tools\desktop-task.ps1') "$farUnix/tools/desktop-task.ps1"
     foreach ($file in 'Rig.psm1', 'robot-vm.ps1') { Send-Text $vm (Join-Path $root "tests\rigs\$file") "$nearUnix/tests/rigs/$file" }
@@ -173,7 +185,7 @@ try {
     [IO.File]::WriteAllLines((Join-Path $env:TEMP 'robot-profile-before.txt'), [string[]]$before)
     [void](Get-Remote $robot "robocopy (Join-Path `$env:APPDATA 'foobar2000') $far\profile-before /MIR /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null; if (`$LASTEXITCODE -ge 8) { throw 'robocopy failed' }; 'ok'")
     $backedUp = $true
-    $copied = @(Get-Remote $robot "Get-ChildItem $far\profile-before -Recurse -File -Force | Measure-Object -Property Length -Sum | ForEach-Object { `"`$(`$_.Count) files, `$(`$_.Sum) bytes`" }")
+    $copied = @(Get-Remote $robot "Get-ChildItem $far\profile-before -Recurse -File -Force | Measure-Object -Property Length -Sum | ForEach-Object { [string]`$_.Count + ' files, ' + [string]`$_.Sum + ' bytes' }")
     Write-Step "profile copied: $($copied -join ' '); $($before.Count) files listed with their SHA-256"
 
     if (Test-Path $results) { Remove-Item $results -Recurse -Force }
@@ -215,13 +227,20 @@ try {
     Write-Host $_.ScriptStackTrace
 } finally {
     try {
-        [void](Get-Remote $robot "Unregister-ScheduledTask -TaskName foo_unison-robot* -Confirm:`$false -ErrorAction SilentlyContinue; 'ok'")
-        if ($backedUp) {
-            $left = @(Get-Remote $robot "Get-Process foobar2000 -ErrorAction SilentlyContinue | ForEach-Object { `$_.Path }")
-            if ($left.Count -gt 0) {
-                Write-Step "foobar2000 still running on robot-pc ($($left -join ', ')): ended before the profile is put back"
-                [void](Get-Remote $robot "Get-Process foobar2000 -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 2; 'ok'")
-            }
+        [void](Get-Remote $robot "Unregister-ScheduledTask -TaskName foo_unison-* -Confirm:`$false -ErrorAction SilentlyContinue; exit 0")
+    } catch {
+        $failed = $true
+        Write-Host "removing the scheduled tasks on robot-pc failed: $($_.Exception.Message)"
+    }
+    if ($backedUp) {
+        try {
+            $left = @(Get-Remote $robot "`$found = @(Get-Process foobar2000 -ErrorAction SilentlyContinue); foreach (`$process in `$found) { `$process.Path }; `$found | Stop-Process -Force -ErrorAction SilentlyContinue; if (`$found.Count -gt 0) { Start-Sleep -Seconds 2 }; exit 0")
+            if ($left.Count -gt 0) { Write-Step "foobar2000 was still running on robot-pc ($($left -join ', ')): ended before the profile is put back" }
+        } catch {
+            $failed = $true
+            Write-Host "ending a leftover foobar2000 on robot-pc failed: $($_.Exception.Message)"
+        }
+        try {
             Write-Step 'putting robot-pc''s profile back'
             [void](Get-Remote $robot "robocopy $far\profile-before (Join-Path `$env:APPDATA 'foobar2000') /MIR /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null; if (`$LASTEXITCODE -ge 8) { throw 'robocopy failed' }; 'ok'")
             $after = @(Get-ProfileState)
@@ -236,16 +255,26 @@ try {
                 $difference | Select-Object -First 20 | ForEach-Object { Write-Host "    $($_.SideIndicator) $($_.InputObject)" }
             }
             Remove-Item (Join-Path $env:TEMP 'robot-profile-before.txt') -Force -ErrorAction SilentlyContinue
+        } catch {
+            $failed = $true
+            Write-Host "PUTTING ROBOT-PC BACK FAILED: $($_.Exception.Message); the copy stays in $far\profile-before"
         }
-        if ($wasRunning) {
+    }
+    if ($wasRunning) {
+        try {
             $started = (Invoke-ConsoleTask 'start' $startScript) -join ' '
             Write-Step "robot-pc's foobar2000 started again: $started"
+        } catch {
+            $failed = $true
+            Write-Host "STARTING ROBOT-PC'S FOOBAR2000 AGAIN FAILED: $($_.Exception.Message)"
         }
+    }
+    try {
         $left = (Get-Remote $robot "if (Test-Path $far\profile-before) { 'profile copy kept' } else { if (Test-Path $far) { Remove-Item $far -Recurse -Force }; 'folder left: ' + (Test-Path $far) }") -join ' '
         Write-Step "robot-pc cleaned up ($left)"
     } catch {
         $failed = $true
-        Write-Host "PUTTING ROBOT-PC BACK FAILED: $($_.Exception.Message)"
+        Write-Host "cleaning up robot-pc failed: $($_.Exception.Message)"
     }
     Exit-Locks
 }

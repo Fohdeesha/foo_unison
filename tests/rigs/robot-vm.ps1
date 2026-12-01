@@ -136,7 +136,8 @@ try {
             }
             $all_lists = Get-Everything $follower
             Assert-Rig (@($all_lists | Where-Object { $_.Name -like 'Unison test*' }).Count -eq 0) "$($follower.Name): the deleted test playlist is gone"
-            Assert-Rig (@($all_lists | Where-Object { -not $_.Mirror -and $ignored -notcontains $_.Name.ToLowerInvariant() -and $_.Name -ne 'Default' }).Count -eq 0) "$($follower.Name): no playlist beside the mirrors"
+            $beside = @($all_lists | Where-Object { -not $_.Mirror -and $ignored -notcontains $_.Name.ToLowerInvariant() -and $_.Name -cne 'Default' -and $_.Name -cne 'Default Playlist' })
+            Assert-Rig ($beside.Count -eq 0) "$($follower.Name): no playlist beside the mirrors and the install's own default playlist ($(@($beside | ForEach-Object { "'$($_.Name)' $($_.Entries.Count) tracks" }) -join ', '))"
             Assert-Rig ((Get-Signature (Get-Mirrors $follower)) -ceq $wanted) "$($follower.Name): still exactly the leader's playlists"
         }
     } else {
