@@ -37,9 +37,13 @@ std::string spelled(const std::vector<Entry>& entries) {
 	return text;
 }
 
+void edit(LocalChanges& local, std::initializer_list<const char*> shown, std::initializer_list<const char*> now) {
+	absorb(local, compare_with_shown(keys(shown), keys(now), local), keys(shown), keys(now));
+}
+
 LocalChanges after_edit(std::initializer_list<const char*> shown, std::initializer_list<const char*> now) {
 	LocalChanges local;
-	absorb(local, compare_with_shown(keys(shown), keys(now)), keys(now));
+	edit(local, shown, now);
 	return local;
 }
 
@@ -97,7 +101,7 @@ TEST(the_rules_decide_which_local_edits_are_kept) {
 TEST(absorbing_an_edit_records_what_stays_out_and_in) {
 	const LocalChanges removed = after_edit({"a", "b", "c"}, {"a", "c"});
 	CHECK(!removed.own_order);
-	CHECK(removed.kept_out == std::vector<std::uint64_t>{key("b")});
+	CHECK((removed.kept_out == std::vector<KeptOut>{KeptOut{key("b"), key("a"), false}}));
 	CHECK(removed.kept_in.empty());
 	const LocalChanges added = after_edit({"a", "b"}, {"a", "x", "y", "b"});
 	const std::vector<KeptIn> placed = {KeptIn{key("x"), key("a")}, KeptIn{key("y"), key("a")}};
@@ -108,10 +112,10 @@ TEST(absorbing_an_edit_records_what_stays_out_and_in) {
 	const LocalChanges moved = after_edit({"a", "b", "c"}, {"b", "a", "c"});
 	CHECK(moved.own_order);
 	LocalChanges local = after_edit({"a", "b", "c"}, {"a", "c"});
-	absorb(local, compare_with_shown(keys({"a", "c"}), keys({"a", "b", "c"})), keys({"a", "b", "c"}));
+	edit(local, {"a", "c"}, {"a", "b", "c"});
 	CHECK(local.empty());
 	LocalChanges own = after_edit({"a", "b"}, {"a", "x", "b"});
-	absorb(own, compare_with_shown(keys({"a", "x", "b"}), keys({"a", "b"})), keys({"a", "b"}));
+	edit(own, {"a", "x", "b"}, {"a", "b"});
 	CHECK(own.empty());
 }
 
@@ -126,7 +130,7 @@ TEST(a_removed_track_stays_out_while_the_leader_changes) {
 	LocalChanges local = after_edit({"a", "b", "c"}, {"a", "c"});
 	const std::vector<Entry> result = merge_with_leader(tracks({"a", "c"}), tracks({"a", "b", "c", "d"}), local);
 	CHECK_EQ(spelled(result), std::string("a c d"));
-	CHECK(local.kept_out == std::vector<std::uint64_t>{key("b")});
+	CHECK((local.kept_out == std::vector<KeptOut>{KeptOut{key("b"), key("a"), false}}));
 	const std::vector<Entry> later = merge_with_leader(result, tracks({"a", "c", "d"}), local);
 	CHECK_EQ(spelled(later), std::string("a c d"));
 	CHECK(local.kept_out.empty());
@@ -145,11 +149,58 @@ TEST(an_added_track_stays_next_to_its_neighbour_in_the_leaders_order) {
 	CHECK_EQ(spelled(first), std::string("x z a b"));
 }
 
-TEST(a_track_added_here_and_on_the_leader_is_there_once) {
+TEST(a_track_added_here_and_on_the_leader_is_there_once_and_stays_when_the_leader_drops_it) {
 	LocalChanges local = after_edit({"a", "b"}, {"a", "x", "b"});
 	const std::vector<Entry> result = merge_with_leader(tracks({"a", "x", "b"}), tracks({"a", "b", "x"}), local);
-	CHECK_EQ(spelled(result), std::string("a b x"));
+	CHECK_EQ(spelled(result), std::string("a x b"));
+	CHECK(local.kept_in.size() == 1);
+	CHECK((local.kept_out == std::vector<KeptOut>{KeptOut{key("x"), 0, true}}));
+	const std::vector<Entry> steady = merge_with_leader(result, tracks({"a", "b", "x"}), local);
+	CHECK_EQ(spelled(steady), std::string("a x b"));
+	const std::vector<Entry> dropped = merge_with_leader(steady, tracks({"a", "b"}), local);
+	CHECK_EQ(spelled(dropped), std::string("a x b"));
+	CHECK(local.kept_out.empty());
+	CHECK(local.kept_in.size() == 1);
+	edit(local, {"a", "x", "b"}, {"a", "b"});
+	CHECK(local.empty());
+}
+
+TEST(removing_a_track_added_here_that_also_came_from_the_leader_keeps_it_out) {
+	LocalChanges local = after_edit({"a", "b"}, {"a", "x", "b"});
+	const std::vector<Entry> result = merge_with_leader(tracks({"a", "x", "b"}), tracks({"a", "b", "x"}), local);
+	CHECK_EQ(spelled(result), std::string("a x b"));
+	edit(local, {"a", "x", "b"}, {"a", "b"});
 	CHECK(local.kept_in.empty());
+	CHECK(local.kept_out.size() == 1);
+	const std::vector<Entry> later = merge_with_leader(tracks({"a", "b"}), tracks({"a", "b", "x", "c"}), local);
+	CHECK_EQ(spelled(later), std::string("a b c"));
+}
+
+TEST(the_later_of_two_equal_tracks_stays_out_where_it_was_removed) {
+	LocalChanges local = after_edit({"a", "b", "a"}, {"a", "b"});
+	CHECK((local.kept_out == std::vector<KeptOut>{KeptOut{key("a"), key("b"), false}}));
+	const std::vector<Entry> result = merge_with_leader(tracks({"a", "b"}), tracks({"a", "b", "a", "c"}), local);
+	CHECK_EQ(spelled(result), std::string("a b c"));
+	LocalChanges first = after_edit({"a", "b", "a"}, {"b", "a"});
+	const std::vector<Entry> other = merge_with_leader(tracks({"b", "a"}), tracks({"a", "b", "a", "c"}), first);
+	CHECK_EQ(spelled(other), std::string("b a c"));
+}
+
+TEST(a_track_removed_and_added_back_elsewhere_is_a_move) {
+	LocalChanges local = after_edit({"a", "b", "c"}, {"a", "c"});
+	const LocalEdit moved = compare_with_shown(keys({"a", "c"}), keys({"a", "c", "b"}), local);
+	CHECK(moved.reordered);
+	CHECK(!allowed(moved, LocalRules{false, true, true}));
+	edit(local, {"a", "c"}, {"a", "c", "b"});
+	CHECK(local.own_order);
+	CHECK(local.kept_out.empty() && local.kept_in.empty());
+	const std::vector<Entry> result = merge_with_leader(tracks({"a", "c", "b"}), tracks({"a", "b", "c", "d"}), local);
+	CHECK_EQ(spelled(result), std::string("a c d b"));
+	LocalChanges undone = after_edit({"a", "b", "c"}, {"a", "c"});
+	const LocalEdit back = compare_with_shown(keys({"a", "c"}), keys({"a", "b", "c"}), undone);
+	CHECK(!back.reordered);
+	edit(undone, {"a", "c"}, {"a", "b", "c"});
+	CHECK(undone.empty());
 }
 
 TEST(an_own_order_is_kept_while_tracks_come_and_go) {
@@ -168,7 +219,7 @@ TEST(an_own_order_is_kept_while_tracks_come_and_go) {
 TEST(an_own_order_with_removed_and_added_tracks_survives_a_leader_update) {
 	LocalChanges local = after_edit({"a", "b", "c", "d"}, {"x", "d", "a", "c"});
 	CHECK(local.own_order);
-	CHECK(local.kept_out == std::vector<std::uint64_t>{key("b")});
+	CHECK(local.kept_out.size() == 1 && local.kept_out[0].key == key("b"));
 	CHECK(local.kept_in.size() == 1);
 	const std::vector<Entry> result = merge_with_leader(tracks({"x", "d", "a", "c"}), tracks({"a", "b", "c", "d", "e"}), local);
 	CHECK_EQ(spelled(result), std::string("x d e a c"));
@@ -198,4 +249,72 @@ TEST(tags_carry_local_changes_and_plain_mirrors_keep_the_old_format) {
 	Bytes extra = new_format;
 	extra.push_back(0);
 	CHECK(!decode_tag(extra).has_value());
+	MirrorTag anchored = plain;
+	anchored.local = after_edit({"a", "b", "c"}, {"a", "c"});
+	anchored.local.kept_out.push_back(KeptOut{key("x"), 0, true});
+	const Bytes third = encode_tag(anchored);
+	CHECK_EQ(static_cast<int>(third[0]), 3);
+	const auto third_back = decode_tag(third);
+	CHECK(third_back.has_value());
+	if (third_back) CHECK(*third_back == anchored);
+	Bytes bad_flag = third;
+	const std::size_t first_flag = third.size() - 4 - 17 - 1;
+	CHECK_EQ(static_cast<int>(bad_flag[first_flag]), 0);
+	bad_flag[first_flag] = 2;
+	CHECK(!decode_tag(bad_flag).has_value());
+}
+
+TEST(a_track_the_leader_adds_twice_shows_both_copies_beside_one_added_here) {
+	LocalChanges local = after_edit({"a", "b"}, {"a", "b", "y"});
+	const std::vector<Entry> once = merge_with_leader(tracks({"a", "b", "y"}), tracks({"a", "b", "y"}), local);
+	CHECK_EQ(spelled(once), std::string("a b y"));
+	const std::vector<Entry> twice = merge_with_leader(once, tracks({"a", "b", "y", "c", "y"}), local);
+	CHECK_EQ(spelled(twice), std::string("a b y c y"));
+	const std::vector<Entry> again = merge_with_leader(twice, tracks({"a", "b", "y", "c", "y"}), local);
+	CHECK_EQ(spelled(again), std::string("a b y c y"));
+}
+
+TEST(putting_back_a_track_removed_before_positions_were_kept_is_an_undo) {
+	LocalChanges local;
+	local.kept_out.push_back(KeptOut{key("b"), 0, false});
+	const LocalEdit back = compare_with_shown(keys({"a", "c"}), keys({"a", "b", "c"}), local);
+	CHECK(!back.reordered);
+	CHECK(allowed(back, LocalRules{false, true, true}));
+	edit(local, {"a", "c"}, {"a", "b", "c"});
+	CHECK(local.empty());
+}
+
+TEST(undoing_two_removals_at_once_or_one_of_two_is_an_undo) {
+	LocalChanges two = after_edit({"a", "b", "c", "d"}, {"a", "c", "d"});
+	edit(two, {"a", "c", "d"}, {"a", "d"});
+	const LocalEdit both = compare_with_shown(keys({"a", "d"}), keys({"a", "b", "c", "d"}), two);
+	CHECK(!both.reordered);
+	edit(two, {"a", "d"}, {"a", "b", "c", "d"});
+	CHECK(two.empty());
+	LocalChanges one = after_edit({"a", "b", "c", "d"}, {"a", "d"});
+	const LocalEdit back = compare_with_shown(keys({"a", "d"}), keys({"a", "c", "d"}), one);
+	CHECK(!back.reordered);
+	edit(one, {"a", "d"}, {"a", "c", "d"});
+	CHECK(!one.own_order);
+	CHECK(one.kept_out.size() == 1 && one.kept_out[0].key == key("b"));
+}
+
+TEST(removing_and_putting_back_a_track_added_here_that_the_leader_also_has_keeps_it) {
+	LocalChanges local = after_edit({"a", "b"}, {"a", "b", "y"});
+	const std::vector<Entry> merged = merge_with_leader(tracks({"a", "b", "y"}), tracks({"a", "y", "b"}), local);
+	CHECK_EQ(spelled(merged), std::string("a b y"));
+	edit(local, {"a", "b", "y"}, {"a", "b"});
+	edit(local, {"a", "b"}, {"a", "b", "y"});
+	CHECK(!local.own_order);
+	const std::vector<Entry> dropped = merge_with_leader(tracks({"a", "b", "y"}), tracks({"a", "b"}), local);
+	CHECK_EQ(spelled(dropped), std::string("a b y"));
+}
+
+TEST(an_undo_needs_no_adding_option) {
+	LocalChanges local = after_edit({"a", "b", "c"}, {"a", "c"});
+	const LocalEdit back = compare_with_shown(keys({"a", "c"}), keys({"a", "b", "c"}), local);
+	CHECK_EQ(back.cancels, std::size_t{1});
+	CHECK(allowed(back, LocalRules{true, true, false}));
+	const LocalEdit fresh = compare_with_shown(keys({"a", "c"}), keys({"a", "x", "c"}), local);
+	CHECK(!allowed(fresh, LocalRules{true, true, false}));
 }

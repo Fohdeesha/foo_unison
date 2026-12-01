@@ -24,6 +24,7 @@ class MainSide : public unison::MainHost {
 public:
 	std::vector<MainList> playlists;
 	bool refuse_ids = false;
+	bool lose_ids = false;
 	int id_writes = 0;
 	int entry_reads = 0;
 
@@ -73,6 +74,8 @@ public:
 	bool refuse_replace = false;
 	bool refuse_prepare = false;
 	bool refuse_tag = false;
+	int refuse_tags_from = 1 << 30;
+	std::function<void(std::size_t)> after_entries;
 	bool break_replace = false;
 	bool allow_user_playlist_changes = false;
 	bool refuse_backups = false;
@@ -128,7 +131,7 @@ struct World {
 	unison::Platform& platform;
 	std::uint64_t now = 1000;
 	std::uint64_t engine_clock = 0;
-	std::uint64_t engine_clock_step = 660000;
+	std::uint64_t engine_clock_step = 1000;
 	unison::Id main_id;
 	MainSide main_side;
 	unison::MainEngine main_engine;

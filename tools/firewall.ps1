@@ -126,7 +126,7 @@ try {
             'on-prompt' { [void](Invoke-Firewall 'on') }
             'on-allowed' {
                 [void](Invoke-Firewall 'on')
-                $programs = @(foreach ($version in '1.6.20', '2.26.3-x64') { foreach ($role in 'main', 'follower') { "$remote\rigs\fw-on-allowed-$version-$role\foobar2000.exe" } }) -join ';'
+                $programs = @(foreach ($version in '1.6.20', '2.26.3-x64', '2.26.3-x86') { foreach ($role in 'main', 'follower') { "$remote\rigs\fw-on-allowed-$version-$role\foobar2000.exe" } }) -join ';'
                 [void](Invoke-Firewall 'allow' $programs)
             }
             'on-silent' { [void](Invoke-Firewall 'on-silent') }

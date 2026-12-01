@@ -110,22 +110,23 @@ public:
 
 private:
 	enum class Phase { idle, normalize, entries, deletions };
-	enum class SplitResult { clean, split, failed };
+	enum class SplitResult { clean, split, failed, deferred };
 	enum class FirstBackup { not_needed, needed, failed };
 	enum class BackupFor { everything, takeovers, deletions, resets };
-
-	struct PendingBackup {
-		std::uint64_t ticket = 0;
-		BackupFor purpose = BackupFor::everything;
-		std::vector<Id> ids;
-		std::vector<ContentHash> hashes;
-	};
 
 	struct SavedContent {
 		Id id;
 		std::string name;
 		ContentHash hash;
 		friend bool operator==(const SavedContent&, const SavedContent&) = default;
+	};
+
+	struct PendingBackup {
+		std::uint64_t ticket = 0;
+		BackupFor purpose = BackupFor::everything;
+		std::vector<Id> ids;
+		std::vector<ContentHash> hashes;
+		std::vector<SavedContent> contents;
 	};
 
 	struct Takeover {
@@ -135,6 +136,7 @@ private:
 		bool fetch = false;
 		bool counted = false;
 		bool saved = false;
+		bool dropped = false;
 	};
 
 	struct Found {
@@ -146,6 +148,7 @@ private:
 		Id id;
 		ContentHash hash;
 		std::vector<Entry> entries;
+		bool stored_otherwise = false;
 		bool prepared = false;
 		ContentDifference planned;
 		std::size_t prepared_count = 0;
@@ -193,6 +196,7 @@ private:
 	void save_deletions();
 	void takeover_step();
 	void save_takeovers();
+	bool record_step();
 	void first_backup_step();
 	void start_backup(const std::vector<std::size_t>& indices, BackupReason reason, BackupFor purpose, std::vector<Id> ids, std::vector<ContentHash> hashes);
 	bool already_saved(const SavedContent& content) const;
@@ -244,6 +248,8 @@ private:
 	std::vector<std::pair<Id, std::string>> m_left_alone;
 	std::uint64_t m_now = 0;
 	std::map<Id, std::vector<std::uint64_t>> m_shown;
+	std::map<Id, std::string> m_asked_names;
+	std::size_t m_recorded = 0;
 	FirstBackup m_first_backup = FirstBackup::not_needed;
 	bool m_first_backup_written = false;
 	std::optional<PendingBackup> m_backup;

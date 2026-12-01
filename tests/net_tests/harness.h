@@ -83,6 +83,7 @@ struct Station {
 	std::vector<unison::net::PeerLeft> left;
 	std::map<unison::Id, Playlist> playlists;
 	std::set<unison::ContentHash> ever_published;
+	std::map<unison::Id, std::set<unison::ContentHash>> published_as;
 	std::uint64_t generation = 0;
 	std::shared_ptr<const unison::Manifest> current;
 	int requests = 0;
@@ -139,6 +140,7 @@ struct Follower {
 sockaddr_in loopback(std::uint16_t port);
 std::uint16_t closed_tcp_port();
 SOCKET raw_connect(std::uint16_t port);
+SOCKET raw_connect_from(std::uint16_t port, const char* source);
 void raw_abort(SOCKET socket);
 bool raw_send(SOCKET socket, unison::ByteView data);
 int raw_read(SOCKET socket, unison::Bytes& into, int timeout_ms);
@@ -150,7 +152,7 @@ struct RawFollower {
 	std::vector<unison::FollowerEvent> events;
 	bool closed_by_peer = false;
 
-	RawFollower(std::uint16_t port, const std::string& key = {});
+	RawFollower(std::uint16_t port, const std::string& key = {}, const char* source = nullptr);
 	~RawFollower();
 	RawFollower(const RawFollower&) = delete;
 	RawFollower& operator=(const RawFollower&) = delete;

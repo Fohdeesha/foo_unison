@@ -58,14 +58,15 @@ try {
     Assert-Rig (Open-UnisonPage $pairMain) 'the pair main page opens'
     Assert-Rig ((Set-PageText $pairMain 1003 '1') -and (Set-PageChoice $pairMain 1101 1) -and (Set-PageText $pairMain 1103 "$pairPort") -and (Push-RigApply $pairMain)) 'the pair main: role Leader, autosave after 1 minute'
     Assert-Rig (Wait-RigUntil { (Get-PageText $pairMain 1106) -like "Listening on port $pairPort.*" } 30) "the pair main listens: '$(Get-PageText $pairMain 1106)'"
-    [void](Close-UnisonPage $pairMain)
+    Assert-Rig (Close-UnisonPage $pairMain) 'the pair main page closes'
     Assert-Rig (Open-UnisonPage $pairFollower) 'the pair follower page opens'
     Assert-Rig ((Set-PageChoice $pairFollower 1101 2) -and (Set-PageChoice $pairFollower 1109 0) -and (Set-PageText $pairFollower 1112 "127.0.0.1:$pairPort") -and (Push-RigApply $pairFollower)) 'the pair follower: role Follower of the pair main'
     Assert-Rig (Wait-RigUntil { (Get-PageText $pairFollower 1106) -like 'Connected to *Playlists mirrored: 2.*' } 60) "the pair follower is connected and mirrors both playlists: '$(Get-PageText $pairFollower 1106)'"
-    [void](Close-UnisonPage $pairFollower)
+    Assert-Rig (Close-UnisonPage $pairFollower) 'the pair follower page closes'
     $settled = Get-ProfileState $pairMain
+    $setupWatch = [Diagnostics.Stopwatch]::StartNew()
     $saved = Wait-RigUntil { (Compare-ProfileState $settled (Get-ProfileState $pairMain)).Count -gt 0 } 420
-    Note "the pair main's autosave of its setup came $(if ($saved) { 'within' } else { 'not within' }) 7 minutes; the hour starts now"
+    Assert-Rig $saved "the pair main's autosave (1 minute) saved its setup within 7 minutes ($([math]::Round($setupWatch.Elapsed.TotalSeconds)) s); the hour starts after it"
     Start-Sleep -Seconds 20
     foreach ($item in $rigs) {
         $item.Baseline = Get-ProfileState $item.Rig
@@ -128,7 +129,7 @@ try {
         Assert-Rig (Open-UnisonPage $pairFollower) 'the pair follower page opens after the hour'
         $status = Get-PageText $pairFollower 1106
         Assert-Rig ($status -like 'Connected to *') "after an idle hour the follower is still connected: '$status'"
-        [void](Close-UnisonPage $pairFollower)
+        Assert-Rig (Close-UnisonPage $pairFollower) 'the pair follower page closes after the hour'
     }
 
     foreach ($item in $rigs) {

@@ -94,24 +94,42 @@ function Show-Snapshot($rig, [string]$label) {
     Note "$($rig.Name) $label`: $text"
 }
 
-function Compare-Kept($before, $after, [string[]]$allowedChanges = @()) {
+function Compare-Kept($before, $after, [string[]]$allowedChanges = @(), [string[]]$arrivals = @()) {
     $missing = @()
     $changed = @()
+    $retagged = @()
+    $extra = @()
     foreach ($old in $before) {
         $same = @($after | Where-Object { $_.Name -ceq $old.Name })
         if ($same.Count -eq 0) { $missing += $old.Name; continue }
         $match = @($same | Where-Object { ($_.Entries -join "`n") -ceq ($old.Entries -join "`n") })
         if ($match.Count -eq 0 -and $allowedChanges -notcontains $old.Name) { $changed += $old.Name }
+        if (@($same | Where-Object { $_.Mirror -eq $old.Mirror }).Count -eq 0) { $retagged += "$($old.Name) ($(if ($old.Mirror) { 'was a mirror, is not' } else { 'was not a mirror, is one' }))" }
     }
-    return [pscustomobject]@{ Missing = $missing; Changed = $changed }
+    $counted = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($list in $after) {
+        if (-not $counted.Add($list.Name)) { continue }
+        $now = @($after | Where-Object { $_.Name -ceq $list.Name }).Count
+        $then = @($before | Where-Object { $_.Name -ceq $list.Name }).Count
+        if ($now -le $then) { continue }
+        if ($then -eq 0 -and $now -eq 1 -and $arrivals -ccontains $list.Name) { continue }
+        $extra += "$($list.Name) ($now now, $then before)"
+    }
+    return [pscustomobject]@{ Missing = $missing; Changed = $changed; Retagged = $retagged; Extra = $extra }
 }
 
-function Assert-Kept($rig, $before, [string]$what, [string[]]$allowedChanges = @()) {
+function Assert-Kept($rig, $before, [string]$what, [string[]]$allowedChanges = @(), [string[]]$arrivals = @(), [switch]$SameTags) {
     $after = Get-Snapshot $rig
-    $result = Compare-Kept $before $after $allowedChanges
+    $result = Compare-Kept $before $after $allowedChanges $arrivals
     Assert-Rig ($result.Missing.Count -eq 0) "${what}: no playlist $($rig.Name) had is missing ($($result.Missing -join ', '))"
     Assert-Rig ($result.Changed.Count -eq 0) "${what}: no playlist $($rig.Name) had has other tracks ($($result.Changed -join ', '))"
+    Assert-Rig ($result.Extra.Count -eq 0) "${what}: no playlist was added on $($rig.Name) and none is there twice, except one of each name its leader shares that it did not have ($($result.Extra -join ', '))"
+    if ($SameTags) { Assert-Rig ($result.Retagged.Count -eq 0) "${what}: every playlist of $($rig.Name) that was a mirror is still one and none became one, tags included ($($result.Retagged -join ', '))" }
     return $after
+}
+
+function Get-Names($rig) {
+    return ,[string[]]@((Get-Snapshot $rig) | ForEach-Object { $_.Name })
 }
 
 function Set-Role($rig, [int]$role, [int]$port, [string]$address) {
@@ -209,15 +227,15 @@ try {
     Write-Rig '---- A is the leader, B follows it, C is another leader'
     Set-Role $a 1 $portA ''
     Assert-Rig (Wait-Until { (Get-Status $a) -like "Listening on port $portA.*" } 20) "A listens: '$(Get-Status $a)'"
-    [void](Close-UnisonPage $a)
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
     Set-Role $c 1 $portC ''
     Assert-Rig (Wait-Until { (Get-Status $c) -like "Listening on port $portC.*" } 20) "C listens: '$(Get-Status $c)'"
-    [void](Close-UnisonPage $c)
+    Assert-Rig (Close-UnisonPage $c) 'C: the page closes'
     $bPre = Get-Snapshot $b
     Assert-Rig ((Get-Backups $b).State -eq 'none') 'B has no backup folder before it follows anything'
     Set-Role $b 2 0 "127.0.0.1:$portA"
     Assert-Rig (Wait-Until { (Get-Status $b) -like 'Connected to *Playlists mirrored: 6.*' } 30) "B follows A: '$(Get-Status $b)'"
-    [void](Close-UnisonPage $b)
+    Assert-Rig (Close-UnisonPage $b) 'B: the page closes'
     $bFirst = Find-Backups $b 'before following'
     Assert-Rig ($bFirst.Count -eq 1) "B saved one backup when it started following ($($bFirst.Count))"
     if ($bFirst.Count -ge 1) {
@@ -242,9 +260,9 @@ try {
     Assert-Rig (Wait-Until { (Get-Status $a) -like 'Connected to *Waiting for your decision: 1.*' } 30) "A follows C: '$(Get-Status $a)'"
     Start-Sleep -Seconds 3
     Save-RigWindowShot $a 'Preferences' (Join-Path $Out '02-a-following-c.png')
-    [void](Close-UnisonPage $a)
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
     Show-Snapshot $a 'after becoming a follower of C'
-    $a1 = Assert-Kept $a $a0 'A as a follower of C' @('Empty here')
+    $a1 = Assert-Kept $a $a0 'A as a follower of C' @('Empty here') (Get-Names $c)
     $filled = @($a1 | Where-Object { $_.Name -eq 'Empty here' })
     Note "A's empty 'Empty here' now has $($filled[0].Entries.Count) tracks from C (mirror: $($filled[0].Mirror))"
     $different = @($a1 | Where-Object { $_.Name -eq 'Different' })
@@ -269,32 +287,32 @@ try {
     Start-Sleep -Seconds 5
     Assert-Rig (Open-UnisonPage $b) 'B: the page opens'
     Note "B, whose leader stopped being one: '$(Get-Status $b)'"
-    [void](Close-UnisonPage $b)
+    Assert-Rig (Close-UnisonPage $b) 'B: the page closes'
     [void](Assert-Kept $b $b0 'B after its leader became a follower')
 
     Write-Rig '---- A is switched to Off'
     Set-Role $a 0 0 ''
     Start-Sleep -Seconds 3
-    [void](Close-UnisonPage $a)
-    $a2 = Assert-Kept $a $a1 'A switched off'
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
+    $a2 = Assert-Kept $a $a1 'A switched off' -SameTags
 
     Write-Rig '---- A is switched back to Leader'
     Set-Role $a 1 $portA ''
     Assert-Rig (Wait-Until { (Get-Status $a) -like "Listening on port $portA.*" } 20) "A listens again: '$(Get-Status $a)'"
-    [void](Close-UnisonPage $a)
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
     Assert-Rig (Open-UnisonPage $b) 'B: the page opens'
     Assert-Rig (Wait-Until { (Get-Status $b) -like 'Connected to *' } 60) "B finds A again by itself: '$(Get-Status $b)'"
-    [void](Close-UnisonPage $b)
+    Assert-Rig (Close-UnisonPage $b) 'B: the page closes'
     Start-Sleep -Seconds 5
-    $a3 = Assert-Kept $a $a2 'A leader again'
-    $b3 = Assert-Kept $b $b0 'B after A came back as leader' @('Empty here')
+    $a3 = Assert-Kept $a $a2 'A leader again' -SameTags
+    $b3 = Assert-Kept $b $b0 'B after A came back as leader' @('Empty here') (Get-Names $a)
     Show-Snapshot $b 'after A came back as leader'
     Assert-Rig ((Find-Backups $b 'before following').Count -eq 1) 'B made no second backup of everything: it never stopped following A'
 
     Write-Rig '---- A follows C again; then C deletes all its playlists'
     Set-Role $a 2 0 "127.0.0.1:$portC"
     Assert-Rig (Wait-Until { (Get-Status $a) -like 'Connected to *' } 30) "A follows C again: '$(Get-Status $a)'"
-    [void](Close-UnisonPage $a)
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
     Start-Sleep -Seconds 3
     $a4 = Assert-Kept $a $a3 'A following C again'
     $aSecond = Find-Backups $a 'before following'
@@ -302,12 +320,12 @@ try {
     if ($aSecond.Count -ge 2) { Assert-BackupOf $aSecond[1] $a3 @($a3 | ForEach-Object { $_.Name }) 'A before following again' }
     foreach ($name in 'Only on C', 'Empty here', 'Different', 'Same') { [void](Remove-Playlist $c $name) }
     Start-Sleep -Seconds 8
-    $a5 = Assert-Kept $a $a4 'C deleted everything; A holds the deletions back'
+    $a5 = Assert-Kept $a $a4 'C deleted everything; A holds the deletions back' -SameTags
     Assert-Rig (Open-UnisonPage $a) 'A: the page opens'
     Assert-Rig (Push-PageButton $a $idDecisions) 'A: Decisions'
     Assert-Rig (Wait-Until { (Get-WindowText $a $decisions $idDeleteText) -like 'The leader removed *' } 15) "A asks: '$(Get-WindowText $a $decisions $idDeleteText)'"
     Save-RigWindowShot $a $decisions (Join-Path $Out '03-a-asks-about-deletions.png')
-    [void](Close-UnisonPage $a)
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
     Assert-Rig (Push-WindowButton $a $decisions $idDeleteNo) 'A: Keep them'
     Start-Sleep -Seconds 4
     $a6 = Assert-Kept $a $a5 'A kept them'
@@ -331,7 +349,7 @@ try {
     Assert-Rig (Open-UnisonPage $a) 'A: the page opens'
     Assert-Rig (Push-PageButton $a $idDecisions) 'A: Decisions'
     Assert-Rig (Wait-Until { (Get-WindowText $a $decisions $idDeleteText) -like 'The leader removed 1 playlist: "Temp 1". Delete it here too?' } 15) "A asks: '$(Get-WindowText $a $decisions $idDeleteText)'"
-    [void](Close-UnisonPage $a)
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
     Assert-Rig (Push-WindowButton $a $decisions $idDeleteYes) 'A: Delete it'
     Assert-Rig (Wait-Until { @((Get-Snapshot $a) | Where-Object { $_.Name -eq 'Temp 1' }).Count -eq 0 } 15) 'A deleted its mirror of Temp 1'
     [void][RigWindows]::CloseWindow([uint32]$a.Process.Id, $decisions)
@@ -346,7 +364,7 @@ try {
         $original = @($a7 | Where-Object { $_.Name -eq 'Temp 1' })
         Assert-Rig ($back.Count -eq 1 -and $original.Count -eq 1 -and (($back[0].Entries -join "`n") -ceq ($original[0].Entries -join "`n"))) "the backup file loads back as the same $($original[0].Entries.Count) tracks"
     }
-    $a8 = Assert-Kept $a $a6 'A after the deletion'
+    $a8 = Assert-Kept $a $a6 'A after the deletion' -arrivals @('Temp 2', 'Temp 1 brought back')
 
     Write-Rig '---- the Open backups button opens the folder in Explorer'
     Assert-Rig (Open-UnisonPage $a) 'A: the page opens'
@@ -360,9 +378,9 @@ try {
         [void][RigWindows]::CloseAnyWindow('unison-backups')
         Assert-Rig (Wait-Until { [RigWindows]::FindAnyWindow('unison-backups') -eq [IntPtr]::Zero } 10) 'the Explorer window closed again'
     }
-    [void](Close-UnisonPage $a)
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
 
-    Write-Rig '---- the newest 30 backups are kept, and the newest one before following besides; nothing else in the folder is touched'
+    Write-Rig '---- each kind of backup keeps its newest 30; nothing else in the folder is touched'
     foreach ($second in 0..34) { [void](Invoke-Driver $a 'makefolder' @(('2020-01-01 00-00-{0:D2} before following' -f $second))) }
     [void](Invoke-Driver $a 'makefolder' @('2019-12-31 23-59-59 before following', 'notes.txt'))
     [void](Invoke-Driver $a 'makefolder' @('my stuff', 'keep.txt'))
@@ -372,20 +390,27 @@ try {
     Note "A's backup folder before: $($before.Count) folders, $($finishedBefore.Count) of them backups"
     Set-Role $a 0 0 ''
     Start-Sleep -Seconds 2
-    [void](Close-UnisonPage $a)
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
     Set-Role $a 2 0 "127.0.0.1:$portC"
     Assert-Rig (Wait-Until { (Get-Status $a) -like 'Connected to *' } 30) "A follows C once more: '$(Get-Status $a)'"
-    [void](Close-UnisonPage $a)
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
     $after = Get-Backups $a
     $afterNames = @($after.Folders | ForEach-Object { $_.Name })
     $new = @($afterNames | Where-Object { $_ -notin $before })
     Assert-Rig ($new.Count -eq 1 -and $new[0] -like '* before following') "one new backup ($($new -join ', '))"
     $everyBackup = [string[]]@($finishedBefore + $new)
     [Array]::Sort($everyBackup, [StringComparer]::Ordinal)
-    $excess = $everyBackup.Count - 31
-    $expectedGone = @($everyBackup | Where-Object { $_ -ne '2019-12-31 23-59-59 before following' -and $_ -ne $new[0] } | Select-Object -First $excess)
-    $gone = @($finishedBefore | Where-Object { $_ -notin $afterNames })
-    Assert-Rig (($gone -join '|') -ceq ($expectedGone -join '|')) "the $excess oldest backups were removed ($($gone.Count) removed: $($gone[0]) ... $($gone[-1]))"
+    $expectedGone = @()
+    foreach ($group in @($everyBackup | Group-Object -CaseSensitive { $(if ($_.Length -gt 20) { $_.Substring(20) } else { '' }) -replace ' \(\d+\)$', '' })) {
+        $excess = $group.Count - 30
+        if ($excess -le 0) { continue }
+        $expectedGone += @($group.Group | Where-Object { $_ -ne '2019-12-31 23-59-59 before following' -and $_ -ne $new[0] } | Select-Object -First $excess)
+    }
+    $expectedGone = [string[]]@($expectedGone)
+    [Array]::Sort($expectedGone, [StringComparer]::Ordinal)
+    $gone = [string[]]@($finishedBefore | Where-Object { $_ -notin $afterNames })
+    [Array]::Sort($gone, [StringComparer]::Ordinal)
+    Assert-Rig ($expectedGone.Count -gt 0 -and ($gone -join '|') -ceq ($expectedGone -join '|')) "the oldest backups of each kind beyond its newest 30 were removed ($($gone.Count) removed: $($gone[0]) ... $($gone[-1]); $($expectedGone.Count) expected)"
     $notes = @($after.Folders | Where-Object { $_.Name -eq '2019-12-31 23-59-59 before following' })
     Assert-Rig ($notes.Count -eq 1 -and $notes[0].Others -contains 'notes.txt') 'an old backup folder holding a file of the user''s own is left with that file'
     $mine = @($after.Folders | Where-Object { $_.Name -eq 'my stuff' })
@@ -398,8 +423,8 @@ try {
     $b4 = Get-Snapshot $b
     Set-Role $b 1 $portB ''
     Assert-Rig (Wait-Until { (Get-Status $b) -like "Listening on port $portB.*" } 20) "B listens: '$(Get-Status $b)'"
-    [void](Close-UnisonPage $b)
-    [void](Assert-Kept $b $b4 'B as a leader')
+    Assert-Rig (Close-UnisonPage $b) 'B: the page closes'
+    [void](Assert-Kept $b $b4 'B as a leader' -SameTags)
     Assert-Rig ((Invoke-Driver $c 'blockbackups' @('on'))[0] -eq 'blocked') 'a file named unison-backups is in the way of C''s backups'
     $c0 = Get-Snapshot $c
     Show-Snapshot $c 'before following B'
@@ -407,40 +432,48 @@ try {
     $blocked = Wait-Until { (Get-Status $c) -like '*backup of this PC*could not be saved*' } 20
     Assert-Rig $blocked "C says it cannot save its backup: '$(Get-Status $c)'"
     Save-RigWindowShot $c 'Preferences' (Join-Path $Out '06-c-backup-cannot-be-saved.png')
-    [void](Close-UnisonPage $c)
+    Assert-Rig (Close-UnisonPage $c) 'C: the page closes'
     Start-Sleep -Seconds 8
     $c1 = Get-Snapshot $c
     $cEmpty = @($c0 | Where-Object { $_.Entries.Count -eq 0 } | ForEach-Object { $_.Name })
-    [void](Assert-Kept $c $c0 'C while its backup cannot be saved')
+    [void](Assert-Kept $c $c0 'C while its backup cannot be saved' -SameTags)
     Assert-Rig ($c1.Count -eq $c0.Count -and @($c1 | Where-Object { $_.Mirror }).Count -eq 0) "C created and took over nothing ($($c1.Count) playlists, $(@($c1 | Where-Object { $_.Mirror }).Count) mirrors)"
     Note "C's console: $((Get-ConsoleLines $c 'backup') -join ' / ')"
     Assert-Rig ((Invoke-Driver $c 'blockbackups' @('off'))[0] -eq 'free') 'the file is taken away'
     Assert-Rig (Open-UnisonPage $c) 'C: the page opens'
     $synced = Wait-Until { (Get-Status $c) -like 'Connected to *' -and (Get-Status $c) -notlike '*could not be saved*' } 60
     Assert-Rig $synced "C tries again by itself and follows B: '$(Get-Status $c)'"
-    [void](Close-UnisonPage $c)
+    Assert-Rig (Close-UnisonPage $c) 'C: the page closes'
     Start-Sleep -Seconds 5
     $cFirst = Find-Backups $c 'before following'
     Assert-Rig ($cFirst.Count -eq 1) "C saved its backup on the next try ($($cFirst.Count))"
     if ($cFirst.Count -ge 1) { Assert-BackupOf $cFirst[0] $c0 @($c0 | ForEach-Object { $_.Name }) 'C before following' }
-    $c2 = Assert-Kept $c $c0 'C following B' $cEmpty
+    $c2 = Assert-Kept $c $c0 'C following B' $cEmpty (Get-Names $b)
     Assert-Rig (@($c2 | Where-Object { $_.Mirror -and $_.Name -eq 'B own' }).Count -eq 1) 'B''s playlists arrived on C'
     Show-Snapshot $c 'following B'
     Show-Backups $c 'following B'
 
     Write-Rig '---- rapid role changes on A'
     $before = Get-Snapshot $a
-    foreach ($role in 2, 1, 0, 2, 0, 1, 2, 1, 0) {
+    $rapid = @(2, 1, 0, 2, 0, 1, 2, 1, 0)
+    $applied = 0
+    foreach ($role in $rapid) {
         Assert-Rig (Open-UnisonPage $a) 'A: the page opens'
         $address = if ($role -eq 2) { "127.0.0.1:$portB" } else { '' }
         $done = Set-PageChoice $a $idRole $role
         if ($role -eq 1) { $done = (Set-PageText $a $idPort "$portA") -and $done }
         if ($role -eq 2) { $done = (Set-PageChoice $a $idMain 0) -and (Set-PageText $a $idAddress $address) -and $done }
-        [void]($done -and (Push-RigApply $a))
+        if ($done -and (Push-RigApply $a)) { $applied++ }
     }
+    Assert-Rig ($applied -eq $rapid.Count) "A: each of the $($rapid.Count) role changes was entered and applied ($applied applied)"
     Start-Sleep -Seconds 5
-    [void](Close-UnisonPage $a)
-    [void](Assert-Kept $a $before 'A after nine role changes in a row' @($before | Where-Object { $_.Entries.Count -eq 0 } | ForEach-Object { $_.Name }))
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
+    Assert-Rig (Open-UnisonPage $a) 'A: the page opens again'
+    $finalRole = Get-PageChoice $a $idRole
+    $finalStatus = Get-Status $a
+    Assert-Rig ($finalRole -eq 0 -and $finalStatus -like 'Off.*') "A: the last change, Off, is the role in effect (role choice $finalRole, '$finalStatus')"
+    Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
+    [void](Assert-Kept $a $before 'A after nine role changes in a row' @($before | Where-Object { $_.Entries.Count -eq 0 } | ForEach-Object { $_.Name }) (Get-Names $b))
     Show-Backups $a 'at the end'
     $broken = @((Get-Backups $a).Folders | Where-Object { $_.Name -match $stampPattern } | ForEach-Object { $_.Files } | Where-Object { $_.Problem -ne '-' })
     Assert-Rig ($broken.Count -eq 0) "every backup file on A reads back ($($broken.Count) do not)"

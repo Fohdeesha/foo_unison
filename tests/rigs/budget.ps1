@@ -44,22 +44,41 @@ function Add-Lists($rig, [int]$playlists, [int]$each) {
     }
 }
 
-function Get-MirrorSummary($rig) {
-    $names = New-Object System.Collections.Generic.List[string]
+function Get-Lists($rig) {
+    $lists = New-Object System.Collections.Generic.List[object]
     $current = $null
-    foreach ($line in (Invoke-Driver $rig 'list' @($mirrorProperty))) {
-        if ($line.StartsWith("P`t")) { $current = $line -split "`t" }
-        elseif ($line.StartsWith("X`t") -and $current) { $names.Add("$($current[2])=$($current[3])") }
+    $lines = Invoke-Driver $rig 'dump' @($mirrorProperty) 120
+    foreach ($line in $lines) {
+        if ($line.StartsWith("P`t")) {
+            $parts = $line -split "`t"
+            $current = [pscustomobject]@{ Name = $parts[2]; Mirror = $false; Entries = New-Object System.Collections.Generic.List[string] }
+            $lists.Add($current)
+        } elseif ($line.StartsWith("X`t") -and $current) {
+            $current.Mirror = $true
+        } elseif ($line.StartsWith("E`t") -and $current) {
+            $current.Entries.Add($line)
+        }
     }
-    return (($names | Sort-Object) -join '|')
+    return ,$lists.ToArray()
 }
 
-function Get-MainSummary($rig) {
-    $names = New-Object System.Collections.Generic.List[string]
-    foreach ($line in (Invoke-Driver $rig 'list')) {
-        if ($line.StartsWith("P`t")) { $parts = $line -split "`t"; $names.Add("$($parts[2])=$($parts[3])") }
+function Get-Expected($list) {
+    if ($script:keptOut.ContainsKey($list.Name)) {
+        $gone = $script:keptOut[$list.Name]
+        return [pscustomobject]@{ Name = $list.Name; Mirror = $list.Mirror; Entries = @($list.Entries | Where-Object { $_ -cne $gone }) }
     }
-    return (($names | Sort-Object) -join '|')
+    if ($script:ownOrder -ccontains $list.Name) {
+        $sorted = [string[]]@($list.Entries)
+        [Array]::Sort($sorted, [StringComparer]::Ordinal)
+        return [pscustomobject]@{ Name = $list.Name; Mirror = $list.Mirror; Entries = $sorted }
+    }
+    return $list
+}
+
+function Get-FollowerDifference($main, $follower) {
+    $shared = @((Get-Lists $main) | ForEach-Object { Get-Expected $_ })
+    $lists = @((Get-Lists $follower) | ForEach-Object { if ($_.Mirror -and $script:ownOrder -ccontains $_.Name) { $sorted = [string[]]@($_.Entries); [Array]::Sort($sorted, [StringComparer]::Ordinal); [pscustomobject]@{ Name = $_.Name; Mirror = $true; Entries = $sorted } } else { $_ } })
+    return (Get-RigFollowerDifference -Shared $shared -Own $follower.Own -Lists $lists -OwnMayBeAdopted)
 }
 
 function Read-Steps($rig, [string]$label) {
@@ -91,7 +110,7 @@ function Get-Count($rig, [string]$name) {
     return -1
 }
 
-function Measure-Edit($main, $follower, [string]$label, [scriptblock]$edit, [int]$waitSeconds, [bool]$compare = $true) {
+function Measure-Edit($main, $follower, [string]$label, [scriptblock]$edit, [int]$waitSeconds) {
     [void](Invoke-Driver $main 'console' @('clear'))
     [void](Invoke-Driver $follower 'console' @('clear'))
     [void](Invoke-Driver $follower 'stall' @('start'))
@@ -103,7 +122,8 @@ function Measure-Edit($main, $follower, [string]$label, [scriptblock]$edit, [int
     Note "${label}: longest pause of the main thread $followerPause ms on the follower, $mainPause ms on the leader (which includes the edit itself)"
     [void](Read-Steps $follower $label)
     [void](Read-Steps $main $label)
-    if ($compare) { Assert-Rig ((Get-MirrorSummary $follower) -eq (Get-MainSummary $main)) "${label}: the follower's mirrors have the leader's names and track counts" }
+    $difference = Get-FollowerDifference $main $follower
+    Assert-Rig ($difference -eq '') "${label}: the follower's mirrors hold the leader's playlists entry for entry and in order$(if ($script:ownOrder.Count -gt 0) { " ($($script:ownOrder -join ', ') in an order of its own, compared as sets)" })$(if ($script:keptOut.Count -gt 0) { " ($(@($script:keptOut.Keys) -join ', ') without the track kept out)" }), none twice, and besides them only its own playlists$(if ($difference) { ' - ' + $difference })"
 }
 
 function Test-Host($definition, [int]$port) {
@@ -111,17 +131,20 @@ function Test-Host($definition, [int]$port) {
     $main = New-TestRig $definition "budget-main-$($definition.name)"
     $follower = New-TestRig $definition "budget-follower-$($definition.name)"
     try {
+        $script:ownOrder = @()
+        $script:keptOut = @{}
         Add-Lists $main 6 20000
         Assert-Rig (Open-UnisonPage $main) 'the main page opens'
         Assert-Rig ((Set-PageChoice $main $idRole 1) -and (Set-PageText $main $idPort "$port") -and (Push-RigApply $main)) 'main role applied'
         Assert-Rig (Wait-RigUntil { (Get-PageText $main $idStatus) -like "Listening on port $port.*" } 30) "listening: '$(Get-PageText $main $idStatus)'"
-        [void](Close-UnisonPage $main)
+        Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
         [void](Read-Steps $main 'reading 6 playlists of 20,000 tracks when the role starts')
 
+        $follower | Add-Member -NotePropertyName Own -NotePropertyValue (Get-Lists $follower) -Force
         Measure-Edit $main $follower 'first sync of 120,000 tracks' {
             Assert-Rig (Open-UnisonPage $follower) 'the follower page opens'
             Assert-Rig ((Set-PageChoice $follower $idRole 2) -and (Set-PageChoice $follower $idMain 0) -and (Set-PageText $follower $idAddress "127.0.0.1:$port") -and (Push-RigApply $follower)) 'follower role applied'
-            [void](Close-UnisonPage $follower)
+            Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
         } 25
         Measure-Edit $main $follower 'one track appended to a playlist of 20,000' { [void](Invoke-Driver $main 'additems' @('1', 'end', "0`tfile://D:\Music\appended.flac")) } 8
         Measure-Edit $main $follower 'one track removed from the middle of 20,000' { [void](Invoke-Driver $main 'removeitems' @('2', '10000', '1')) } 8
@@ -129,17 +152,22 @@ function Test-Host($definition, [int]$port) {
 
         Assert-Rig (Open-UnisonPage $follower) 'the follower page opens'
         Assert-Rig (([RigWindows]::SetChecked([uint32]$follower.Process.Id, 'Preferences', $idTags, $false)) -and (Push-RigApply $follower)) 'reading tags in the background switched off'
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
         Start-Sleep -Seconds 6
         Measure-Edit $main $follower '20,000 tracks reversed, tag reading off' { [void](Invoke-Driver $main 'reverse' @('4') 60) } 12
 
+        $script:ownOrder = @('Set 05')
         Measure-Edit $main $follower 'a track moved in a mirror of 20,000 on the follower, kept' { [void](Invoke-Driver $follower 'moveitem' @((Get-Index $follower 'Set 05'), '19999', '0')) } 6
         Measure-Edit $main $follower 'one track appended on the leader to a mirror of 20,000 with its own order' { [void](Invoke-Driver $main 'additems' @((Get-Index $main 'Set 05'), 'end', "0`tfile://D:\Music\appended to own order.flac")) } 8
         Measure-Edit $main $follower '20,000 tracks reversed on the leader, the follower keeps its own order' { [void](Invoke-Driver $main 'reverse' @((Get-Index $main 'Set 05')) 60) } 12
-        Measure-Edit $main $follower 'a track removed from a mirror of 20,000 on the follower, kept' { [void](Invoke-Driver $follower 'removeitems' @((Get-Index $follower 'Set 04'), '5000', '1')) } 6 $false
-        Measure-Edit $main $follower 'one track appended on the leader to a mirror of 20,000 with a track kept out' { [void](Invoke-Driver $main 'additems' @((Get-Index $main 'Set 04'), 'end', "0`tfile://D:\Music\appended past a removal.flac")) } 8 $false
-        $copies = @((Invoke-Driver $follower 'list') | Where-Object { $_ -like "P`t*(local*" })
-        Assert-Rig ($copies.Count -eq 0) "kept changes on mirrors of 20,000: no local copy was made ($($copies.Count))"
+        $set04 = @((Get-Lists $follower) | Where-Object { $_.Name -ceq 'Set 04' -and $_.Mirror })
+        Assert-Rig ($set04.Count -eq 1 -and $set04[0].Entries.Count -gt 5000) "the follower has one mirror Set 04 with more than 5,000 tracks ($($set04.Count))"
+        if ($set04.Count -eq 1 -and $set04[0].Entries.Count -gt 5000) { $script:keptOut['Set 04'] = $set04[0].Entries[5000] }
+        Measure-Edit $main $follower 'a track removed from a mirror of 20,000 on the follower, kept' { [void](Invoke-Driver $follower 'removeitems' @((Get-Index $follower 'Set 04'), '5000', '1')) } 6
+        Measure-Edit $main $follower 'one track appended on the leader to a mirror of 20,000 with a track kept out' { [void](Invoke-Driver $main 'additems' @((Get-Index $main 'Set 04'), 'end', "0`tfile://D:\Music\appended past a removal.flac")) } 8
+        $lists = Get-Lists $follower
+        $copies = Compare-RigLists $follower.Own @($lists | Where-Object { -not $_.Mirror }) -MayBeGone ([string[]]@($lists | Where-Object { $_.Mirror } | ForEach-Object { $_.Name }))
+        Assert-Rig ($copies -eq '') "kept changes on mirrors of 20,000: no local copy was made and no other playlist appeared beside the mirrors$(if ($copies) { ' - ' + $copies })"
         Assert-Rig ((Get-Count $follower 'Set 05') -eq (Get-Count $main 'Set 05')) "the mirror with its own order has the leader's track count ($(Get-Count $follower 'Set 05') and $(Get-Count $main 'Set 05'))"
         Assert-Rig ((Get-Count $follower 'Set 04') -eq (Get-Count $main 'Set 04') - 1) "the mirror with a track kept out has one track fewer than the leader ($(Get-Count $follower 'Set 04') and $(Get-Count $main 'Set 04'))"
 

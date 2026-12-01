@@ -31,6 +31,7 @@ struct Tally {
 	int fetched = 0;
 	int damaged = 0;
 	int unknown = 0;
+	int misrouted = 0;
 	int disorder = 0;
 	int restarts = 0;
 	int restart_failures = 0;
@@ -52,10 +53,17 @@ void chaos(std::uint64_t seed, std::uint64_t run_ms, Tally& tally) {
 	CHECK(station.open());
 	const std::uint16_t port = station.tcp_port;
 	std::vector<std::unique_ptr<Follower>> slots(20);
-	const auto verify = [&station, &tally](const Got& got) {
+	std::vector<std::set<Id>> asked(slots.size());
+	const auto verify = [&station, &tally, &asked](std::size_t which, const Got& got) {
 		++tally.fetched;
-		if (content_hash(windows_platform(), got.entries) != got.hash) ++tally.damaged;
-		else if (station.ever_published.count(got.hash) == 0) ++tally.unknown;
+		if (content_hash(windows_platform(), got.entries) != got.hash) {
+			++tally.damaged;
+		} else if (station.ever_published.count(got.hash) == 0) {
+			++tally.unknown;
+		} else {
+			const auto published = station.published_as.find(got.id);
+			if (asked[which].count(got.id) == 0 || published == station.published_as.end() || published->second.count(got.hash) == 0) ++tally.misrouted;
+		}
 	};
 	const auto retire = [&tally](std::unique_ptr<Follower>& slot) {
 		if (!slot) return;
@@ -66,7 +74,8 @@ void chaos(std::uint64_t seed, std::uint64_t run_ms, Tally& tally) {
 	};
 	const std::uint64_t end = harness::now() + run_ms;
 	while (harness::now() < end) {
-		std::unique_ptr<Follower>& slot = slots[random.below(20)];
+		const std::size_t chosen = random.below(20);
+		std::unique_ptr<Follower>& slot = slots[chosen];
 		switch (random.below(15)) {
 		case 0:
 		case 1:
@@ -75,7 +84,8 @@ void chaos(std::uint64_t seed, std::uint64_t run_ms, Tally& tally) {
 				ClientConfig config = harness::client_config("Follower", random.below(10) == 0 ? "wrong key" : "");
 				config.timings = brisk_timings();
 				slot = std::make_unique<Follower>(bench.queue, bench.reactor, config);
-				slot->on_playlist = verify;
+				asked[chosen].clear();
+				slot->on_playlist = [&verify, chosen](const Got& got) { verify(chosen, got); };
 				slot->keep = false;
 				slot->connect(port);
 				++tally.connects;
@@ -88,7 +98,11 @@ void chaos(std::uint64_t seed, std::uint64_t run_ms, Tally& tally) {
 			if (slot && !slot->manifests.empty() && !slot->manifests.back().entries.empty()) {
 				const auto& entries = slot->manifests.back().entries;
 				const int burst = 1 + static_cast<int>(random.below(4));
-				for (int i = 0; i < burst; ++i) slot->client->request(entries[random.below(static_cast<std::uint32_t>(entries.size()))].id);
+				for (int i = 0; i < burst; ++i) {
+					const Id wanted = entries[random.below(static_cast<std::uint32_t>(entries.size()))].id;
+					asked[chosen].insert(wanted);
+					slot->client->request(wanted);
+				}
 				tally.asked += burst;
 			}
 			break;
@@ -202,6 +216,7 @@ TEST(net_survives_random_followers_restarts_and_abuse) {
 		chaos(seed, 8000, tally);
 		CHECK_EQ(tally.damaged, 0);
 		CHECK_EQ(tally.unknown, 0);
+		CHECK_EQ(tally.misrouted, 0);
 		CHECK_EQ(tally.disorder, 0);
 		CHECK_EQ(tally.restart_failures, 0);
 		CHECK(tally.fetched > 0);

@@ -166,20 +166,31 @@ below, and foobar2000's tag-reading task for new tracks (8.3), which is short-li
 
 ## 5. Identity and the data that travels
 
-- **Instance id**: every install makes a random 16-byte id on first run and keeps it. **Instance name**: defaults to
-  the computer name, editable.
+- **Instance id**: every install makes a random 16-byte id on first run and keeps it, together with a hash of the
+  Windows installation's machine id (`MachineGuid`). A profile that is started under another Windows installation (a
+  profile copied to another PC) makes a new id there, so two PCs never share one; renaming the PC keeps it (Jon,
+  2026-12-01: "New id on another Windows"). A profile from before 0.4.0 adopts the machine it first starts on.
+  **Instance name**: defaults to the computer name, editable.
 - **Playlist id (leader)**: a random 16-byte id stored in the playlist as a persistent property (property GUID
   `P_MAIN_ID`), given the first time the main role sees the playlist. If two playlists carry the same id (the user
-  duplicated one), the one at the lower index keeps it and the other gets a new id.
+  duplicated one), the one that had it at the last scan keeps it (same name first, then same position, then the
+  lower index) and the other gets a new id (7.5).
 - **Mirror tag (follower)**: a persistent property (`P_MIRROR`) on each mirror: format version, main instance id,
   playlist id, the content hash last applied, the name last applied, and two marks about content the component knows
   is not the applied one: "needs content" (set just before the component replaces entries, and after a split until
-  the mirror is put back) and the hash of the content last split off into a local copy. It is saved by foobar2000
-  together with the playlist's contents, so the two cannot disagree after a crash. If two follower playlists carry
-  the same mirror tag, the lower index stays the mirror and the tag is removed from the other.
-- **Entry**: the exact path string from `metadb_handle::get_path()` plus the subsong index. A path is 1 to 32,768
-  bytes and holds no zero byte; a playlist holding anything else is not shared, and the leader says so in the
-  console.
+  the mirror is put back) and the hash of the content last split off into a local copy. On 1.x it is saved by
+  foobar2000 together with the playlist's contents, so the two cannot disagree after a crash. 2.x keeps properties
+  in a separate file per playlist; in every test (rig `persist`, kills 2 to 70 s after a write) the two were kept or
+  lost together, but 2.x does not promise it, so the marks are what keeps a disagreement safe: a mirror marked "needs
+  content" is fetched again rather than taken for an edit. If two follower playlists carry the same mirror tag, the
+  one whose name and content match its tag stays the mirror (the lower index when both or neither do) and the tag is
+  removed from the other.
+- **Entry**: the path string from `metadb_handle::get_path()` plus the subsong index. A path is 1 to 32,768 bytes
+  and holds no zero byte; a playlist holding anything else is not shared, and the leader says so in the console.
+  Bytes 0x01 to 0x1F are shared as `_`: 2.x stores them that way when it saves a playlist (rig `probe`,
+  2026-12-01: every other byte, invalid UTF-8 included, came back unchanged; 1.6.20 kept them all), so a mirror
+  holding them would differ from its tag after every restart. A follower given such bytes by an older leader stores
+  them as `_` too and keeps the hash of what it holds in the tag.
 - **Content hash**: the first 16 bytes of SHA-256 over all entries in order; for each entry the path length as a
   varint, the path bytes, and the subsong as four little-endian bytes. The name is not part of it. SHA-256 and HMAC
   come from Windows (`bcrypt.dll`), behind a small interface so the core tests can use them too.
@@ -229,7 +240,12 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
   a u16 length and that many bytes, at most 1,024. A frame of an unknown type, a payload that is too short or has
   bytes left over, and any value outside its limit close the connection.
 - Limits: 16,384 playlists in a manifest, 1,000,000 entries and 256 MiB of path text in a playlist, 8 requests
-  waiting on the leader, 2 MiB of unsent answers per follower.
+  waiting on the leader, 2 MiB of unsent answers per follower. The 1 MiB frame binds before the 16,384: a manifest
+  entry is 55 bytes plus its name, so about 13,000 playlists with 25-byte names fit (audit P9). A longer list is
+  not sent; the leader keeps sending its last one and says so in the console, and followers keep their mirrors. A
+  larger frame for the manifest alone was tried and dropped (2026-12-01 review): the session's 2 MiB output guard
+  closes on any message queued behind it, the frame size is checked before the greeting so it would let anyone
+  make the leader buffer it, and 0.3.0 followers refuse it.
 
 | Type | Direction | Payload |
 |---|---|---|
@@ -302,6 +318,10 @@ disabled" need a machine put into that state on purpose (15.2, scenario 15).
 5. The leader role changes nothing in foobar2000 except writing `P_MAIN_ID` properties. If foobar2000 refuses that
    write, the playlist is left out for now and the playlists are checked again 30 s later. A playlist that already
    has an id but cannot be sent stays in the manifest as held (6, MANIFEST), so followers keep their copy.
+   Where two playlists carry one id (a duplicate), the one that had it at the last scan keeps it (same name first,
+   then same position, then the lower index), so a copy inserted before the original does not take its mirrors. If
+   ids keep disappearing between a scan and the hashing (another component removing the property), the leader stops
+   rescanning after 3 tries in a row and looks again 30 s later.
 6. The startup burst of `on_playlist_created` on 1.x happens before the role starts and is not seen. Callbacks are
    registered only after `on_init`.
 
@@ -350,7 +370,8 @@ Then, for every mirror of this leader whose id is not in the manifest: it was de
   not deleted again. If foobar2000 refuses the removal, the tag is put back and the deletion is tried again later.
 - Once a question about deletions is open it stays open until it is answered or nothing is missing any more, even
   if fewer playlists are missing by then. An answer covers the playlists that were listed; ones that go missing
-  afterwards are judged afresh.
+  afterwards are judged afresh. An approval survives a dropped connection until that mirror is deleted or is listed
+  again.
 - With few mirrors the quarter rule asks about single deletions: one of three is more than a quarter. Jon, 2026-11-26:
   "Keep asking".
 
@@ -410,7 +431,8 @@ edits). On the timer, for each edited mirror:
 4. If the user renamed the mirror, rename it back to the tag's name, and keep in the tag the name foobar2000 then
    reports.
 5. Record the copied content's hash in the tag, mark the tag "needs content", and fetch and apply the leader's
-   content. If there is no connection, the mirror stays as it is and is put back after the next connect.
+   content. If there is no connection, the mirror stays as it is and is put back after the next connect; further
+   edits or renames of that waiting mirror are not copied each time but once, by the check after the next connect.
 6. If foobar2000 refuses step 4 or 5, it is tried again later without a new copy, since the copy of that content
    already exists. The copy comes first so that a crash between the steps can leave a spare copy but never a mirror
    marked as copied whose copy does not exist.
@@ -422,7 +444,10 @@ Changes kept in the mirror (Jon, 2026-11-27, his request and question-prompt ans
 as a local copy". As built:
 
 - Each mirror's tag (version 2, written only when there is something to carry; ordinary mirrors keep version 1, which
-  0.1.0 reads) holds: the follower's own order (a flag), the tracks kept out (a 64-bit key per removed occurrence),
+  0.1.0 reads; version 3 from 0.4.0, only when a kept-out record carries a position or is a stand-in) holds: the
+  follower's own order (a flag), the tracks kept out (a 64-bit key per removed occurrence, with the key of the
+  track before it, not counting tracks added here, 1 when it was first, 0 when not known (records from 0.3.0, and
+  removals made together with a reorder), and a stand-in flag),
   the tracks kept in (a key and the key of the leader track it followed, or none for the top), the hash of the
   playlist as the component last left it, and a "fetch again" flag. A key is a 64-bit hash of the path, eight bytes at a time
   with MurmurHash3's 64-bit finaliser as the mixer, and of the subsong.
@@ -430,19 +455,30 @@ as a local copy". As built:
   a mirror is checked clean, after each apply, and after a kept change.
 - On the edit timer a changed mirror is compared with that record: counts per key give the removed and added tracks,
   and a walk of both lists that skips them shows whether the order changed. If each part is allowed by its option,
-  it is recorded in the tag and the mirror stays a mirror; a track removed that had been added here, or added that
-  had been removed here, cancels the earlier record. Otherwise, or with no record (a change made while the component
-  was not running), the mirror is split as above, its local changes cleared; but a mirror whose tracks are then
-  exactly the leader's is not split: its records are cleared and it is an exact copy again.
+  it is recorded in the tag and the mirror stays a mirror; a track removed that had been added here cancels that
+  record. A track added that had been removed here cancels the removal: put back after the same track it was
+  removed from (looking past tracks put back in the same edit and past neighbours that were removed too), or with
+  no known position, it is an undo; anywhere else it is a move, which needs the moving option and gives the mirror
+  its own order. Neither needs the adding option. Otherwise, or with no record (a change made while the component was not running), the mirror is split as
+  above, its local changes cleared; but a mirror whose tracks are then exactly the leader's is not split: its
+  records are cleared and it is an exact copy again. The record of what a mirror holds is also taken for a playlist
+  taken over as a mirror without a fetch, and, while a first backup is pending at start, for every mirror that
+  matches its tag, so edits made then are kept too (audit 2026-11-30, P3 and P10).
 - Cost on the main thread: the records touch only the keys they name, and a reorder kept as the follower's own order
   is merged with one sort of both key lists; the keys of the leader's playlist are worked out once per arrival, those
   of the mirror come from the check that precedes the merge. Steps under 100 ms are acceptable here (Jon,
   2026-11-28: "50ms is fine, under 100ms even is fine ... i just dont want the code bloated and complicated and
   touchy"), so nothing is cached across steps for speed.
 - When the leader's content arrives it is merged: for each key the leader's earlier count is worked out from the
-  playlist and the records; a track the leader adds that was added here, or removes that was removed here, ends that
-  record. Without an own order the result is the leader's order without the kept-out tracks, with each kept-in track
-  after the first occurrence of the track it followed (at the end if that one is gone). With an own order the
+  playlist and the records; a track the leader removes that was removed here ends that record. A track the leader
+  adds that was added here is taken as the one added here: a stand-in record keeps the leader's copy out, the one
+  added here stays where it was put, and if the leader removes it again the stand-in ends and the track added here
+  stays (audit P11). There are never more stand-ins than tracks added here, so a second copy the leader adds is
+  shown; the user's own edits never cancel a stand-in (removing the track added here leaves the leader's copy out,
+  putting it back is a new track added here). Without an own order the result is the leader's order without the kept-out tracks, each
+  kept-out record taking the first occurrence after the first occurrence of the track it followed (the first
+  occurrence if there is none), with each kept-in track after the first occurrence of the track it followed (at the
+  end if that one is gone). With an own order the
   follower's playlist stays as it is except that tracks the leader removed leave (the last occurrences) and tracks
   the leader added go right after the track they follow on the leader (Jon: "Next to its neighbours"); a reorder on
   the leader changes nothing (Jon: "Keep the follower's order").
@@ -519,10 +555,12 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
   `core/backup_names`, with unit tests). The component's own folder calls use the `\\?\` form, so a backup path
   may pass 260 characters. Files are written with `playlist_loader::g_save_playlist`, the writer foobar2000 itself
   uses, and load back with File > Load playlist (on 2.x that dialog runs in foobar2000's `fooHelper` process).
-- **How many**: after each backup, folders whose names start with a date and time are sorted, oldest first, and
-  removed until 30 remain, besides the newest "before following" one, which is always kept (Jon, 2026-11-28:
-  "Always keep it"). The folder just written is never removed, even when the clock was set back and its name sorts
-  first. Only `.fpl` files are deleted; a folder that still holds anything else stays (`core/backup_names`).
+- **How many**: after each backup, folders whose names start with a date and time are grouped by their reason, and
+  each reason keeps its newest 30, oldest removed first (Jon, 2026-12-01: "Each kind keeps its own 30"), so
+  deletions by the leader never push out a backup made before taking over a playlist or before making exact copies.
+  The newest "before following" one is always kept (Jon, 2026-11-28: "Always keep it"), now within its own 30. The
+  folder just written is never removed, even when the clock was set back and its name sorts first. Only `.fpl`
+  files are deleted; a folder that still holds anything else stays (`core/backup_names`).
 - The engine remembers which content it has saved, so a retry does not save it again; it trusts only the last 10
   backups for that, since only 30 are kept on disk.
 - The settings page has **Open backups**, which creates the folder if needed and opens it in Explorer.
@@ -543,7 +581,14 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
 
 ## 10. Settings
 
-Stored as legacy `cfg_var` objects (target 80), one GUID each; seen to persist on 1.6.20 and 2.26.3.
+Stored as legacy `cfg_var` objects (target 80), one GUID each; seen to persist on 1.6.20 and 2.26.3. 2.x writes
+them only at exit, so a kill loses them while it keeps the playlists (audit 2026-11-30, P1; rig `probe`
+2026-12-01: lost even 10 s after the write, kept after `main_saveconfig()`, which took 13 to 15 ms; 2.x's
+`configStore` lost a value killed within 300 ms). So whenever the follower changes its own state (the leader it
+learned, the "before following" record, the "not wanted here" list), and on Apply, the component asks foobar2000 to
+save the configuration on the next main-thread turn on 2.x. On 1.x it does nothing more: there the playlists wait
+for the same save, and autosave counts only playlist changes, as section 9 says. The "not wanted here" list stores names in hex, so names keep leading and trailing
+spaces and line breaks.
 
 | Setting | Default | Where |
 |---|---|---|

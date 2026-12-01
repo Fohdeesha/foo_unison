@@ -37,6 +37,23 @@ long long g_stall_ticks = 0;
 bool g_busy = false;
 int g_modal_depth = 0;
 std::vector<std::string> g_events;
+std::vector<std::string> g_startup;
+bool g_polled_once = false;
+cfg_string g_probe_setting(GUID{0x2d1b7c44, 0x91e3, 0x4f0a, {0xb6, 0x52, 0x0e, 0x7d, 0x13, 0xa9, 0x48, 0xc1}}, "");
+
+void sample_playlists(const char* when) {
+	auto manager = playlist_manager::get();
+	const size_t count = manager->get_playlist_count();
+	for (size_t i = 0; i < count; ++i) {
+		pfc::string8 name;
+		manager->playlist_get_name(i, name);
+		metadb_handle_list items;
+		manager->playlist_get_all_items(i, items);
+		std::string line = std::string(when) + "\t" + std::to_string(i) + "\t" + name.get_ptr() + "\tcount " + std::to_string(manager->playlist_get_item_count(i)) + "\titems " + std::to_string(items.get_count());
+		if (items.get_count() > 0) line += "\tfirst " + std::string(items[0]->get_path());
+		g_startup.push_back(line);
+	}
+}
 
 std::wstring wide(const std::string& text) {
 	if (text.empty()) return {};
@@ -314,6 +331,71 @@ std::filesystem::path profile_folder() {
 	return std::filesystem::path(wide(profile));
 }
 
+std::vector<std::string> g_menu_calls;
+
+std::string caller_name(const GUID& caller) {
+	if (caller == contextmenu_item::caller_playlist_manager) return "playlist manager";
+	if (caller == contextmenu_item::caller_active_playlist_selection) return "active playlist selection";
+	if (caller == contextmenu_item::caller_active_playlist) return "active playlist";
+	if (caller == contextmenu_item::caller_now_playing) return "now playing";
+	if (caller == contextmenu_item::caller_keyboard_shortcut_list) return "keyboard shortcut list";
+	if (caller == contextmenu_item::caller_media_library_viewer) return "media library viewer";
+	if (caller == contextmenu_item::caller_undefined) return "undefined";
+	return pfc::print_guid(caller).get_ptr();
+}
+
+class probe_menu : public contextmenu_item_simple {
+public:
+	unsigned get_num_items() override { return 1; }
+	void get_item_name(unsigned, pfc::string_base& out) override { out = "Unison test driver probe"; }
+	void context_command(unsigned, metadb_handle_list_cref, const GUID&) override {}
+	bool context_get_display(unsigned, metadb_handle_list_cref data, pfc::string_base& out, unsigned& flags, const GUID& caller) override {
+		auto manager = playlist_manager::get();
+		pfc::string8 active = "none";
+		const size_t index = manager->get_active_playlist();
+		if (index != SIZE_MAX) manager->playlist_get_name(index, active);
+		const std::string text = "Probe: " + caller_name(caller) + ", " + number(static_cast<long long>(data.get_count())) + " tracks, active " + active.get_ptr();
+		if (g_menu_calls.size() < 1000) g_menu_calls.push_back(text);
+		out = text.c_str();
+		flags = 0;
+		return true;
+	}
+	GUID get_item_guid(unsigned) override { return GUID{0x6c1f3e2a, 0x84b7, 0x4d19, {0xa2, 0x5e, 0x0f, 0x93, 0x71, 0xc4, 0x2d, 0x88}}; }
+	bool get_item_description(unsigned, pfc::string_base& out) override {
+		out = "Shows where the menu was opened from.";
+		return true;
+	}
+};
+
+contextmenu_item_factory_t<probe_menu> g_probe_menu;
+
+class probe_lock : public playlist_lock {
+public:
+	explicit probe_lock(std::string name) : m_name(std::move(name)) {}
+	bool query_items_add(t_size, const pfc::list_base_const_t<metadb_handle_ptr>&, const bit_array&) override { return true; }
+	bool query_items_reorder(const t_size*, t_size) override { return true; }
+	bool query_items_remove(const bit_array&, bool) override { return true; }
+	bool query_item_replace(t_size, const metadb_handle_ptr&, const metadb_handle_ptr&) override { return true; }
+	bool query_playlist_rename(const char*, t_size) override { return true; }
+	bool query_playlist_remove() override { return true; }
+	bool execute_default_action(t_size) override { return false; }
+	void on_playlist_index_change(t_size) override {}
+	void on_playlist_remove() override {}
+	void get_lock_name(pfc::string_base& out) override {
+		++m_name_queries;
+		out = m_name.c_str();
+	}
+	void show_ui() override {}
+	t_uint32 get_filter_mask() override { return 0; }
+	int name_queries() const { return m_name_queries; }
+
+private:
+	std::string m_name;
+	int m_name_queries = 0;
+};
+
+std::vector<service_ptr_t<probe_lock>> g_probe_locks;
+
 std::map<std::string, Handler> make_handlers() {
 	std::map<std::string, Handler> handlers;
 
@@ -451,6 +533,10 @@ std::map<std::string, Handler> make_handlers() {
 		const size_t index = manager->create_playlist_ex(arg(args, 1).c_str(), SIZE_MAX, SIZE_MAX, items, &reader, fb2k::noAbort);
 		if (index == SIZE_MAX) throw std::runtime_error("create_playlist_ex refused");
 		out += number(static_cast<long long>(index)) + "\tsideinfo_bytes\t" + number(static_cast<long long>(side.get_size())) + "\n";
+	};
+
+	handlers["startup"] = [](const Args&, std::string& out) {
+		for (const std::string& line : g_startup) out += line + "\n";
 	};
 
 	handlers["info"] = [](const Args&, std::string& out) {
@@ -627,6 +713,80 @@ std::map<std::string, Handler> make_handlers() {
 		out += playlist_manager_v2::get()->playlist_remove_property(playlist_arg(args, 0), guid_arg(args, 1)) ? "removed\n" : "absent\n";
 	};
 
+	handlers["addhex"] = [](const Args& args, std::string& out) {
+		const size_t playlist = playlist_arg(args, 0);
+		const t_uint32 subsong = static_cast<t_uint32>(std::stoul(arg(args, 1)));
+		metadb_handle_list list;
+		auto database = metadb::get();
+		for (size_t i = 2; i < args.size(); ++i) {
+			const pfc::array_t<t_uint8> bytes = unhex(args[i]);
+			const std::string path(reinterpret_cast<const char*>(bytes.get_ptr()), bytes.get_size());
+			list.add_item(database->handle_create(path.c_str(), subsong));
+		}
+		auto manager = playlist_manager::get();
+		if (manager->playlist_insert_items(playlist, manager->playlist_get_item_count(playlist), list, pfc::bit_array_false()) == SIZE_MAX) throw std::runtime_error("playlist_insert_items refused");
+		out += "inserted\t" + number(static_cast<long long>(list.get_count())) + "\n";
+	};
+
+	handlers["dumphex"] = [](const Args& args, std::string& out) {
+		metadb_handle_list items;
+		playlist_manager::get()->playlist_get_all_items(playlist_arg(args, 0), items);
+		for (size_t i = 0; i < items.get_count(); ++i) {
+			const char* path = items[i]->get_path();
+			out += "H\t" + number(items[i]->get_subsong_index()) + "\t" + hex(reinterpret_cast<const t_uint8*>(path), strlen(path)) + "\n";
+		}
+	};
+
+	handlers["cfgset"] = [](const Args& args, std::string&) {
+		g_probe_setting = arg(args, 0).c_str();
+	};
+
+	handlers["cfgget"] = [](const Args&, std::string& out) {
+		out += std::string("value\t") + g_probe_setting.get_ptr() + "\n";
+	};
+
+	handlers["storeset"] = [](const Args& args, std::string& out) {
+		auto store = fb2k::configStore::tryGet();
+		if (!store.is_valid()) {
+			out += "absent\n";
+			return;
+		}
+		const double start = now_ms();
+		store->setConfigString(arg(args, 0).c_str(), arg(args, 1).c_str());
+		out += "set\tms\t" + milliseconds(now_ms() - start) + "\n";
+	};
+
+	handlers["storeget"] = [](const Args& args, std::string& out) {
+		auto store = fb2k::configStore::tryGet();
+		if (!store.is_valid()) {
+			out += "absent\n";
+			return;
+		}
+		out += std::string("value\t") + store->getConfigString(arg(args, 0).c_str(), "")->c_str() + "\n";
+	};
+
+	handlers["probelock"] = [](const Args& args, std::string& out) {
+		auto lock = fb2k::service_new<probe_lock>(arg(args, 1));
+		const bool installed = playlist_manager::get()->playlist_lock_install(playlist_arg(args, 0), lock);
+		if (installed) g_probe_locks.push_back(lock);
+		out += installed ? "installed\n" : "refused\n";
+	};
+
+	handlers["probeunlock"] = [](const Args& args, std::string& out) {
+		const size_t playlist = playlist_arg(args, 0);
+		int removed = 0;
+		for (auto& lock : g_probe_locks) {
+			if (lock.is_valid() && playlist_manager::get()->playlist_lock_uninstall(playlist, lock)) ++removed;
+		}
+		out += "removed\t" + number(removed) + "\n";
+	};
+
+	handlers["menucalls"] = [](const Args&, std::string& out) {
+		for (const std::string& line : g_menu_calls) out += "M\t" + line + "\n";
+		g_menu_calls.clear();
+		for (const auto& lock : g_probe_locks) out += "L\t" + number(lock->name_queries()) + "\n";
+	};
+
 	handlers["saveconfig"] = [](const Args&, std::string& out) {
 		const double start = now_ms();
 		const bool result = standard_commands::main_saveconfig();
@@ -692,12 +852,20 @@ std::map<std::string, Handler> make_handlers() {
 
 	handlers["advconfig"] = [](const Args& args, std::string& out) {
 		const GUID wanted = guid_arg(args, 0);
-		const bool state = arg(args, 1) == "1";
 		for (auto entry : advconfig_entry::enumerate()) {
 			if (entry->get_guid() != wanted) continue;
 			advconfig_entry_checkbox::ptr box;
-			if (!entry->cast(box)) throw std::runtime_error("that advanced setting is not a checkbox");
-			box->set_state(state);
+			advconfig_entry_string::ptr text;
+			if (entry->cast(box)) {
+				box->set_state(arg(args, 1) == "1");
+			} else if (entry->cast(text)) {
+				text->set_state(arg(args, 1).c_str());
+				pfc::string8 now;
+				text->get_state(now);
+				out += std::string("value\t") + now.get_ptr() + "\n";
+			} else {
+				throw std::runtime_error("that advanced setting is neither a checkbox nor a text field");
+			}
 			out += "set\n";
 			return;
 		}
@@ -772,6 +940,10 @@ std::string run_command(const std::string& text) {
 void poll() {
 	if (g_busy) return;
 	g_busy = true;
+	if (!g_polled_once) {
+		g_polled_once = true;
+		sample_playlists("first poll");
+	}
 	std::vector<std::filesystem::path> commands;
 	std::error_code error;
 	for (std::filesystem::directory_iterator it(g_folder, error), end; !error && it != end; it.increment(error)) {
@@ -816,6 +988,8 @@ public:
 		std::error_code error;
 		std::filesystem::create_directories(g_folder, error);
 		g_poll_timer = SetTimer(nullptr, 0, 100, &on_poll_timer);
+		sample_playlists("on_init");
+		fb2k::inMainThread([] { sample_playlists("after on_init"); });
 		std::ofstream ready(g_folder / L"ready", std::ios::binary | std::ios::trunc);
 		ready << GetCurrentProcessId();
 	}

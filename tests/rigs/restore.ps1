@@ -166,6 +166,7 @@ function Restore-ThroughMenu($rig, [string]$file, [string]$what) {
     $closed = Wait-Until { [RigWindows]::FindAnyWindow('Load Playlist') -eq [IntPtr]::Zero } 20
     Assert-Rig $closed "${what}: the dialog closed"
     $arrived = Wait-Until { (Get-NewLists $rig $before).Count -gt 0 } 20
+    Assert-Rig $arrived "${what}: a new playlist appeared after Open"
     if (-not $arrived) { Write-RigWindows $rig 'after Open' }
     $answered = Wait-Until { Test-Path $reply } 20
     Assert-Rig $answered "${what}: the menu command finished"
@@ -197,7 +198,7 @@ try {
     Assert-Rig (Open-UnisonPage $leader) 'leader: the page opens'
     Assert-Rig ((Set-PageChoice $leader $idRole 1) -and (Set-PageText $leader $idPort "$port") -and (Push-RigApply $leader)) 'leader: Leader applied'
     Assert-Rig (Wait-Until { (Get-Status $leader) -like "Listening on port $port.*" } 20) "leader listens: '$(Get-Status $leader)'"
-    [void](Close-UnisonPage $leader)
+    Assert-Rig (Close-UnisonPage $leader) "$($leader.Name): the page closes"
 
     foreach ($follower in $one, $two) {
         $before = Get-Snapshot $follower
@@ -207,7 +208,7 @@ try {
         $done = (Set-PageChoice $follower $idMain 0) -and (Set-PageText $follower $idAddress "127.0.0.1:$port") -and $done
         Assert-Rig ($done -and (Push-RigApply $follower)) "$($follower.Name): Follower applied"
         Assert-Rig (Wait-Until { (Get-Status $follower) -like 'Connected to *' } 30) "$($follower.Name) follows: '$(Get-Status $follower)'"
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
         Start-Sleep -Seconds 3
         $first = Find-Backups $follower 'before following'
         Assert-Rig ($first.Count -eq 1) "$($follower.Name): one backup of everything ($($first.Count))"

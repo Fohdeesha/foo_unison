@@ -1,5 +1,7 @@
 #include "test.h"
 
+#include <memory>
+
 #include "fakes.h"
 #include "host/platform_win.h"
 #include "support.h"
@@ -44,8 +46,14 @@ const LocalList* mirror_of(World& world, const std::string& main_name) {
 	return nullptr;
 }
 
-void expect_in_step(World& world) {
+void split_everything(World& world) {
+	world.settings.rules = LocalRules{false, false, false};
+	world.reconfigure();
+}
+
+void expect_in_step(World& world, int copies = 0) {
 	CHECK_EQ(world.mirrors_differ(), std::string());
+	CHECK_EQ(world.follower_side.copies, copies);
 	CHECK(world.follower_side.violations.empty());
 	if (!world.follower_side.violations.empty()) CHECK_EQ(world.follower_side.violations.front(), std::string());
 	CHECK(world.follower_engine.settled());
@@ -257,7 +265,7 @@ TEST(follower_clash_keep_mine_as_local) {
 	CHECK(world.follower_engine.resolve_clash(id, ClashChoice::keep_mine));
 	world.follower_side.allow_user_playlist_changes = false;
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	const std::vector<std::string> expected = {"Rock (local 2)", "Rock (local)", "Rock"};
 	CHECK(world.follower_side.names() == expected);
 	CHECK(world.follower_side.playlists[0].entries == tracks(10, 77));
@@ -409,6 +417,7 @@ TEST(follower_ignored_names_are_never_adopted_changed_or_deleted) {
 
 TEST(follower_an_edit_is_split_off_and_the_mirror_put_back) {
 	World world;
+	split_everything(world);
 	sync(world, 3);
 	world.follower_side.active_index = world.follower_side.index_of("List 1");
 	auto edited = tracks(21, 2);
@@ -418,7 +427,7 @@ TEST(follower_an_edit_is_split_off_and_the_mirror_put_back) {
 	world.run();
 	CHECK_EQ(world.follower_side.copies, 0);
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	const std::vector<std::string> expected = {"List 0", "List 1", "List 1 (local)", "List 2"};
 	CHECK(world.follower_side.names() == expected);
 	CHECK(world.follower_side.playlists[2].entries == edited);
@@ -431,7 +440,7 @@ TEST(follower_an_edit_is_split_off_and_the_mirror_put_back) {
 	again.erase(again.begin());
 	world.user_edit("List 1", again);
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	const std::vector<std::string> expected_again = {"List 0", "List 1", "List 1 (local 2)", "List 1 (local)", "List 2"};
 	CHECK(world.follower_side.names() == expected_again);
 	CHECK(world.follower_side.playlists[2].entries == again);
@@ -459,7 +468,7 @@ TEST(follower_a_renamed_mirror_gives_the_copy_the_new_name) {
 	sync(world, 2);
 	world.user_rename("List 1", "My favourites");
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, 1);
 	const std::vector<std::string> expected = {"List 0", "List 1", "My favourites"};
 	CHECK(world.follower_side.names() == expected);
 	CHECK(world.follower_side.playlists[2].entries == tracks(21, 2));
@@ -471,6 +480,7 @@ TEST(follower_a_renamed_mirror_gives_the_copy_the_new_name) {
 
 TEST(follower_an_edit_made_offline_is_split_once_and_put_back_after_connecting) {
 	World world;
+	split_everything(world);
 	sync(world, 2);
 	world.disconnect();
 	auto edited = tracks(21, 2);
@@ -489,18 +499,21 @@ TEST(follower_an_edit_made_offline_is_split_once_and_put_back_after_connecting) 
 	edited.push_back({"file://offline 2", 0});
 	world.user_edit("List 1", edited);
 	world.settle();
-	CHECK_EQ(world.follower_side.copies, 2);
-	CHECK(world.follower_side.find("List 1 (local 2)")->entries == edited);
+	CHECK_EQ(world.follower_side.copies, 1);
+	CHECK(world.follower_side.find("List 1 (local 2)") == nullptr);
 
 	world.connect();
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	CHECK_EQ(world.follower_side.copies, 2);
+	const LocalList* second = world.follower_side.find("List 1 (local 2)");
+	CHECK(second && second->entries == edited);
 	CHECK(world.follower_side.find("List 1")->entries == tracks(21, 2));
 }
 
 TEST(follower_an_edit_found_after_a_restart_is_split_off) {
 	World world;
+	split_everything(world);
 	sync(world, 2);
 	world.disconnect();
 	auto edited = tracks(21, 2);
@@ -508,7 +521,7 @@ TEST(follower_an_edit_found_after_a_restart_is_split_off) {
 	world.follower_side.find("List 1")->entries = edited;
 	world.connect();
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	CHECK_EQ(world.follower_side.copies, 1);
 	CHECK(world.follower_side.find("List 1 (local)")->entries == edited);
 }
@@ -520,6 +533,10 @@ TEST(follower_an_interrupted_apply_is_finished_without_making_a_copy) {
 	LocalList* mirror = world.follower_side.find("List 1");
 	mirror->entries.resize(7);
 	mirror->tag->needs_content = true;
+	std::destroy_at(&world.follower_engine);
+	std::construct_at(&world.follower_engine, world.platform, world.follower_side);
+	world.follower_engine.configure(world.settings, {});
+	world.follower_engine.verify_all();
 	world.connect();
 	world.settle();
 	expect_in_step(world);
@@ -529,6 +546,7 @@ TEST(follower_an_interrupted_apply_is_finished_without_making_a_copy) {
 
 TEST(follower_an_edit_while_the_main_side_changes_too_keeps_both) {
 	World world;
+	split_everything(world);
 	sync(world, 2);
 	auto edited = tracks(21, 2);
 	edited.push_back({"file://mine", 0});
@@ -537,7 +555,7 @@ TEST(follower_an_edit_while_the_main_side_changes_too_keeps_both) {
 	world.main_changed("List 1");
 	world.run();
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	CHECK_EQ(world.follower_side.copies, 1);
 	CHECK(world.follower_side.find("List 1 (local)")->entries == edited);
 }
@@ -732,6 +750,7 @@ TEST(follower_an_answer_does_not_cover_deletions_that_came_later) {
 
 TEST(follower_a_mirror_with_unsplit_edits_is_copied_before_it_is_deleted) {
 	World world;
+	split_everything(world);
 	sync(world, 8);
 	auto edited = tracks(22, 3);
 	edited.push_back({"file://kept", 0});
@@ -740,7 +759,7 @@ TEST(follower_a_mirror_with_unsplit_edits_is_copied_before_it_is_deleted) {
 	world.main_structure_changed();
 	world.run();
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	CHECK(world.follower_side.find("List 2") == nullptr);
 	const LocalList* copy = world.follower_side.find("List 2 (local)");
 	CHECK(copy != nullptr && copy->entries == edited);
@@ -769,6 +788,7 @@ TEST(follower_a_large_playlist_is_applied_in_bounded_steps) {
 TEST(follower_refusals_from_foobar2000_are_survived_and_retried) {
 	for (int kind = 0; kind < 6; ++kind) {
 		World world;
+		split_everything(world);
 	sync(world, 4);
 		fakes::FollowerSide& side = world.follower_side;
 		bool& flag = kind == 0 ? side.refuse_create : kind == 1 ? side.refuse_rename : kind == 2 ? side.refuse_replace : kind == 3 ? side.refuse_remove : kind == 4 ? side.refuse_prepare : side.refuse_copy;
@@ -788,15 +808,16 @@ TEST(follower_refusals_from_foobar2000_are_survived_and_retried) {
 		}
 		world.settle();
 		CHECK(side.violations.empty());
-		CHECK(side.playlists.size() <= 7);
-		CHECK(side.copies <= 1);
+		const std::size_t expected_sizes[] = {4, 5, 5, 6, 5, 4};
+		CHECK_EQ(side.playlists.size(), expected_sizes[kind]);
+		CHECK_EQ(side.copies, kind == 5 ? 0 : 1);
 		CHECK(world.follower_engine.take_retry_wanted());
 		flag = false;
 		world.follower_engine.retry_timer_fired();
 		world.settle();
 		world.follower_engine.retry_timer_fired();
 		world.settle();
-		expect_in_step(world);
+		expect_in_step(world, world.follower_side.copies);
 		CHECK_EQ(side.copies, 1);
 		CHECK(side.find("List 3 (local)") != nullptr && side.find("List 3 (local)")->entries == edited);
 	}
@@ -804,6 +825,7 @@ TEST(follower_refusals_from_foobar2000_are_survived_and_retried) {
 
 TEST(follower_a_refused_rename_back_never_piles_up_copies) {
 	World world;
+	split_everything(world);
 	sync(world, 2);
 	world.follower_side.refuse_rename = true;
 	world.user_rename("List 1", "Mine now");
@@ -817,7 +839,7 @@ TEST(follower_a_refused_rename_back_never_piles_up_copies) {
 	world.follower_side.refuse_rename = false;
 	world.follower_engine.retry_timer_fired();
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	CHECK_EQ(world.follower_side.copies, 1);
 }
 
@@ -940,6 +962,8 @@ TEST(follower_random_changes_on_the_main_side_always_end_in_step) {
 TEST(follower_random_changes_on_both_sides_lose_no_edit_and_end_in_step) {
 	support::Random random(909);
 	World world;
+	split_everything(world);
+	world.engine_clock_step = 660000;
 	world.approve_deletions = true;
 	for (int i = 0; i < 6; ++i) world.main_add("List " + std::to_string(i), tracks(10 + random.below(30), random.next()));
 	world.connect();
@@ -990,6 +1014,7 @@ TEST(follower_random_changes_on_both_sides_lose_no_edit_and_end_in_step) {
 
 TEST(follower_two_mirrors_that_cannot_be_split_do_not_spin) {
 	World world;
+	split_everything(world);
 	sync(world, 3);
 	world.follower_side.refuse_copy = true;
 	auto first = tracks(20, 1);
@@ -1008,7 +1033,7 @@ TEST(follower_two_mirrors_that_cannot_be_split_do_not_spin) {
 	world.follower_side.refuse_copy = false;
 	world.follower_engine.retry_timer_fired();
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	CHECK_EQ(world.follower_side.copies, 2);
 	CHECK(world.follower_side.find("List 0 (local)")->entries == first);
 	CHECK(world.follower_side.find("List 1 (local)")->entries == second);
@@ -1016,6 +1041,7 @@ TEST(follower_two_mirrors_that_cannot_be_split_do_not_spin) {
 
 TEST(follower_a_refused_tag_write_never_piles_up_copies) {
 	World world;
+	split_everything(world);
 	sync(world, 2);
 	world.follower_side.refuse_tag = true;
 	auto edited = tracks(21, 2);
@@ -1038,13 +1064,14 @@ TEST(follower_a_refused_tag_write_never_piles_up_copies) {
 	world.follower_side.refuse_tag = false;
 	world.follower_engine.retry_timer_fired();
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	CHECK_EQ(world.follower_side.copies, 1);
 	CHECK(world.follower_side.find("List 1 (local)")->entries == edited);
 }
 
 TEST(follower_an_edit_made_after_a_refused_update_is_still_kept) {
 	World world;
+	split_everything(world);
 	sync(world, 2);
 	world.follower_side.refuse_replace = true;
 	world.main_side.find("List 1")->entries.push_back({"file://from the leader", 0});
@@ -1058,7 +1085,7 @@ TEST(follower_an_edit_made_after_a_refused_update_is_still_kept) {
 	world.follower_side.refuse_replace = false;
 	world.follower_engine.retry_timer_fired();
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	CHECK_EQ(world.follower_side.copies, 1);
 	CHECK(world.follower_side.find("List 1 (local)") != nullptr && world.follower_side.find("List 1 (local)")->entries == edited);
 }
@@ -1071,7 +1098,7 @@ TEST(follower_a_half_done_change_is_finished_and_not_taken_for_an_edit) {
 	world.main_changed("List 1");
 	world.settle();
 	CHECK(world.follower_side.find("List 1")->tag->needs_content);
-	CHECK_EQ(world.follower_side.find("List 1")->entries.size(), std::size_t{20});
+	CHECK(world.follower_side.find("List 1")->entries.size() > std::size_t{20});
 	world.follower_side.break_replace = false;
 	world.follower_engine.retry_timer_fired();
 	world.settle();
@@ -1081,6 +1108,7 @@ TEST(follower_a_half_done_change_is_finished_and_not_taken_for_an_edit) {
 
 TEST(follower_an_edit_found_at_connect_that_cannot_be_split_is_tried_again) {
 	World world;
+	split_everything(world);
 	sync(world, 2);
 	world.disconnect();
 	auto edited = tracks(21, 2);
@@ -1094,7 +1122,7 @@ TEST(follower_an_edit_found_at_connect_that_cannot_be_split_is_tried_again) {
 	world.follower_side.refuse_copy = false;
 	world.follower_engine.retry_timer_fired();
 	world.settle();
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 	CHECK_EQ(world.follower_side.copies, 1);
 	CHECK(world.follower_side.find("List 1 (local)")->entries == edited);
 }
@@ -1588,6 +1616,7 @@ TEST(follower_saves_a_mirror_only_once_while_foobar_refuses_to_delete_it) {
 
 TEST(follower_saves_a_mirror_again_when_it_changed_since_its_last_backup) {
 	World world;
+	split_everything(world);
 	sync(world, 8);
 	world.main_side.playlists.erase(world.main_side.playlists.begin() + 3);
 	world.follower_side.refuse_remove = true;
@@ -1605,7 +1634,7 @@ TEST(follower_saves_a_mirror_again_when_it_changed_since_its_last_backup) {
 	CHECK(world.follower_side.find("List 3 (local)") != nullptr);
 	CHECK_EQ(world.follower_side.backups_of(BackupReason::deleting_mirrors), std::size_t{2});
 	CHECK(backup_holds(last_backup(world, BackupReason::deleting_mirrors), "List 3", edited));
-	expect_in_step(world);
+	expect_in_step(world, world.follower_side.copies);
 }
 
 TEST(follower_saves_its_playlist_only_once_while_foobar_refuses_to_mark_it) {

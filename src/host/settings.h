@@ -56,6 +56,7 @@ Sync sync_defaults();
 std::vector<std::string> ignore_names();
 
 Id instance_id();
+void keep_now();
 std::string computer_name();
 std::uint16_t discovery_port();
 bool verbose_log();

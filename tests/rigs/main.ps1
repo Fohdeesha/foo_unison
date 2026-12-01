@@ -181,10 +181,24 @@ function Test-MainRig($definition, [int]$port) {
     }
     $flood = Invoke-Client @('abuse', '127.0.0.1', "$port", 'flood')
     Assert-Rig ((Get-ClientValue $flood 'server_stopped_taking') -eq '1') "a client that floods and never reads is cut off ($($flood -join ' ' -replace "`t", ' '))"
-    $crowd = Invoke-Client @('crowd', '127.0.0.1', "$port", '17')
+    Start-Sleep -Seconds 3
+    $sameAddress = Invoke-Client @('crowd', '127.0.0.1', "$port", '5')
+    Assert-Rig ((Get-ClientValue $sameAddress 'accepted') -eq '4') "four followers from one address are accepted ($(@($sameAddress | Select-Object -Last 2) -join ' | ' -replace "`t", ' '))"
+    $fifth = @($sameAddress | Where-Object { $_ -like "connection`t5`t*" })
+    Assert-Rig ($fifth.Count -eq 1 -and $fifth[0] -ceq "connection`t5`tthe connection was closed by the other side") "the fifth from that address is turned away before any greeting ($($fifth -join '' -replace "`t", ' '))"
+    Start-Sleep -Seconds 3
+    $sources = [string[]]@(11..27 | ForEach-Object { "127.0.0.$_" })
+    $relay = [RigRelay]::new('127.0.0.1', $port, $sources)
+    try {
+        $crowd = Invoke-Client @('crowd', '127.0.0.1', "$($relay.Port)", '17')
+        $relayed = $relay.Connections
+    } finally {
+        $relay.Dispose()
+    }
+    Assert-Rig ($relayed -eq 17) "seventeen followers came from seventeen addresses, 127.0.0.11 to 127.0.0.27 ($relayed relayed)"
     Assert-Rig ((Get-ClientValue $crowd 'accepted') -eq '16') "sixteen followers are accepted and the seventeenth is not ($(@($crowd | Select-Object -Last 2) -join ' | ' -replace "`t", ' '))"
     Assert-Rig (@($crowd | Where-Object { $_ -like "connection`t17`t*no room*" }).Count -eq 1) 'the seventeenth is told there is no room'
-    Start-Sleep -Seconds 1
+    Start-Sleep -Seconds 3
     $third = Test-Fetch $rig $port 'after-abuse'
     Assert-Rig (-not $rig.Process.HasExited) 'foobar2000 is still running after all of that'
 
@@ -194,8 +208,19 @@ function Test-MainRig($definition, [int]$port) {
     Assert-Rig ($discoverKey.Count -eq 1 -and ($discoverKey[0] -split "`t")[4] -eq '1') 'discovery says a key is needed'
     $noKey = Invoke-Client @('fetch', '127.0.0.1', "$port", (Join-Path $Out 'never.txt'))
     Assert-Rig (($noKey -join ' ') -like '*refused the network key*') "without the key the client is refused ($($noKey -join ' ' -replace "`t", ' '))"
-    $wrongKey = Invoke-Client @('fetch', '127.0.0.1', "$port", (Join-Path $Out 'never.txt'), 'open sesam')
-    Assert-Rig (($wrongKey -join ' ') -like '*refused the network key*') 'with a wrong key the client is refused'
+    Start-Sleep -Milliseconds 1500
+    $wrongKey = Invoke-Client @('crowd', '127.0.0.1', "$port", '2', 'open sesam')
+    $wrongAt = [Diagnostics.Stopwatch]::StartNew()
+    $firstTry = @($wrongKey | Where-Object { $_ -like "connection`t1`t*" })
+    $secondTry = @($wrongKey | Where-Object { $_ -like "connection`t2`t*" })
+    Assert-Rig ($firstTry.Count -eq 1 -and $firstTry[0] -like '*refused the network key*') "1.5 s after the first refusal, a wrong key is refused with the key message ($($firstTry -join '' -replace "`t", ' '))"
+    Assert-Rig ($secondTry.Count -eq 1 -and $secondTry[0] -ceq "connection`t2`tthe connection was closed by the other side") "a second try straight after the wrong key is turned away before any greeting ($($secondTry -join '' -replace "`t", ' '))"
+    Start-Sleep -Milliseconds 1100
+    $early = Invoke-Client @('crowd', '127.0.0.1', "$port", '1', 'open sesame')
+    $earlyAfter = [math]::Round($wrongAt.Elapsed.TotalSeconds, 2)
+    $earlyTry = @($early | Where-Object { $_ -like "connection`t1`t*" })
+    Assert-Rig ($earlyTry.Count -eq 1 -and $earlyTry[0] -ceq "connection`t1`tthe connection was closed by the other side") "the right key $earlyAfter s after the second wrong key is still turned away: the pause doubled from 1 s to 2 s ($($earlyTry -join '' -replace "`t", ' '))"
+    Start-Sleep -Milliseconds ([math]::Max(0, 2600 - [int]$wrongAt.ElapsedMilliseconds))
     [void](Test-Fetch $rig $port 'with-key' 'open sesame')
 
     $blocker = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any), ($port + 1)

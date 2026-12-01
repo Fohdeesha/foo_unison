@@ -21,6 +21,9 @@ struct ServerConfig {
 	std::size_t reads_per_event = 16;
 	std::size_t connections_per_address = 4;
 	bool pause_after_wrong_key = true;
+	std::uint64_t first_key_pause_ms = 1000;
+	std::uint64_t longest_key_pause_ms = 60000;
+	std::size_t most_paused_addresses = 1024;
 };
 
 struct PeerLeft {

@@ -25,7 +25,7 @@ std::vector<Entry> MainSide::entries(std::size_t index) {
 
 bool MainSide::set_id(std::size_t index, const Id& id) {
 	if (refuse_ids) return false;
-	playlists.at(index).id = id;
+	if (!lose_ids) playlists.at(index).id = id;
 	++id_writes;
 	return true;
 }
@@ -49,7 +49,9 @@ LocalPlaylist FollowerSide::describe(std::size_t index) {
 
 std::vector<Entry> FollowerSide::entries(std::size_t index) {
 	++entry_reads;
-	return playlists.at(index).entries;
+	std::vector<Entry> result = playlists.at(index).entries;
+	if (after_entries) after_entries(index);
+	return result;
 }
 
 void FollowerSide::check_owned(std::size_t index, const char* what) {
@@ -172,16 +174,14 @@ ReplaceResult FollowerSide::replace_range(std::size_t index, std::size_t first, 
 		prepared.clear();
 		return ReplaceResult::refused_unchanged;
 	}
+	const std::size_t inserted = prepared.size();
+	list.entries.insert(list.entries.begin() + static_cast<std::ptrdiff_t>(first + removed), prepared.begin(), prepared.end());
+	prepared.clear();
+	if (break_replace && removed > 0) return inserted > 0 ? ReplaceResult::failed_changed : ReplaceResult::refused_unchanged;
 	list.entries.erase(list.entries.begin() + static_cast<std::ptrdiff_t>(first), list.entries.begin() + static_cast<std::ptrdiff_t>(first + removed));
-	if (break_replace) {
-		prepared.clear();
-		return ReplaceResult::failed_changed;
-	}
-	list.entries.insert(list.entries.begin() + static_cast<std::ptrdiff_t>(first), prepared.begin(), prepared.end());
 	last_first = first;
 	last_removed = removed;
-	last_inserted = prepared.size();
-	prepared.clear();
+	last_inserted = inserted;
 	++replaces;
 	return ReplaceResult::done;
 }
@@ -189,7 +189,7 @@ ReplaceResult FollowerSide::replace_range(std::size_t index, std::size_t first, 
 bool FollowerSide::set_tag(std::size_t index, const MirrorTag* tag) {
 	LocalList& list = playlists.at(index);
 	check_first_backup("tag");
-	if (refuse_tag) return false;
+	if (refuse_tag || tag_writes >= refuse_tags_from) return false;
 	++tag_writes;
 	if (tag) {
 		const auto round_trip = decode_tag(encode_tag(*tag));
@@ -232,7 +232,7 @@ World::World()
 	: platform(windows_platform()), main_id(support::id_of(0xA1)), main_engine(platform, main_side), follower_engine(platform, follower_side) {
 	settings.main_id = main_id;
 	settings.ignore_names = {"Selection", "Library Viewer Selection"};
-	settings.rules = LocalRules{false, false, false};
+	settings.rules = LocalRules{};
 	main_engine.configure(settings.ignore_names);
 	follower_engine.configure(settings, {});
 }
@@ -337,7 +337,10 @@ bool World::turn() {
 }
 
 void World::run() {
-	for (int guard = 0; guard < 2000000 && turn(); ++guard) {
+	for (int guard = 0; turn(); ++guard) {
+		if (guard < 2000000) continue;
+		follower_side.violations.push_back("the engines were still busy after 2,000,000 turns");
+		return;
 	}
 }
 
@@ -430,6 +433,14 @@ std::string World::mirrors_differ() {
 		if (mirror->entries != list.entries) return "\"" + list.name + "\" differs in content";
 		if (mirror->tag->needs_content || mirror->tag->split_hash) return "\"" + list.name + "\" is still marked as waiting for content";
 		if (mirror->tag->applied_hash != content_hash(platform, list.entries)) return "\"" + list.name + "\" carries another hash in its tag";
+		if (mirror->tag->applied_name != mirror->name) return "\"" + list.name + "\" carries another name in its tag";
+		if (!mirror->tag->local.empty() || mirror->tag->shown_hash || mirror->tag->refresh) return "\"" + list.name + "\" still carries local changes or marks in its tag";
+		const auto same_name_on_main = std::count_if(main_side.playlists.begin(), main_side.playlists.end(), [&list](const MainList& other) { return other.name == list.name; });
+		const auto same_name_here = std::count_if(follower_side.playlists.begin(), follower_side.playlists.end(), [&list](const LocalList& other) { return other.name == list.name && !other.made_by_user; });
+		if (same_name_here > same_name_on_main) return "\"" + list.name + "\" exists " + std::to_string(same_name_here) + " times among the playlists the follower made";
+	}
+	for (const LocalList& local : follower_side.playlists) {
+		if (!local.made_by_user && !local.ever_tagged) return "\"" + local.name + "\" was made by the follower and never became a mirror";
 	}
 	for (const LocalList& local : follower_side.playlists) {
 		if (local.tag && local.tag->main_id == settings.main_id && std::find(on_main.begin(), on_main.end(), local.tag->playlist_id) == on_main.end()) {

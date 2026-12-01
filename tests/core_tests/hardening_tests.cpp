@@ -29,6 +29,11 @@ std::vector<Entry> many(const std::string& prefix, int count) {
 	return result;
 }
 
+void split_everything(World& world) {
+	world.settings.rules = LocalRules{false, false, false};
+	world.reconfigure();
+}
+
 void keep_everything(World& world) {
 	world.settings.rules = LocalRules{true, true, true};
 	world.reconfigure();
@@ -98,14 +103,16 @@ TEST(follower_without_changes_of_its_own_deletes_the_mirror_without_a_copy) {
 
 TEST(follower_splits_off_an_edit_made_while_a_change_is_half_done) {
 	World world;
+	split_everything(world);
 	world.main_add("Rock", songs({"a", "b", "c"}));
 	world.connect();
 	world.settle();
 	world.follower_side.break_replace = true;
-	world.main_side.find("Rock")->entries = songs({"a", "b", "c", "d", "e"});
+	world.main_side.find("Rock")->entries = songs({"a", "x", "c", "d"});
 	world.main_changed("Rock");
 	world.settle();
 	CHECK(mirror(world, "Rock") && mirror(world, "Rock")->tag->needs_content);
+	CHECK(mirror(world, "Rock") && mirror(world, "Rock")->entries == songs({"a", "b", "c", "x", "c", "d"}));
 	world.follower_side.break_replace = false;
 	world.user_edit("Rock", songs({"b", "c"}));
 	world.settle();
@@ -114,7 +121,7 @@ TEST(follower_splits_off_an_edit_made_while_a_change_is_half_done) {
 	if (copy) CHECK(copy->entries == songs({"b", "c"}));
 	world.follower_engine.retry_timer_fired();
 	world.settle();
-	CHECK(mirror(world, "Rock") && mirror(world, "Rock")->entries == songs({"a", "b", "c", "d", "e"}));
+	CHECK(mirror(world, "Rock") && mirror(world, "Rock")->entries == songs({"a", "x", "c", "d"}));
 	check_clean(world);
 }
 
@@ -194,7 +201,7 @@ TEST(follower_leaves_a_locked_mirror_alone_until_it_is_unlocked) {
 	world.main_side.find("Rock")->entries = songs({"a", "b", "c", "d"});
 	world.main_changed("Rock");
 	world.settle();
-	CHECK(world.fetches <= fetches + 1);
+	CHECK_EQ(world.fetches, fetches);
 	CHECK(mirror(world, "Rock")->entries == songs({"a", "b"}));
 	mirror(world, "Rock")->locked = false;
 	world.follower_engine.playlists_changed();
@@ -231,6 +238,7 @@ TEST(follower_keeps_a_large_mirror_cleared_by_hand_and_takes_it_back) {
 
 TEST(follower_never_loses_an_edit_when_marking_a_split_is_refused) {
 	World world;
+	split_everything(world);
 	world.main_add("Rock", songs({"a", "b", "c"}));
 	world.connect();
 	world.settle();
@@ -259,6 +267,7 @@ TEST(follower_never_loses_an_edit_when_marking_a_split_is_refused) {
 
 TEST(follower_leaves_a_mirror_alone_after_three_copies_within_ten_minutes) {
 	World world;
+	split_everything(world);
 	world.engine_clock_step = 1000;
 	world.main_add("Rock", songs({"a", "b"}));
 	world.main_add("Jazz", songs({"x"}));
@@ -293,6 +302,8 @@ TEST(follower_leaves_a_mirror_alone_after_three_copies_within_ten_minutes) {
 
 TEST(follower_keeps_splitting_a_mirror_changed_now_and_then) {
 	World world;
+	split_everything(world);
+	world.engine_clock_step = 660000;
 	world.main_add("Rock", songs({"a", "b"}));
 	world.connect();
 	world.settle();

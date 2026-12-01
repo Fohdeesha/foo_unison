@@ -61,6 +61,12 @@ seconds). The same events are written to the console.
 The leader is only read from. The one thing the component writes there is a hidden id on each shared playlist, so
 that a rename or an edit is recognised as the same playlist.
 
+Each foobar2000 also has a hidden id of its own, by which followers recognise their leader. A foobar2000 profile
+copied to another PC, or kept through a Windows reinstall, makes itself a new id the first time it starts there, so
+two PCs never share one. If that happens to the leader, choose it again once on each follower: their mirrors are then
+paired with its playlists by name, identical ones simply continue, and ones holding changes of yours are listed under
+**Decisions**.
+
 A playlist that cannot be sent (more than a million tracks, a track location longer than 32,768 bytes, more than
 256 MB of track locations in all, or a name longer than 1,024 bytes) is reported once in the console, and followers
 keep their copy of it as it is until it can be sent again.
@@ -69,9 +75,13 @@ If Windows Firewall is on, Windows asks once whether foobar2000 may accept conne
 listens ("Allow access" needs an administrator). The component does not wait for that answer and never touches
 the firewall itself; until it is allowed, other PCs cannot connect and the page shows no connected PCs, while a
 follower's page says the leader gives no answer and that its firewall may be the reason. Followers never cause
-that question. It has been tried with the firewall on, off, on without its notices, and with the firewall
-service stopped and disabled: foobar2000 starts, syncs where Windows lets it and closes as it does without the
-component.
+that question. If the question is cancelled or left unanswered, Windows adds its own rules that block foobar2000
+and does not ask again: open Windows Defender Firewall, "Allow an app or feature through Windows Defender
+Firewall", and tick foobar2000 for the network the PCs share (or remove the blocking foobar2000 entries under
+Inbound Rules in its advanced settings). Windows may show the question for foobar2000 2.x even when foobar2000 is
+already allowed; answering it changes nothing then. It has been tried with the firewall on, off, on without its
+notices, and with the firewall service stopped and disabled: foobar2000 starts, syncs where Windows lets it and
+closes as it does without the component.
 
 Up to 16 PCs can be connected at once. After an edit, connected PCs are told about two seconds after the last
 change, or at most ten seconds after the first one while editing goes on.
@@ -111,14 +121,16 @@ A follower saves playlists to files before it changes anything that could be mis
 - every playlist it has, when it becomes a follower or is set to follow another leader, before anything is synced;
 - its own playlists that are about to become mirrors (one of the same name with the same tracks, an empty one, or
   one you chose **Replace mine** for);
-- mirrors it is about to delete because the leader deleted them.
+- mirrors it is about to delete because the leader deleted them;
+- mirrors with changes of yours, before **Make exact copies again** (below).
 
 Each backup is a folder named with the date, time and reason, for example `2026-11-26 19-05-12 before following`,
 in `unison-backups` in foobar2000's profile folder; **Open backups** on the page opens it. Each playlist is one
 `.fpl` file named after it, with characters Windows does not allow in file names replaced by `_` and very long names
-shortened. To bring one back, use File > Load playlist and pick the file. The newest 30 backups are kept and older
-ones removed, but the newest "before following" backup is always kept as well, and a backup just written is never
-the one removed, even when the PC's clock was set back; files of your own in that folder are left alone.
+shortened. To bring one back, use File > Load playlist and pick the file. Each kind of backup keeps its newest 30
+and older ones of that kind are removed, so backups made before deletions never push out one made before your own
+playlists were taken over; a backup just written is never the one removed, even when the PC's clock was set back,
+and files of your own in that folder are left alone.
 
 Until a backup is on disk, nothing it covers is changed. If it cannot be saved (the disk is full, or the folder
 cannot be written), the page and the console say so, and the follower tries again every 30 seconds; after a
@@ -133,9 +145,14 @@ they are in the window that **Mirror options** on the page opens:
   leader adds later go right after the track they follow on the leader, and a new order on the leader does not
   change yours.
 - **Removing tracks from a mirror does not split it off as a local copy**: a track you removed stays out, however
-  often the leader sends the playlist again, until the leader removes it too.
+  often the leader sends the playlist again, until the leader removes it too. Where a track is in the playlist
+  twice, the one you removed is the one that stays out.
 - **Adding tracks to a mirror does not split it off as a local copy**: a track you added stays in, after the track it
-  followed when you added it. If the leader adds the same track, it is there once.
+  followed when you added it. If the leader adds the same track, it is there once, where you put it, and it stays
+  if the leader later removes it again.
+
+Removing a track and adding it back somewhere else is a move: the mirror keeps your order from then on (with moving
+switched off, it is kept as a copy instead). Adding it back where it was simply undoes the removal.
 
 Everything else the leader does still arrives. The same window has two buttons for every mirror on this PC: **Use the
 leader's order** puts tracks back in the leader's order and keeps your removed and added tracks as they are; **Make
@@ -147,7 +164,9 @@ after the mirror with "(local)" added, about a second and a half after the last 
 to what the leader has. If the mirror was the playlist on screen, the copy takes its place. A renamed mirror works
 the same way: the copy gets your name and the mirror its old one. A change made while the component was not running
 is also kept as a copy, because there is no record of what the mirror looked like before it. An edit that leaves the
-mirror exactly as the leader has it makes no copy: the mirror is simply an exact copy again.
+mirror exactly as the leader has it makes no copy: the mirror is simply an exact copy again. While the leader cannot
+be reached, a mirror that already gave up a copy and waits for the leader is not copied again at every further edit:
+the copy of its latest state is made once the leader is back.
 
 When the leader deletes a playlist whose mirror holds changes of yours, those changes are kept as a "(local)" copy
 before the mirror goes. A mirror that another component locks (an autoplaylist, for example) is left as it is until it
@@ -169,7 +188,8 @@ console say when one is waiting.
 - **The leader removed five or more playlists at once, or more than a quarter of them.** They are kept until
   you choose **Delete them** or **Keep them** ("it" when there is one); kept ones become ordinary playlists. Fewer
   deletions are carried out without asking. A deleted mirror is saved to a backup first (above), and also goes to
-  foobar2000's own list of deleted playlists, from which it can be restored.
+  foobar2000's own list of deleted playlists, from which it can be restored. An answer is remembered if the
+  connection drops before the deletions are done.
 - **Playlists not mirrored on this PC**, with **Mirror again**.
 
 The window opens only from the button, never by itself, so it cannot get in the way of a program running full

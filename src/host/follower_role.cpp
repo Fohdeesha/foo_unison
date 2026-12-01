@@ -242,6 +242,7 @@ void Role::on_established(const Id& id, const std::string& name) {
 		m_follow.address = m_trying;
 		settings::set_follow(m_follow);
 		if (!key_before.empty() && settings::backed_up_for() == key_before) settings::set_backed_up_for(backup_key(m_follow));
+		settings::keep_now();
 		roles::followed_main_learned();
 	}
 	if (adopted) configure_engine(m_engine.not_wanted());
@@ -374,6 +375,7 @@ void Role::after_engine() {
 	if (m_engine.take_not_wanted_changed()) save_not_wanted();
 	if (m_engine.take_first_backup_written()) {
 		settings::set_backed_up_for(backup_key(m_follow));
+		settings::keep_now();
 		++m_revision;
 	}
 	for (const std::string& line : m_engine.take_log()) log::line(line);
@@ -419,6 +421,7 @@ void Role::save_not_wanted() {
 	std::vector<settings::NotWantedItem> items;
 	for (const NotWanted& item : m_engine.not_wanted()) items.push_back(settings::NotWantedItem{item.id, item.name});
 	settings::set_not_wanted(items);
+	settings::keep_now();
 	++m_revision;
 }
 

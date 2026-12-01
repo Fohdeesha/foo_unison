@@ -12,6 +12,8 @@
 
 namespace unison {
 
+inline constexpr int kLostIdsBeforeWaiting = 3;
+
 struct MainPlaylist {
 	std::string name;
 	bool autoplaylist = false;
@@ -78,6 +80,7 @@ private:
 	std::shared_ptr<const Manifest> m_manifest;
 	bool m_changed = false;
 	bool m_retry_wanted = false;
+	int m_lost_ids = 0;
 	std::vector<std::string> m_log;
 	std::vector<std::string> m_reported;
 };

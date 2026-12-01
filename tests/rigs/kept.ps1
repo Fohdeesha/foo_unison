@@ -89,8 +89,36 @@ function Assert-List($rig, [string]$name, [string[]]$expected, [string]$what, [d
     Assert-Rig $same "$($rig.Name): $what ($seen)"
 }
 
-function Get-Copies($rig) {
-    return ,@((Get-Snapshot $rig) | Where-Object { $_.Name -like '*(local*' } | ForEach-Object { $_.Name })
+function Get-OwnDifference($rig) {
+    $lists = Get-Snapshot $rig
+    $mirrorNames = [string[]]@($lists | Where-Object { $_.Mirror } | ForEach-Object { $_.Name })
+    return (Compare-RigLists $rig.Own @($lists | Where-Object { -not $_.Mirror }) -MayBeGone $mirrorNames)
+}
+
+function Show-Difference([string]$difference) {
+    if ($difference) { return " - $difference" }
+    return ''
+}
+
+function Get-BackupFolders($rig) {
+    $folders = New-Object System.Collections.Generic.List[object]
+    $current = $null
+    $file = $null
+    $lines = Invoke-Driver $rig 'backups' @() 120
+    foreach ($line in $lines) {
+        $parts = $line -split "`t"
+        if ($parts[0] -eq 'B') {
+            $current = [pscustomobject]@{ Name = $parts[1]; Files = New-Object System.Collections.Generic.List[object] }
+            $folders.Add($current)
+            $file = $null
+        } elseif ($parts[0] -eq 'F' -and $current) {
+            $file = [pscustomobject]@{ Name = $parts[1]; Problem = $parts[3]; Paths = New-Object System.Collections.Generic.List[string] }
+            $current.Files.Add($file)
+        } elseif ($parts[0] -eq 'E' -and $file) {
+            $file.Paths.Add((($line -split "`t", 3)[2] -replace '\\\\', '\'))
+        }
+    }
+    return ,$folders.ToArray()
 }
 
 function Get-Status($rig) {
@@ -135,15 +163,16 @@ try {
     Assert-Rig (Open-UnisonPage $leader) 'leader: the page opens'
     Assert-Rig ((Set-PageChoice $leader $idRole 1) -and (Set-PageText $leader $idPort "$port") -and (Push-RigApply $leader)) 'leader: Leader applied'
     Assert-Rig (Wait-Until { (Get-Status $leader) -like "Listening on port $port.*" } 20) "leader listens: '$(Get-Status $leader)'"
-    [void](Close-UnisonPage $leader)
+    Assert-Rig (Close-UnisonPage $leader) "$($leader.Name): the page closes"
     foreach ($follower in $followers) {
+        $follower | Add-Member -NotePropertyName Own -NotePropertyValue (Get-Snapshot $follower) -Force
         Assert-Rig (Open-UnisonPage $follower) "$($follower.Name): the page opens"
         $done = Set-PageChoice $follower $idRole 2
         Start-Sleep -Seconds 3
         $done = (Set-PageChoice $follower $idMain 0) -and (Set-PageText $follower $idAddress "127.0.0.1:$port") -and $done
         Assert-Rig ($done -and (Push-RigApply $follower)) "$($follower.Name): Follower applied"
         Assert-Rig (Wait-Until { (Get-Status $follower) -like 'Connected to *' } 30) "$($follower.Name) follows: '$(Get-Status $follower)'"
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
         Assert-List $follower 'Rock' (Tracks 'Rock' (1..5)) 'Rock arrived'
         Assert-List $follower 'Pop' (Tracks 'Pop' (1..3)) 'Pop arrived'
     }
@@ -157,8 +186,8 @@ try {
     Start-Sleep -Seconds 4
     $mine = 'file://D:\Music\Mine\added here.flac'
     foreach ($follower in $followers) {
-        $copies = Get-Copies $follower
-        Assert-Rig ($copies.Count -eq 0) "$($follower.Name): no local copy was made ($($copies -join ', '))"
+        $copies = Get-OwnDifference $follower
+        Assert-Rig ($copies -eq '') "$($follower.Name): no local copy was made, and besides the mirrors there are only its own playlists$(Show-Difference $copies)"
         Assert-List $follower 'Rock' (Tracks 'Rock' 5, 1, 2, 3, 4) 'Rock keeps my order and stays a mirror'
         Assert-List $follower 'Jazz' (Tracks 'Jazz' 1, 3, 4) 'Jazz stays a mirror without the track I removed'
         Assert-List $follower 'Pop' (@((Tracks 'Pop' 1)) + @($mine) + @((Tracks 'Pop' 2, 3))) 'Pop stays a mirror with the track I added'
@@ -172,8 +201,8 @@ try {
         Assert-List $follower 'Rock' (Tracks 'Rock' 5, 6, 1, 2, 3, 4) 'the new Rock track sits after the track it follows on the leader, in my order'
         Assert-List $follower 'Jazz' (Tracks 'Jazz' 1, 3, 4, 5) 'the new Jazz track arrived and the removed one stayed out'
         Assert-List $follower 'Pop' (@((Tracks 'Pop' 3, 2, 1)) + @($mine)) 'Pop took the leader''s new order with my track after its neighbour'
-        $copies = Get-Copies $follower
-        Assert-Rig ($copies.Count -eq 0) "$($follower.Name): still no local copy ($($copies -join ', '))"
+        $copies = Get-OwnDifference $follower
+        Assert-Rig ($copies -eq '') "$($follower.Name): still no local copy, and besides the mirrors only its own playlists$(Show-Difference $copies)"
     }
 
     Write-Rig '---- the 1.6.20 follower is closed and started again; its changes are still kept'
@@ -182,7 +211,7 @@ try {
     Assert-Rig ((Start-Rig $one) -ge 0) "$($one.Name) started again"
     Assert-Rig (Open-UnisonPage $one) "$($one.Name): the page opens"
     Assert-Rig (Wait-Until { (Get-Status $one) -like 'Connected to *' } 30) "$($one.Name) follows again: '$(Get-Status $one)'"
-    [void](Close-UnisonPage $one)
+    Assert-Rig (Close-UnisonPage $one) "$($one.Name): the page closes"
     [void](Invoke-Driver $leader 'additems' @("$(Find-Index $leader 'Rock')", 'end', "0`t$(@(Tracks 'Rock' 7)[0])"))
     foreach ($follower in $followers) {
         Assert-List $follower 'Rock' (Tracks 'Rock' 5, 6, 7, 1, 2, 3, 4) 'after the restart my order holds and the leader''s next track arrives'
@@ -197,14 +226,21 @@ try {
             Assert-Rig (Wait-Until { (Get-WindowText $follower $options $idResult) -like '*back to the leader''s order*' } 10) "$($follower.Name): the window says '$(Get-WindowText $follower $options $idResult)'"
             Close-Options $follower 'OK'
         }
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
         Assert-List $follower 'Rock' (Tracks 'Rock' (1..7)) 'Rock is back in the leader''s order'
         Assert-List $follower 'Pop' (@((Tracks 'Pop' 3, 2, 1)) + @($mine)) 'Pop keeps the track I added'
         Assert-List $follower 'Jazz' (Tracks 'Jazz' 1, 3, 4, 5) 'Jazz keeps the track I removed out'
     }
 
     Write-Rig '---- Make exact copies again, after a backup'
+    $leaderLists = Get-Snapshot $leader
     foreach ($follower in $followers) {
+        $changed = @((Get-Snapshot $follower) | Where-Object { $_.Mirror } | Where-Object {
+            $mirror = $_
+            $source = @($leaderLists | Where-Object { $_.Name -ceq $mirror.Name })
+            $source.Count -ne 1 -or (($source[0].Paths -join '|') -cne ($mirror.Paths -join '|'))
+        })
+        Note "$($follower.Name): mirrors that differ from the leader before Make exact copies again: $(@($changed | ForEach-Object { "$($_.Name) ($(Short $_.Paths))" }) -join '; ')"
         if (Open-Options $follower) {
             $id = [uint32]$follower.Process.Id
             Assert-Rig ([RigWindows]::ClickButton($id, $options, 'Make exact copies again')) "$($follower.Name): Make exact copies again pressed"
@@ -213,11 +249,18 @@ try {
             Assert-Rig (Wait-Until { (Get-WindowText $follower $options $idResult) -like '*exact cop*' } 10) "$($follower.Name): the window says '$(Get-WindowText $follower $options $idResult)'"
             Close-Options $follower 'OK'
         }
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
         Assert-List $follower 'Jazz' (Tracks 'Jazz' (1..5)) 'Jazz is an exact copy again'
         Assert-List $follower 'Pop' (Tracks 'Pop' 3, 2, 1) 'Pop is an exact copy again'
-        $saved = @(Invoke-Driver $follower 'backups' @() 120 | Where-Object { $_ -like "B`t* before making exact copies" })
-        Assert-Rig ($saved.Count -eq 1) "$($follower.Name): one backup before making exact copies ($($saved.Count))"
+        $saved = @((Get-BackupFolders $follower) | Where-Object { $_.Name -like '* before making exact copies' })
+        Assert-Rig ($saved.Count -eq 1) "$($follower.Name): one backup before making exact copies ($(@($saved | ForEach-Object { $_.Name }) -join ', '))"
+        if ($saved.Count -eq 1) {
+            $files = $saved[0].Files.ToArray()
+            $unread = @($files | Where-Object { $_.Problem -ne '-' } | ForEach-Object { "$($_.Name): $($_.Problem)" })
+            Assert-Rig ($unread.Count -eq 0) "$($follower.Name): every file of '$($saved[0].Name)' reads back ($($unread -join '; '))"
+            $held = Compare-RigLists $changed $files
+            Assert-Rig ($changed.Count -ge 1 -and $held -eq '') "$($follower.Name): '$($saved[0].Name)' holds exactly the $($changed.Count) mirrors that differed from the leader, each with the tracks it had before ($(@($files | ForEach-Object { "$($_.Name): $(Short $_.Paths)" }) -join '; '))$(Show-Difference $held)"
+        }
     }
 
     Write-Rig '---- with moving tracks switched off, a move splits the mirror off as before'
@@ -227,12 +270,16 @@ try {
             Close-Options $follower 'OK'
         }
         Assert-Rig (Push-RigApply $follower) "$($follower.Name): Apply"
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
         Assert-List $follower 'Folk' (Tracks 'Folk' (1..3)) 'Folk is in step before the move' 30
         [void](Invoke-Driver $follower 'moveitem' @("$(Find-Index $follower 'Folk')", '2', '0'))
-        $split = Wait-Until { (Get-Copies $follower) -contains 'Folk (local)' } 15
-        Assert-Rig $split "$($follower.Name): the moved Folk was kept as Folk (local)"
+        $split = Wait-Until { @((Get-Snapshot $follower) | Where-Object { $_.Name -ceq 'Folk (local)' -and -not $_.Mirror }).Count -eq 1 } 15
+        $copy = @((Get-Snapshot $follower) | Where-Object { $_.Name -ceq 'Folk (local)' -and -not $_.Mirror })
+        Assert-Rig ($split -and $copy.Count -eq 1 -and (($copy[0].Paths -join '|') -ceq ((Tracks 'Folk' 3, 1, 2) -join '|'))) "$($follower.Name): the moved Folk was kept as Folk (local) in my order ($(if ($copy.Count -eq 1) { Short $copy[0].Paths } else { "$($copy.Count) copies" }))"
         Assert-List $follower 'Folk' (Tracks 'Folk' (1..3)) 'and the mirror Folk is back in the leader''s order'
+        $follower.Own = @(@($follower.Own) + $copy)
+        $copies = Get-OwnDifference $follower
+        Assert-Rig ($copies -eq '') "$($follower.Name): Folk (local) is the only playlist added beside the mirrors$(Show-Difference $copies)"
     }
 
     foreach ($rig in $all) {

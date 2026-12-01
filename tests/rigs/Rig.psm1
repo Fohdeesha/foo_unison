@@ -201,6 +201,14 @@ public static class RigWindows {
         return true;
     }
 
+    public static bool ReplaceControlText(uint process, string titlePart, int id, string text) {
+        var control = FindControl(process, titlePart, id);
+        if (control == IntPtr.Zero || !IsWindowEnabled(control)) return false;
+        SendMessage(control, 0x00B1, IntPtr.Zero, new IntPtr(-1));
+        SendMessage(control, 0x00C2, new IntPtr(1), text);
+        return true;
+    }
+
     public static uint WindowProcess(IntPtr window) {
         uint owner;
         GetWindowThreadProcessId(window, out owner);
@@ -335,6 +343,99 @@ public static class RigWindows {
 }
 '@
 
+$script:relayCode = @'
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+
+public sealed class RigRelay : IDisposable {
+    readonly TcpListener listener;
+    readonly IPEndPoint target;
+    readonly IPAddress[] sources;
+    readonly List<Socket> sockets = new List<Socket>();
+    int connections;
+    bool stopped;
+
+    public RigRelay(string targetAddress, int targetPort, string[] sourceAddresses) {
+        target = new IPEndPoint(IPAddress.Parse(targetAddress), targetPort);
+        sources = new IPAddress[sourceAddresses.Length];
+        for (int i = 0; i < sourceAddresses.Length; i++) sources[i] = IPAddress.Parse(sourceAddresses[i]);
+        listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        Thread acceptor = new Thread(Accept);
+        acceptor.IsBackground = true;
+        acceptor.Start();
+    }
+
+    public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
+
+    public int Connections { get { return Interlocked.CompareExchange(ref connections, 0, 0); } }
+
+    void Accept() {
+        for (;;) {
+            Socket inner;
+            try { inner = listener.AcceptSocket(); } catch (Exception) { return; }
+            int index = Interlocked.Increment(ref connections) - 1;
+            Socket outer = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            lock (sockets) {
+                if (stopped) {
+                    inner.Close();
+                    outer.Close();
+                    return;
+                }
+                sockets.Add(inner);
+                sockets.Add(outer);
+            }
+            try {
+                outer.Bind(new IPEndPoint(sources[index % sources.Length], 0));
+                outer.Connect(target);
+            } catch (Exception) {
+                inner.Close();
+                outer.Close();
+                continue;
+            }
+            inner.NoDelay = true;
+            outer.NoDelay = true;
+            Pump(inner, outer);
+            Pump(outer, inner);
+        }
+    }
+
+    static void Pump(Socket from, Socket to) {
+        Thread thread = new Thread(() => Copy(from, to));
+        thread.IsBackground = true;
+        thread.Start();
+    }
+
+    static void Copy(Socket from, Socket to) {
+        byte[] buffer = new byte[65536];
+        try {
+            for (;;) {
+                int read = from.Receive(buffer);
+                if (read <= 0) break;
+                int sent = 0;
+                while (sent < read) sent += to.Send(buffer, sent, read - sent, SocketFlags.None);
+            }
+        } catch (Exception) {
+        }
+        try { to.Shutdown(SocketShutdown.Send); } catch (Exception) { }
+    }
+
+    public void Dispose() {
+        listener.Stop();
+        lock (sockets) {
+            stopped = true;
+            foreach (Socket socket in sockets) {
+                try { socket.Close(); } catch (Exception) { }
+            }
+            sockets.Clear();
+        }
+    }
+}
+'@
+
 function Start-RigRun {
     param([string]$Out)
     New-Item -ItemType Directory -Force $Out | Out-Null
@@ -344,6 +445,7 @@ function Start-RigRun {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     if (-not ('RigWindows' -as [type])) { Add-Type -TypeDefinition $script:windowCode }
+    if (-not ('RigRelay' -as [type])) { Add-Type -TypeDefinition $script:relayCode }
 }
 
 function Get-RigProcessIds {
@@ -449,6 +551,11 @@ function Set-PageText {
     return [RigWindows]::SetControlText([uint32]$Rig.Process.Id, $script:pageWindow, $Id, $Text)
 }
 
+function Set-PageTyped {
+    param($Rig, [int]$Id, [string]$Text)
+    return [RigWindows]::ReplaceControlText([uint32]$Rig.Process.Id, $script:pageWindow, $Id, $Text)
+}
+
 function Set-PageChoice {
     param($Rig, [int]$Id, [int]$Index)
     return [RigWindows]::SelectChoice([uint32]$Rig.Process.Id, $script:pageWindow, $Id, $Index)
@@ -550,6 +657,78 @@ function Compare-DumpPlaylists {
         if (($Expected[$i].Entries -join "`n") -cne ($Actual[$i].Entries -join "`n")) { return "'$($Expected[$i].Name)' differs in its entries" }
     }
     return ''
+}
+
+function Get-RigListItems {
+    param($List)
+    if ($List.PSObject.Properties['Entries']) { return ,@($List.Entries) }
+    if ($List.PSObject.Properties['Paths']) { return ,@($List.Paths) }
+    return ,@()
+}
+
+function Get-RigListKey {
+    param($List)
+    return $List.Name + "`n" + ((Get-RigListItems $List) -join "`n")
+}
+
+function Get-RigListText {
+    param($List)
+    return "'$($List.Name)' ($((Get-RigListItems $List).Count) entries)"
+}
+
+function Compare-RigLists {
+    param($Expected, $Actual, [switch]$InOrder, [string[]]$MayBeGone = @())
+    $wanted = @($Expected | Where-Object { $null -ne $_ })
+    $found = @($Actual | Where-Object { $null -ne $_ })
+    $left = New-Object 'System.Collections.Generic.Dictionary[string,int]' ([StringComparer]::Ordinal)
+    foreach ($list in $found) {
+        $key = Get-RigListKey $list
+        if ($left.ContainsKey($key)) { $left[$key] = $left[$key] + 1 } else { $left[$key] = 1 }
+    }
+    $kept = New-Object System.Collections.Generic.List[string]
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($list in $wanted) {
+        $key = Get-RigListKey $list
+        if ($left.ContainsKey($key) -and $left[$key] -gt 0) {
+            $left[$key] = $left[$key] - 1
+            $kept.Add($key)
+        } elseif ($MayBeGone -cnotcontains $list.Name) {
+            $missing.Add((Get-RigListText $list))
+        }
+    }
+    $extra = New-Object System.Collections.Generic.List[string]
+    foreach ($list in $found) {
+        $key = Get-RigListKey $list
+        if ($left[$key] -gt 0) {
+            $left[$key] = $left[$key] - 1
+            $extra.Add((Get-RigListText $list))
+        }
+    }
+    $problems = New-Object System.Collections.Generic.List[string]
+    if ($missing.Count -gt 0) { $problems.Add("missing $($missing -join ', ')") }
+    if ($extra.Count -gt 0) { $problems.Add("not expected $($extra -join ', ')") }
+    if ($problems.Count -eq 0 -and $InOrder) {
+        for ($i = 0; $i -lt $found.Count; $i++) {
+            if ((Get-RigListKey $found[$i]) -cne $kept[$i]) {
+                $problems.Add("in another order: place $($i + 1) holds $(Get-RigListText $found[$i]), expected '$(($kept[$i] -split "`n")[0])'")
+                break
+            }
+        }
+    }
+    return ($problems -join '; ')
+}
+
+function Get-RigFollowerDifference {
+    param($Shared, $Own, $Lists, [switch]$InOrder, [switch]$OwnMayBeAdopted)
+    $mirrors = @($Lists | Where-Object { $null -ne $_ -and $_.Mirror })
+    $others = @($Lists | Where-Object { $null -ne $_ -and -not $_.Mirror })
+    $gone = if ($OwnMayBeAdopted) { [string[]]@($mirrors | ForEach-Object { $_.Name }) } else { [string[]]@() }
+    $problems = New-Object System.Collections.Generic.List[string]
+    $difference = Compare-RigLists $Shared $mirrors -InOrder:$InOrder
+    if ($difference) { $problems.Add("mirrors: $difference") }
+    $difference = Compare-RigLists $Own $others -MayBeGone $gone
+    if ($difference) { $problems.Add("playlists of its own: $difference") }
+    return ($problems -join '; ')
 }
 
 function Get-RigProfileState {
@@ -690,7 +869,13 @@ function Start-Rig {
     $Rig.Process = Start-Process $Rig.Exe -WorkingDirectory $Rig.Dir -PassThru
     while (-not (Test-Path $ready)) {
         if ($Rig.Process.HasExited) { Write-Rig "  $($Rig.Name) exited during start, code $($Rig.Process.ExitCode)"; return -1 }
-        if ($watch.Elapsed.TotalSeconds -gt $TimeoutSeconds) { Write-Rig "  $($Rig.Name) not ready after $TimeoutSeconds s"; return -1 }
+        if ($watch.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
+            Write-Rig "  $($Rig.Name) not ready after $TimeoutSeconds s"
+            $Rig.Process.Refresh()
+            Write-Rig "  $($Rig.Name) responding: $($Rig.Process.Responding)"
+            foreach ($line in [RigWindows]::Describe([uint32]$Rig.Process.Id, $true)) { Write-Rig "  $($Rig.Name) window: $line" }
+            return -1
+        }
         Start-Sleep -Milliseconds 50
     }
     return [int]$watch.ElapsedMilliseconds
@@ -744,7 +929,16 @@ function Invoke-Driver {
         if ($Rig.Process -and $Rig.Process.HasExited) { throw "$($Rig.Name) exited while '$Verb' was waiting" }
         Start-Sleep -Milliseconds 30
     }
-    $lines = @([IO.File]::ReadAllText($result, [Text.Encoding]::UTF8) -split "`n" | Where-Object { $_ -ne '' })
+    $answer = $null
+    for ($attempt = 0; $null -eq $answer; $attempt++) {
+        try {
+            $answer = [IO.File]::ReadAllText($result, [Text.Encoding]::UTF8)
+        } catch {
+            if ($attempt -ge 100) { throw }
+            Start-Sleep -Milliseconds 20
+        }
+    }
+    $lines = @($answer -split "`n" | Where-Object { $_ -ne '' })
     Remove-Item $result -Force -ErrorAction SilentlyContinue
     if ($lines.Count -eq 0) { throw "driver in $($Rig.Name) gave an empty answer to '$Verb'" }
     $head = $lines[0] -split "`t"

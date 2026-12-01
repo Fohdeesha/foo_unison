@@ -231,6 +231,7 @@ void Station::publish() {
 		entry.entry_count = static_cast<std::uint32_t>(item.second.entries.size());
 		entry.name = item.second.name;
 		ever_published.insert(entry.hash);
+		published_as[entry.id].insert(entry.hash);
 		manifest.entries.push_back(std::move(entry));
 	}
 	current = std::make_shared<const Manifest>(std::move(manifest));
@@ -365,9 +366,21 @@ std::uint16_t closed_tcp_port() {
 }
 
 SOCKET raw_connect(std::uint16_t port) {
+	return raw_connect_from(port, nullptr);
+}
+
+SOCKET raw_connect_from(std::uint16_t port, const char* source) {
 	use_sockets();
 	const SOCKET made = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	if (made == INVALID_SOCKET) return made;
+	if (source) {
+		sockaddr_in local = {};
+		local.sin_family = AF_INET;
+		if (inet_pton(AF_INET, source, &local.sin_addr) != 1 || bind(made, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0) {
+			closesocket(made);
+			return INVALID_SOCKET;
+		}
+	}
 	const sockaddr_in address = loopback(port);
 	if (connect(made, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
 		closesocket(made);
@@ -422,8 +435,8 @@ bool raw_closed_within(SOCKET socket, int timeout_ms, Bytes& received) {
 	return false;
 }
 
-RawFollower::RawFollower(std::uint16_t port, const std::string& key)
-	: socket(raw_connect(port)), session(windows_platform(), Identity{random_id(windows_platform()), "Raw follower", key}, std::nullopt, now()) {}
+RawFollower::RawFollower(std::uint16_t port, const std::string& key, const char* source)
+	: socket(raw_connect_from(port, source)), session(windows_platform(), Identity{random_id(windows_platform()), "Raw follower", key}, std::nullopt, now()) {}
 
 RawFollower::~RawFollower() {
 	if (socket != INVALID_SOCKET) closesocket(socket);

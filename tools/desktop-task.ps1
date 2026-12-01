@@ -12,6 +12,13 @@ Set-StrictMode -Version 2
 
 $root = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path $Script)) { Write-Host "no such script: $Script"; exit 2 }
+$parseErrors = $null
+$parseTokens = $null
+[void][Management.Automation.Language.Parser]::ParseFile($Script, [ref]$parseTokens, [ref]$parseErrors)
+if ($parseErrors.Count -gt 0) {
+    foreach ($parseError in $parseErrors) { Write-Host "$Script line $($parseError.Extent.StartLineNumber): $($parseError.Message)" }
+    exit 2
+}
 if (Test-Path $Out) { Remove-Item $Out -Recurse -Force }
 New-Item -ItemType Directory -Force $Out | Out-Null
 
@@ -28,6 +35,7 @@ try {
     $log = Join-Path $Out 'rig.log'
     $shown = 0
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $started = Get-Date
     while (-not (Test-Path $done)) {
         if ((Get-Date) -gt $deadline) {
             Write-Host "TIMEOUT after $TimeoutSeconds s waiting for $done"
@@ -35,6 +43,13 @@ try {
             break
         }
         Start-Sleep -Milliseconds 500
+        if (((Get-Date) - $started).TotalSeconds -gt 10 -and (Get-ScheduledTask -TaskName $Name).State -ne 'Running') {
+            Start-Sleep -Seconds 2
+            if (Test-Path $done) { break }
+            Write-Host "the script ended without a result (task result $((Get-ScheduledTaskInfo -TaskName $Name).LastTaskResult))"
+            $code = 3
+            break
+        }
         if (Test-Path $log) {
             $lines = @(Get-Content $log -Encoding UTF8)
             if ($lines.Count -gt $shown) {

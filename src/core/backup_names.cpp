@@ -1,6 +1,7 @@
 #include "core/backup_names.h"
 
 #include <algorithm>
+#include <map>
 
 namespace unison {
 
@@ -87,21 +88,32 @@ BackupFolders sort_backup_folders(const std::vector<std::string>& names) {
 	return folders;
 }
 
-BackupPrune plan_backup_prune(const BackupFolders& folders, std::string_view just_written) {
-	const std::string_view first_words = backup_reason_words(BackupReason::started_following);
-	std::string_view always_kept;
-	for (const std::string& name : folders.finished) {
-		if (name.size() > 20 && std::string_view(name).substr(20, first_words.size()) == first_words) always_kept = name;
+std::string backup_folder_kind(std::string_view name) {
+	std::string_view kind = name.size() > 20 ? name.substr(20) : std::string_view();
+	if (kind.size() >= 4 && kind.back() == ')') {
+		const std::size_t open = kind.rfind(" (");
+		if (open != std::string_view::npos && open + 3 < kind.size()) {
+			const std::string_view number = kind.substr(open + 2, kind.size() - open - 3);
+			if (std::all_of(number.begin(), number.end(), digit)) kind = kind.substr(0, open);
+		}
 	}
-	BackupPrune prune;
-	const std::size_t rotating = folders.finished.size() - (always_kept.empty() ? 0 : 1);
-	if (rotating <= kBackupsKept) return prune;
-	prune.excess = rotating - kBackupsKept;
-	for (const std::string& name : folders.finished) {
-		if (name == just_written || name == always_kept) continue;
-		prune.candidates.push_back(name);
+	return std::string(kind);
+}
+
+std::vector<BackupPrune> plan_backup_prune(const BackupFolders& folders, std::string_view just_written) {
+	std::map<std::string, std::vector<std::string>> kinds;
+	for (const std::string& name : folders.finished) kinds[backup_folder_kind(name)].push_back(name);
+	std::vector<BackupPrune> plans;
+	for (const auto& [kind, names] : kinds) {
+		if (names.size() <= kBackupsKept) continue;
+		BackupPrune prune;
+		prune.excess = names.size() - kBackupsKept;
+		for (const std::string& name : names) {
+			if (name != just_written) prune.candidates.push_back(name);
+		}
+		plans.push_back(std::move(prune));
 	}
-	return prune;
+	return plans;
 }
 
 }

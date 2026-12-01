@@ -38,6 +38,7 @@ struct BackupPrune {
 	std::vector<std::string> candidates;
 };
 
-BackupPrune plan_backup_prune(const BackupFolders& folders, std::string_view just_written);
+std::string backup_folder_kind(std::string_view name);
+std::vector<BackupPrune> plan_backup_prune(const BackupFolders& folders, std::string_view just_written);
 
 }

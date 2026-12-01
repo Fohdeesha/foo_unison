@@ -14,9 +14,6 @@ constexpr std::uint64_t kLingerMs = 2000;
 constexpr int kAcceptsPerEvent = 16;
 constexpr int kDatagramsPerEvent = 32;
 constexpr int kAnswersPerSecond = 50;
-constexpr std::uint64_t kFirstKeyPauseMs = 1000;
-constexpr std::uint64_t kLongestKeyPauseMs = 60000;
-constexpr std::size_t kMostPausedAddresses = 1024;
 constexpr std::size_t kReadChunk = 65536;
 
 void shut(SOCKET& socket) {
@@ -241,12 +238,12 @@ private:
 
 	void pause(std::uint32_t ip) {
 		const std::uint64_t now = now_ms();
-		if (m_pauses.size() >= kMostPausedAddresses) {
+		if (m_pauses.size() >= m_config.most_paused_addresses) {
 			for (auto it = m_pauses.begin(); it != m_pauses.end();) it = now >= it->second.until ? m_pauses.erase(it) : std::next(it);
 		}
-		if (m_pauses.size() >= kMostPausedAddresses && m_pauses.find(ip) == m_pauses.end()) return;
+		if (m_pauses.size() >= m_config.most_paused_addresses && m_pauses.find(ip) == m_pauses.end()) return;
 		Pause& entry = m_pauses[ip];
-		entry.length = entry.length == 0 ? kFirstKeyPauseMs : (std::min)(entry.length * 2, kLongestKeyPauseMs);
+		entry.length = entry.length == 0 ? m_config.first_key_pause_ms : (std::min)(entry.length * 2, m_config.longest_key_pause_ms);
 		entry.until = now + entry.length;
 	}
 

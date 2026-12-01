@@ -214,7 +214,7 @@ TEST(follower_keeps_local_changes_across_a_restart) {
 	world.main_changed("Rock");
 	world.connect();
 	world.settle();
-	CHECK(mirror(world, "Rock")->entries == songs({"x", "c", "d", "a"}) || mirror(world, "Rock")->entries == songs({"x", "c", "a", "d"}));
+	CHECK(mirror(world, "Rock")->entries == songs({"x", "c", "d", "a"}));
 	CHECK_EQ(world.follower_side.copies, 0);
 	check_clean(world);
 }

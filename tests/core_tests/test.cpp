@@ -33,6 +33,7 @@ void fail(const char* file, int line, const std::string& what) {
 }
 
 int run_all(int argc, char** argv) {
+	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	const char* filter = argc > 1 ? argv[1] : nullptr;
 	int ran = 0;
 	int failed = 0;

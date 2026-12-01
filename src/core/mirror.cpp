@@ -8,6 +8,8 @@ namespace {
 
 constexpr std::uint8_t kTagVersion = 1;
 constexpr std::uint8_t kTagVersionLocal = 2;
+constexpr std::uint8_t kTagVersionAnchored = 3;
+constexpr std::uint8_t kKeptOutMerged = 1;
 constexpr std::uint8_t kTagOwnOrder = 1;
 constexpr std::uint8_t kTagHasShown = 2;
 constexpr std::uint8_t kTagRefresh = 4;
@@ -27,7 +29,8 @@ std::string_view trimmed(std::string_view text) {
 Bytes encode_tag(const MirrorTag& tag) {
 	ByteWriter writer;
 	const bool extended = !tag.local.empty() || tag.shown_hash.has_value() || tag.refresh;
-	writer.u8(extended ? kTagVersionLocal : kTagVersion);
+	const bool anchored = std::any_of(tag.local.kept_out.begin(), tag.local.kept_out.end(), [](const KeptOut& item) { return item.after != 0 || item.merged; });
+	writer.u8(anchored ? kTagVersionAnchored : extended ? kTagVersionLocal : kTagVersion);
 	writer.raw(tag.main_id.view());
 	writer.raw(tag.playlist_id.view());
 	writer.raw(tag.applied_hash.view());
@@ -47,7 +50,12 @@ Bytes encode_tag(const MirrorTag& tag) {
 	writer.u8(more);
 	if (tag.shown_hash) writer.raw(tag.shown_hash->view());
 	writer.u32(static_cast<std::uint32_t>(tag.local.kept_out.size()));
-	for (const std::uint64_t key : tag.local.kept_out) writer.u64(key);
+	for (const KeptOut& item : tag.local.kept_out) {
+		writer.u64(item.key);
+		if (!anchored) continue;
+		writer.u64(item.after);
+		writer.u8(item.merged ? kKeptOutMerged : 0);
+	}
 	writer.u32(static_cast<std::uint32_t>(tag.local.kept_in.size()));
 	for (const KeptIn& item : tag.local.kept_in) {
 		writer.u64(item.key);
@@ -62,7 +70,7 @@ std::optional<MirrorTag> decode_tag(ByteView data) {
 	MirrorTag tag;
 	std::uint16_t name_size = 0;
 	std::uint8_t flags = 0;
-	if (!reader.u8(version) || (version != kTagVersion && version != kTagVersionLocal)) return std::nullopt;
+	if (!reader.u8(version) || version < kTagVersion || version > kTagVersionAnchored) return std::nullopt;
 	if (!reader.fill(tag.main_id.bytes) || !reader.fill(tag.playlist_id.bytes) || !reader.fill(tag.applied_hash.bytes)) return std::nullopt;
 	if (!reader.u16(name_size) || name_size > kMaxNameBytes || !reader.text(name_size, tag.applied_name) || !reader.u8(flags)) return std::nullopt;
 	if ((flags & ~(kTagNeedsContent | kTagHasSplit)) != 0) return std::nullopt;
@@ -72,7 +80,8 @@ std::optional<MirrorTag> decode_tag(ByteView data) {
 		if (!reader.fill(split.bytes)) return std::nullopt;
 		tag.split_hash = split;
 	}
-	if (version == kTagVersionLocal) {
+	if (version >= kTagVersionLocal) {
+		const bool anchored = version == kTagVersionAnchored;
 		std::uint8_t more = 0;
 		if (!reader.u8(more) || (more & ~(kTagOwnOrder | kTagHasShown | kTagRefresh)) != 0) return std::nullopt;
 		tag.local.own_order = (more & kTagOwnOrder) != 0;
@@ -83,10 +92,14 @@ std::optional<MirrorTag> decode_tag(ByteView data) {
 			tag.shown_hash = shown;
 		}
 		std::uint32_t out_count = 0;
-		if (!reader.u32(out_count) || out_count > kMaxPlaylistEntries || out_count > reader.remaining() / 8) return std::nullopt;
+		if (!reader.u32(out_count) || out_count > kMaxPlaylistEntries || out_count > reader.remaining() / (anchored ? 17 : 8)) return std::nullopt;
 		tag.local.kept_out.resize(out_count);
-		for (std::uint64_t& key : tag.local.kept_out) {
-			if (!reader.u64(key)) return std::nullopt;
+		for (KeptOut& item : tag.local.kept_out) {
+			if (!reader.u64(item.key)) return std::nullopt;
+			if (!anchored) continue;
+			std::uint8_t out_flags = 0;
+			if (!reader.u64(item.after) || !reader.u8(out_flags) || (out_flags & ~kKeptOutMerged) != 0) return std::nullopt;
+			item.merged = (out_flags & kKeptOutMerged) != 0;
 		}
 		std::uint32_t in_count = 0;
 		if (!reader.u32(in_count) || in_count > kMaxPlaylistEntries || in_count > reader.remaining() / 16) return std::nullopt;

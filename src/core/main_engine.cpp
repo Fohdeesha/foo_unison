@@ -32,13 +32,30 @@ bool MainEngine::synced(const MainPlaylist& playlist) const {
 }
 
 void MainEngine::scan() {
+	const std::vector<Listed> previous = std::move(m_listed);
 	m_listed.clear();
-	std::vector<Id> seen;
 	const std::size_t count = m_host.count();
+	std::vector<MainPlaylist> playlists;
+	playlists.reserve(count);
+	std::map<Id, std::size_t> owners;
+	const auto preference = [&previous, &playlists](const Id& id, std::size_t index) {
+		const auto before = std::find_if(previous.begin(), previous.end(), [&id](const Listed& item) { return item.id == id; });
+		if (before == previous.end()) return 0;
+		return (before->name == playlists[index].name ? 2 : 0) + (before->index == index ? 1 : 0);
+	};
 	for (std::size_t index = 0; index < count; ++index) {
-		const MainPlaylist playlist = m_host.describe(index);
+		playlists.push_back(m_host.describe(index));
+		const MainPlaylist& playlist = playlists.back();
+		if (!synced(playlist) || !playlist.id || playlist.id->is_zero()) continue;
+		const auto owner = owners.find(*playlist.id);
+		if (owner == owners.end()) owners.emplace(*playlist.id, index);
+		else if (preference(*playlist.id, index) > preference(*playlist.id, owner->second)) owner->second = index;
+	}
+	std::vector<Id> seen;
+	for (std::size_t index = 0; index < count; ++index) {
+		const MainPlaylist& playlist = playlists[index];
 		if (!synced(playlist)) continue;
-		const bool owned = playlist.id && !playlist.id->is_zero() && std::find(seen.begin(), seen.end(), *playlist.id) == seen.end();
+		const bool owned = playlist.id && !playlist.id->is_zero() && owners.at(*playlist.id) == index;
 		const bool bad_name = playlist.name.size() > kMaxNameBytes || playlist.name.find('\0') != std::string::npos;
 		if (bad_name) {
 			note("\"" + name_within_limit(playlist.name).substr(0, 60) + "\" cannot be sent to followers: its name is too long" + std::string(owned ? "; they keep their copy as it is" : ""));
@@ -74,11 +91,18 @@ void MainEngine::hash_one() {
 	}
 	const Listed& listed = m_listed[m_cursor];
 	if (listed.index >= m_host.count() || m_host.describe(listed.index).id != std::optional<Id>(listed.id)) {
-		m_scan_requested = true;
 		m_phase = Phase::idle;
+		if (++m_lost_ids < kLostIdsBeforeWaiting) {
+			m_scan_requested = true;
+			return;
+		}
+		m_lost_ids = 0;
+		note("the ids of shared playlists keep disappearing (another component may be removing them); the list is checked again in 30 seconds");
+		m_retry_wanted = true;
 		return;
 	}
-	const std::vector<Entry> entries = m_host.entries(listed.index);
+	std::vector<Entry> entries = m_host.entries(listed.index);
+	store_as_saved(entries);
 	Cached cached;
 	cached.sendable = can_send(entries);
 	if (cached.sendable) {
@@ -93,6 +117,7 @@ void MainEngine::hash_one() {
 
 void MainEngine::build() {
 	m_phase = Phase::idle;
+	m_lost_ids = 0;
 	auto next = std::make_shared<Manifest>();
 	for (const Listed& listed : m_listed) {
 		const auto cached = m_cache.find(listed.id);
@@ -146,7 +171,9 @@ std::optional<std::vector<Entry>> MainEngine::read(const Id& id) {
 		const MainPlaylist playlist = m_host.describe(index);
 		if (playlist.id != std::optional<Id>(id)) continue;
 		if (!synced(playlist)) return std::nullopt;
-		return m_host.entries(index);
+		std::vector<Entry> entries = m_host.entries(index);
+		store_as_saved(entries);
+		return entries;
 	}
 	return std::nullopt;
 }

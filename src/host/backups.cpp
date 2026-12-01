@@ -103,10 +103,11 @@ void prune(const std::wstring& root, const std::wstring& just_written) {
 	FindClose(find);
 	const BackupFolders folders = sort_backup_folders(names);
 	for (const std::string& name : folders.unfinished) remove_folder(root + L"\\" + wide(name));
-	BackupPrune plan = plan_backup_prune(folders, narrow(just_written));
-	for (const std::string& name : plan.candidates) {
-		if (plan.excess == 0) break;
-		if (remove_folder(root + L"\\" + wide(name))) --plan.excess;
+	for (BackupPrune& plan : plan_backup_prune(folders, narrow(just_written))) {
+		for (const std::string& name : plan.candidates) {
+			if (plan.excess == 0) break;
+			if (remove_folder(root + L"\\" + wide(name))) --plan.excess;
+		}
 	}
 }
 

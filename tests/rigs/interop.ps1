@@ -23,6 +23,8 @@ $bin = Join-Path $root 'build\bin'
 $music = Join-Path $root 'music'
 $port = 48093
 $albums = @('Album A', 'Album B', 'Album C', 'Album D')
+$ignored = @('selection', 'library viewer selection')
+$productFailures = @('foobar2000 did not allow', 'did not save its configuration', 'was left behind', 'cannot serve followers')
 
 function Note($text) { Write-Rig "note: $text" }
 
@@ -188,35 +190,33 @@ function Short($paths) {
     return (@($paths | ForEach-Object { $parts = $_ -split '\\'; ($parts[-2] -replace 'Album ', '') + ([IO.Path]::GetFileNameWithoutExtension($parts[-1]) -replace ' Track', '') }) -join ' ')
 }
 
+function Get-NameOnly($lists, [string[]]$skip) {
+    return ,@($lists | ForEach-Object { if ($skip -ccontains $_.Name) { [pscustomobject]@{ Name = $_.Name; Mirror = $_.Mirror; Paths = @() } } else { $_ } })
+}
+
 function Get-Differences($leader, $follower, [string[]]$skip) {
-    $source = @{}
-    foreach ($list in (Get-Snapshot $leader)) { if ($list.Name -notlike 'Default*' -and $skip -notcontains $list.Name) { $source[$list.Name] = ($list.Paths -join '|') } }
-    $problems = New-Object System.Collections.Generic.List[string]
-    $mirrors = @{}
-    foreach ($list in (Get-Snapshot $follower)) { if ($list.Mirror -and $list.Name -notlike 'Default*') { $mirrors[$list.Name] = ($list.Paths -join '|') } }
-    foreach ($name in $source.Keys) {
-        if (-not $mirrors.ContainsKey($name)) { $problems.Add("$name missing"); continue }
-        if ($mirrors[$name] -cne $source[$name]) { $problems.Add("$name differs") }
-    }
-    foreach ($name in $mirrors.Keys) { if (-not $source.ContainsKey($name) -and $skip -notcontains $name) { $problems.Add("$name left over") } }
-    return ,$problems.ToArray()
+    $shared = Get-NameOnly @((Get-Snapshot $leader) | Where-Object { $ignored -notcontains $_.Name.ToLowerInvariant() }) $skip
+    $lists = Get-NameOnly (Get-Snapshot $follower) $skip
+    return (Get-RigFollowerDifference -Shared $shared -Own $follower.Own -Lists $lists -OwnMayBeAdopted)
 }
 
 function Assert-InStep($leader, $followers, [string]$what, [string[]]$skip = @(), [double]$timeout = 30) {
     foreach ($follower in $followers) {
-        $problems = @()
-        $same = Wait-Until { $script:problems = Get-Differences $leader $follower $skip; $script:problems.Count -eq 0 } $timeout
-        Assert-Rig $same "$($follower.Name) in step with the leader after $what$(if (-not $same) { ': ' + ($script:problems -join ', ') })"
+        $script:problems = 'not compared'
+        $same = Wait-Until { $script:problems = Get-Differences $leader $follower $skip; $script:problems -eq '' } $timeout
+        Assert-Rig $same "$($follower.Name) in step with the leader after ${what}: every playlist it shares mirrored once, and besides them exactly the follower's own playlists$(if (-not $same) { ' - ' + $script:problems })"
     }
 }
 
-function Get-Copies($rig) {
-    return ,@((Get-Snapshot $rig) | Where-Object { $_.Name -like '*(local*' } | ForEach-Object { $_.Name })
+function Get-OwnDifference($rig) {
+    $lists = Get-Snapshot $rig
+    $mirrorNames = [string[]]@($lists | Where-Object { $_.Mirror } | ForEach-Object { $_.Name })
+    return (Compare-RigLists $rig.Own @($lists | Where-Object { -not $_.Mirror }) -MayBeGone $mirrorNames)
 }
 
 function Get-ConsoleProblems($rig) {
     $lines = @((Invoke-Driver $rig 'console') | Where-Object { $_ -like "L`t*" } | ForEach-Object { ($_ -split "`t", 2)[1] })
-    return ,@($lines | Where-Object { $_ -match 'error|fail|crash|exception|could not|refus|unable|invalid' })
+    return @($lines | Where-Object { $line = $_; @($productFailures | Where-Object { $line.IndexOf($_, [StringComparison]::Ordinal) -ge 0 }).Count -gt 0 })
 }
 
 $all = @()
@@ -267,15 +267,17 @@ try {
     Assert-Rig (Open-UnisonPage $leader) 'leader: the page opens'
     Assert-Rig ((Set-PageChoice $leader $idRole 1) -and (Set-PageText $leader $idPort "$port") -and (Push-RigApply $leader)) 'leader: Leader applied'
     Assert-Rig (Wait-Until { (Get-PageText $leader $idStatus) -like "Listening on port $port.*" } 20) "leader listens: '$(Get-PageText $leader $idStatus)'"
-    [void](Close-UnisonPage $leader)
+    Assert-Rig (Close-UnisonPage $leader) "$($leader.Name): the page closes"
     foreach ($follower in $followers) {
+        $follower | Add-Member -NotePropertyName Own -NotePropertyValue (Get-Snapshot $follower) -Force
+        Note "$($follower.Name): its own playlists before following: $(@($follower.Own | ForEach-Object { Get-RigListText $_ }) -join ', ')"
         Assert-Rig (Open-UnisonPage $follower) "$($follower.Name): the page opens"
         $done = Set-PageChoice $follower $idRole 2
         Start-Sleep -Seconds 3
         $done = (Set-PageChoice $follower $idMain 0) -and (Set-PageText $follower $idAddress "127.0.0.1:$port") -and $done
         Assert-Rig ($done -and (Push-RigApply $follower)) "$($follower.Name): Follower applied"
         Assert-Rig (Wait-Until { (Get-PageText $follower $idStatus) -like 'Connected to *' } 30) "$($follower.Name) follows: '$(Get-PageText $follower $idStatus)'"
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
     }
     Assert-InStep $leader $followers 'the first sync'
 
@@ -309,6 +311,7 @@ try {
     }
 
     Write-Rig '---- what httpcontrol answers when asked to add a file'
+    $leaderEarly = @(Get-ConsoleProblems $leader)
     [void](Invoke-Driver $leader 'console' @('clear'))
     $probe = Get-List $leader 'Album C renamed'
     [void](Invoke-Http "cmd=SwitchPlaylist&param1=$($probe.Index)")
@@ -320,7 +323,9 @@ try {
     $page = $answer.Content -replace '<[^>]+>', ' ' -replace '\s+', ' '
     $hint = [regex]::Match($page, '(?i)[^.]{0,80}(allow|denied|refus|not permitted|error)[^.]{0,80}').Value
     if ($hint) { Note "httpcontrol page says: $hint" }
-    if ($after.Paths.Count -ne $probe.Paths.Count) { Assert-InStep $leader $followers 'a file added through httpcontrol' }
+    $added = $after.Paths.Count - $probe.Paths.Count
+    Note "httpcontrol's Browse $(if ($added -ne 0) { "changed the active playlist by $added tracks" } else { 'added nothing to the active playlist' }); the followers must be in step either way"
+    Assert-InStep $leader $followers "httpcontrol's Browse of one file ($added tracks added)"
 
     Write-Rig '---- the leader edits through httpcontrol'
     $bIndex = (Get-List $leader 'Album B').Index
@@ -364,8 +369,8 @@ try {
     $state = (Invoke-Beefweb $one 'Get' 'api/player').player
     Note "$($one.Name) after its playing playlist was deleted: $($state.playbackState) at $($state.activeItem.position) s"
     Assert-Rig ($null -ne $state) "$($one.Name): still answers after the playlist it was playing was deleted"
-    $copies = Get-Copies $one
-    Assert-Rig ($copies.Count -eq 0) "$($one.Name): no local copy of a mirror without changes of its own ($($copies -join ', '))"
+    $copies = Get-OwnDifference $one
+    Assert-Rig ($copies -eq '') "$($one.Name): no local copy of a mirror without changes of its own, and no other playlist beside its own and the mirrors$(if ($copies) { ' - ' + $copies })"
     [void](Invoke-Beefweb $one 'Post' 'api/player/stop')
 
     Write-Rig '---- a follower edits a mirror through beefweb'
@@ -373,8 +378,8 @@ try {
     $removed = (Get-List $one 'Album B').Paths[0]
     [void](Invoke-Beefweb $one 'Post' "api/playlists/$oneB/items/remove" @{ items = @(0) })
     Start-Sleep -Seconds 4
-    $copies = Get-Copies $one
-    Assert-Rig ($copies.Count -eq 0) "$($one.Name): no local copy for a track removed through beefweb ($($copies -join ', '))"
+    $copies = Get-OwnDifference $one
+    Assert-Rig ($copies -eq '') "$($one.Name): no local copy for a track removed through beefweb, and no other playlist beside its own and the mirrors$(if ($copies) { ' - ' + $copies })"
     [void](Invoke-Beefweb $leader 'Post' "api/playlists/$b/items/add" @{ items = @($files['Album D'][9]); async = $false })
     Assert-InStep $leader @($two) 'a track added to Album B on the leader'
     $mirror = Get-List $one 'Album B'
@@ -422,22 +427,22 @@ try {
     Note "random edits: $edits made, $failures failed"
     Assert-Rig ($failures -le [math]::Max(3, [int]($edits / 50))) "random edits went through beefweb ($failures of $($edits + $failures) failed)"
     Assert-InStep $leader @($two) 'the random edits' @() 60
-    $oneProblems = @()
-    $settled = Wait-Until { $script:oneProblems = Get-Differences $leader $one @('Album B', 'Album D'); $script:oneProblems.Count -eq 0 } 60
-    Assert-Rig $settled "$($one.Name): every mirror without changes of its own is in step after the random edits$(if (-not $settled) { ': ' + ($script:oneProblems -join ', ') })"
+    $script:oneProblems = 'not compared'
+    $settled = Wait-Until { $script:oneProblems = Get-Differences $leader $one @('Album B', 'Album D'); $script:oneProblems -eq '' } 60
+    Assert-Rig $settled "$($one.Name): every mirror without changes of its own is in step after the random edits, Album B and Album D are there once each, and besides them only its own playlists$(if (-not $settled) { ' - ' + $script:oneProblems })"
     $oneD = Get-List $one 'Album D'
     $leaderD = Get-List $leader 'Album D'
     $sameTracks = $oneD -and $leaderD -and ((@($oneD.Paths | Sort-Object) -join '|') -ceq (@($leaderD.Paths | Sort-Object) -join '|'))
     Assert-Rig ($oneD -and $oneD.Mirror -and $sameTracks) "$($one.Name): Album D, reordered here during the random edits, holds the leader's tracks in an order of its own ($(if ($oneD) { $oneD.Paths.Count } else { 'missing' }) against $(if ($leaderD) { $leaderD.Paths.Count } else { 'missing' }))"
-    $copies = Get-Copies $one
-    Assert-Rig ($copies.Count -eq 0) "$($one.Name): no local copies after the random edits ($($copies -join ', '))"
+    $copies = Get-OwnDifference $one
+    Assert-Rig ($copies -eq '') "$($one.Name): no local copies after the random edits, and no other playlist beside its own and the mirrors$(if ($copies) { ' - ' + $copies })"
 
     Write-Rig '---- console'
     foreach ($rig in $all) {
-        $problems = Get-ConsoleProblems $rig
+        $problems = @(Get-ConsoleProblems $rig)
+        if ($rig -eq $leader) { $problems = @($leaderEarly) + $problems }
         foreach ($line in $problems) { Note "$($rig.Name) console: $line" }
-        $ours = @($problems | Where-Object { $_ -match 'Unison' })
-        Assert-Rig ($ours.Count -eq 0) "$($rig.Name): no error, refusal or failure from Unison in the console ($($ours.Count))"
+        Assert-Rig ($problems.Count -eq 0) "$($rig.Name): none of Unison's failure lines ('$($productFailures -join "', '")') in the console since the test driver started ($($problems.Count))"
     }
 
     Write-Rig '---- closing and starting again'
@@ -450,11 +455,16 @@ try {
     foreach ($follower in $followers) {
         Assert-Rig (Open-UnisonPage $follower) "$($follower.Name): the page opens after the restart"
         Assert-Rig (Wait-Until { (Get-PageText $follower $idStatus) -like 'Connected to *' } 30) "$($follower.Name) follows again: '$(Get-PageText $follower $idStatus)'"
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes after the restart"
     }
     Assert-InStep $leader @($two) 'the restart'
     $after = Get-Differences $leader $one @('Album B', 'Album D')
-    Assert-Rig ($after.Count -eq 0) "$($one.Name): in step after the restart ($($after -join ', '))"
+    Assert-Rig ($after -eq '') "$($one.Name): in step after the restart, Album B and Album D there once each, and besides the mirrors only its own playlists$(if ($after) { ' - ' + $after })"
+    foreach ($rig in $all) {
+        $problems = @(Get-ConsoleProblems $rig)
+        foreach ($line in $problems) { Note "$($rig.Name) console after the restart: $line" }
+        Assert-Rig ($problems.Count -eq 0) "$($rig.Name): none of Unison's failure lines in the console after the restart ($($problems.Count))"
+    }
     foreach ($rig in $all) {
         $stopped = Stop-Rig $rig
         Assert-Rig $stopped.Clean "$($rig.Name) closes cleanly again ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"

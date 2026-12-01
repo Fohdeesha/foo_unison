@@ -47,9 +47,12 @@ function Install-Package($rig) {
     Assert-Rig (Invoke-RigButton $rig 'foobar2000 Component Installer' 'Yes') "$($rig.Name): answered Yes"
     Assert-Rig (Wait-Until { Invoke-RigButton $rig 'Preferences: Components' 'Apply' }) "$($rig.Name): Apply pressed on the Components page"
     Start-Sleep -Milliseconds 300
-    if (Wait-Until { @((Get-RigDialogTitles $rig) | Where-Object { $_ -ne 'Preferences: Components' }).Count -gt 0 } 10) {
+    $prompted = Wait-Until { @((Get-RigDialogTitles $rig) | Where-Object { $_ -ne 'Preferences: Components' }).Count -gt 0 } 10
+    if ($prompted) {
         $title = @((Get-RigDialogTitles $rig) | Where-Object { $_ -ne 'Preferences: Components' })[0]
         Assert-Rig ((Invoke-RigButton $rig $title 'OK') -or (Invoke-RigButton $rig $title 'Yes')) "$($rig.Name): restart prompt '$title' confirmed"
+    } else {
+        Note "$($rig.Name): no prompt followed Apply within 10 s (allowed: foobar2000 may restart without asking; the restart is checked next)"
     }
     $ready = Join-Path $rig.Driver 'ready'
     $restarted = Wait-Until {
@@ -108,19 +111,19 @@ function Test-Host($definition, [int]$port) {
         $listening = Wait-Until { (Get-PageText $main $idStatus) -like "Listening on port $port.*" } 20
         Assert-Rig $listening "the leader listens $([math]::Round($applyAt.Elapsed.TotalSeconds, 1)) s after Apply: '$(Get-PageText $main $idStatus)'"
         $alert = Wait-Until { Find-Alert } 5
-        Note "$($definition.name): the Windows firewall prompt $(if ($alert) { 'appeared' } else { 'did not appear' }) after the leader started listening"
+        Note "$($definition.name): the Windows firewall prompt $(if ($alert) { 'appeared' } else { 'did not appear within 5 s' }) after the leader started listening$(if ($State -ne 'on-prompt') { " (either is allowed in state $State)" })"
         if ($alert) {
             Save-RigScreenshot (Join-Path $Out "$($definition.name)-alert.png")
             foreach ($line in [RigWindows]::DescribeAny($alertTitle)) { Write-Rig "    $line" }
         }
         if ($State -eq 'on-prompt') { Assert-Rig $alert 'with the firewall on and its notices on, Windows asks about foobar2000' }
         Assert-Rig ((Get-OddDialogs $main).Count -eq 0) "no error box in the leader's foobar2000 ($((Get-OddDialogs $main) -join ', '))"
-        [void](Close-UnisonPage $main)
+        Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
 
         Assert-Rig (Open-UnisonPage $follower) 'the follower page opens'
         Assert-Rig ((Set-PageChoice $follower $idRole 2)) 'role Follower chosen'
         $searched = Wait-Until { (Get-PageChoiceCount $follower $idMain) -ge 2 } 6
-        Note "$($definition.name): the page's search found $([math]::Max(0, (Get-PageChoiceCount $follower $idMain) - 1)) leader(s): '$(Get-PageText $follower $idStatus)'"
+        Note "$($definition.name): the page's search found $([math]::Max(0, (Get-PageChoiceCount $follower $idMain) - 1)) leader(s)$(if (-not $searched) { ' within 6 s, which is allowed here: the firewall state decides it and the follower is given the address next' }): '$(Get-PageText $follower $idStatus)'"
         Assert-Rig ((Set-PageChoice $follower $idMain 0) -and (Set-PageText $follower $idAddress "127.0.0.1:$port") -and (Push-RigApply $follower)) 'the follower is pointed at the leader on this machine'
         $connected = Wait-Until { (Get-PageText $follower $idStatus) -like 'Connected to *Playlists mirrored: 2.*' } 30
         Assert-Rig $connected "the follower is connected and mirrors both playlists: '$(Get-PageText $follower $idStatus)'"
@@ -130,13 +133,13 @@ function Test-Host($definition, [int]$port) {
         foreach ($line in $prompts) { Write-Rig "    prompt: $line" }
         $aboutFollower = @($prompts | Where-Object { $_.IndexOf($follower.Dir, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
         Assert-Rig ($aboutFollower.Count -eq 0) "Windows does not ask about the follower's foobar2000 ($($prompts.Count) prompt(s) open, $($aboutFollower.Count) about the follower)"
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
 
         if ($State -eq 'on-prompt' -and (Find-Alert)) {
             $watch = [Diagnostics.Stopwatch]::StartNew()
             Assert-Rig (Open-UnisonPage $main) 'with the prompt still unanswered, the main page opens'
             Assert-Rig ((Get-PageText $main $idStatus) -like "Listening on port $port.*") "and shows the leader listening: '$(Get-PageText $main $idStatus)'"
-            [void](Close-UnisonPage $main)
+            Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
             Note "$($definition.name): opening and closing the page with the prompt unanswered took $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s"
             $refused = $true
             foreach ($attempt in 1..4) {
@@ -149,9 +152,9 @@ function Test-Host($definition, [int]$port) {
             Assert-Rig ((Set-PageChoice $main $idRole 0) -and (Push-RigApply $main)) 'role Off applied'
             Assert-Rig ((Set-PageChoice $main $idRole 1) -and (Push-RigApply $main)) 'role Leader applied again'
             Assert-Rig (Wait-Until { (Get-PageText $main $idStatus) -like "Listening on port $port.*" } 20) "after the refusal the leader listens again: '$(Get-PageText $main $idStatus)'"
-            [void](Close-UnisonPage $main)
+            Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
             $again = Wait-Until { Find-Alert } 4
-            Note "$($definition.name): after the refusal and a new start of listening, Windows $(if ($again) { 'asked again' } else { 'did not ask again' })"
+            Note "$($definition.name): after the refusal and a new start of listening, Windows $(if ($again) { 'asked again' } else { 'did not ask again within 4 s' }) (either is allowed: Windows decides whether to ask twice)"
             if ($again) { [void][RigWindows]::CloseAnyWindow($alertTitle) }
         }
 
@@ -159,7 +162,7 @@ function Test-Host($definition, [int]$port) {
         [void](Invoke-Driver $main 'additems' @($index, 'end', "0`tfile://D:\Music\Firewall\later.flac"))
         Assert-Rig (Open-UnisonPage $follower) 'the follower page opens again'
         Assert-Rig (Wait-Until { (Get-PageText $follower $idStatus) -like 'Connected to *Playlists mirrored: 3.*' } 40) "a playlist added afterwards arrives: '$(Get-PageText $follower $idStatus)'"
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
 
         foreach ($rig in @($follower, $main, $bare)) {
             $stopped = Stop-Rig $rig
@@ -176,7 +179,8 @@ function Test-Host($definition, [int]$port) {
 try {
     $definitions = @(
         @{ name = '1.6.20'; installer = 'foobar2000_v1.6.20.exe'; platform = 'Win32' },
-        @{ name = '2.26.3-x64'; installer = 'foobar2000-x64_v2.26.3.exe'; platform = 'x64' }
+        @{ name = '2.26.3-x64'; installer = 'foobar2000-x64_v2.26.3.exe'; platform = 'x64' },
+        @{ name = '2.26.3-x86'; installer = 'foobar2000_v2.26.3.exe'; platform = 'Win32' }
     )
     $port = 48011
     foreach ($definition in $definitions) {

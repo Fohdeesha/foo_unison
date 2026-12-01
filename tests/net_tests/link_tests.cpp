@@ -53,6 +53,17 @@ std::uint64_t time_of(Action action) {
 	return harness::now() - before;
 }
 
+std::string knock(std::uint16_t port, const std::string& key, const char* source) {
+	RawFollower raw(port, key, source);
+	if (raw.socket == INVALID_SOCKET) return "no connection";
+	if (raw.establish(3000)) return "welcomed";
+	for (const auto& event : raw.events) {
+		const auto* closed = std::get_if<SessionClosed>(&event);
+		if (closed) return closed->reason == CloseReason::refused_key ? "refused key" : std::string("closed: ") + describe(closed->reason);
+	}
+	return raw.closed_by_peer ? "turned away" : "no answer";
+}
+
 }
 
 TEST(net_follower_connects_and_is_given_the_playlist_list) {
@@ -342,30 +353,46 @@ TEST(net_followers_that_only_listen_stay_connected_by_their_own_pings) {
 TEST(net_follower_is_told_when_the_main_stops_in_the_middle_of_a_transfer) {
 	LIMIT(180);
 	Bench bench;
+	Bench remote;
+	CHECK(remote.started);
 	Station station(bench.queue, bench.reactor, harness::server_config());
 	const Id big = station.add("Big", support::sample_entries(400000, 5));
 	station.publish();
 	CHECK(station.open());
-	Follower follower(bench.queue, bench.reactor, harness::client_config("Kitchen"));
+	Follower follower(remote.queue, remote.reactor, harness::client_config("Kitchen"));
+	const auto pump_both = [&bench, &remote](const std::function<bool()>& done, std::uint64_t timeout_ms) {
+		return remote.queue.pump_until([&bench, &done] {
+			bench.queue.pump();
+			return done();
+		}, timeout_ms);
+	};
 	follower.connect(station.tcp_port);
-	CHECK(bench.queue.pump_until([&] { return !follower.manifests.empty(); }, 5000));
+	CHECK(pump_both([&] { return !follower.manifests.empty(); }, 5000));
+	const HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	CHECK(gate != nullptr);
 	follower.client->request(big);
-	CHECK(bench.queue.pump_until([&] { return station.requests == 1; }, 5000));
-	bench.queue.pump_for(20);
+	remote.reactor.run([gate] { WaitForSingleObject(gate, 20000); });
+	CHECK(pump_both([&] { return station.requests == 1; }, 5000));
+	bench.queue.pump_for(300);
 	const std::uint64_t took = time_of([&] { station.close(); });
+	if (gate) SetEvent(gate);
 	CHECK(took < 2500);
-	CHECK(bench.queue.pump_until([&] { return !follower.ended.empty() || !follower.playlists.empty(); }, 20000));
-	if (follower.playlists.empty()) {
-		CHECK(!follower.ended.empty());
-		if (!follower.ended.empty()) CHECK(follower.ended[0].was_established);
+	CHECK(pump_both([&] { return !follower.ended.empty() || !follower.playlists.empty(); }, 20000));
+	CHECK(follower.playlists.empty());
+	CHECK_EQ(follower.received, std::size_t{0});
+	CHECK(!follower.ended.empty());
+	if (!follower.ended.empty()) {
+		CHECK(follower.ended[0].was_established);
+		CHECK(follower.ended[0].reason == CloseReason::none);
 	}
-	harness::note("closing a main in the middle of sending 400,000 entries took %llu ms; the follower saw: %s", took, follower.ended.empty() ? "the whole playlist" : follower.ended[0].why.c_str());
+	harness::note("closing a main in the middle of sending 400,000 entries, with the follower's thread held, took %llu ms; the follower saw: %s", took, follower.ended.empty() ? "the whole playlist" : follower.ended[0].why.c_str());
+	if (gate) CloseHandle(gate);
 	CHECK(station.open());
 	follower.playlists.clear();
 	follower.connect(station.tcp_port);
-	CHECK(bench.queue.pump_until([&] { return follower.manifests.size() >= 2; }, 5000));
+	CHECK(pump_both([&] { return follower.manifests.size() >= 2; }, 5000));
 	follower.client->request(big);
-	CHECK(bench.queue.pump_until([&] { return !follower.playlists.empty(); }, 120000));
+	CHECK(pump_both([&] { return !follower.playlists.empty(); }, 120000));
 	if (!follower.playlists.empty()) CHECK(follower.playlists[0].entries == station.playlists[big].entries);
 	CHECK(follower.order_is_sane());
 }
@@ -729,6 +756,7 @@ TEST(net_discovery_ignores_junk_and_answers_at_a_limited_rate) {
 	setsockopt(asker, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&big), sizeof(big));
 	const sockaddr_in to = harness::loopback(station.udp_port);
 	const auto send_to = [&](const Bytes& datagram) { sendto(asker, reinterpret_cast<const char*>(datagram.data()), static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to)); };
+	std::uint64_t last_answer = 0;
 	const auto count_answers = [&](int wait_ms, const DiscoveryNonce* nonce) {
 		int answers = 0;
 		const std::uint64_t deadline = harness::now() + static_cast<std::uint64_t>(wait_ms);
@@ -736,7 +764,10 @@ TEST(net_discovery_ignores_junk_and_answers_at_a_limited_rate) {
 			Bytes datagram;
 			if (harness::raw_read(asker, datagram, 50) <= 0) continue;
 			const auto announce = decode_discovery_announce(datagram);
-			if (announce && (!nonce || announce->nonce == *nonce)) ++answers;
+			if (announce && (!nonce || announce->nonce == *nonce)) {
+				++answers;
+				last_answer = harness::now();
+			}
 		}
 		return answers;
 	};
@@ -754,11 +785,17 @@ TEST(net_discovery_ignores_junk_and_answers_at_a_limited_rate) {
 	send_to(encode_discovery(query));
 	CHECK_EQ(count_answers(400, &query.nonce), 1);
 	Sleep(1100);
+	const std::uint64_t next_second = (harness::now() / 1000 + 1) * 1000;
+	while (harness::now() < next_second) Sleep(1);
+	const std::uint64_t burst_start = harness::now();
+	last_answer = burst_start;
 	for (int i = 0; i < 400; ++i) send_to(encode_discovery(query));
 	const int answers = count_answers(1500, &query.nonce);
+	const std::uint64_t seconds = last_answer / 1000 - burst_start / 1000 + 1;
+	const std::uint64_t per_second = 50;
 	CHECK(answers >= 1);
-	CHECK(answers <= 100);
-	harness::note("400 discovery questions in one burst got %d answers (limit is 50 a second)", answers);
+	CHECK(static_cast<std::uint64_t>(answers) <= per_second * seconds);
+	harness::note("400 discovery questions in one burst got %d answers, all answered within %llu second(s) of the clock (limit is 50 a second)", answers, seconds);
 	closesocket(asker);
 }
 
@@ -1040,4 +1077,173 @@ TEST(net_main_turns_an_address_away_for_a_while_after_a_wrong_key) {
 	again.connect(station.tcp_port);
 	CHECK(bench.queue.pump_until([&] { return !again.ended.empty(); }, 5000));
 	if (!again.ended.empty()) CHECK(again.ended[0].reason == CloseReason::refused_key);
+}
+
+TEST(net_main_doubles_the_wrong_key_pause_of_one_address_and_forgets_it_after_a_good_connection) {
+	LIMIT(60);
+	Bench bench;
+	ServerConfig config = quick_server("orange");
+	config.pause_after_wrong_key = true;
+	Station station(bench.queue, bench.reactor, config);
+	CHECK(station.open());
+	const std::uint16_t port = station.tcp_port;
+	const char* const here = "127.0.0.2";
+	const char* const elsewhere = "127.0.0.3";
+	const auto wait_until = [&bench](std::uint64_t moment) {
+		const std::uint64_t time = harness::now();
+		if (moment > time) bench.queue.pump_for(moment - time);
+	};
+	CHECK_EQ(knock(port, "apple", here), std::string("refused key"));
+	std::uint64_t paused_at = harness::now();
+	CHECK_EQ(knock(port, "orange", here), std::string("turned away"));
+	CHECK_EQ(knock(port, "orange", elsewhere), std::string("welcomed"));
+	CHECK_EQ(knock(port, "orange", here), std::string("turned away"));
+	wait_until(paused_at + 1300);
+	CHECK_EQ(knock(port, "apple", here), std::string("refused key"));
+	paused_at = harness::now();
+	wait_until(paused_at + 1400);
+	CHECK_EQ(knock(port, "orange", here), std::string("turned away"));
+	wait_until(paused_at + 2400);
+	CHECK_EQ(knock(port, "orange", here), std::string("welcomed"));
+	CHECK_EQ(knock(port, "apple", here), std::string("refused key"));
+	paused_at = harness::now();
+	CHECK_EQ(knock(port, "orange", here), std::string("turned away"));
+	wait_until(paused_at + 1300);
+	CHECK_EQ(knock(port, "orange", here), std::string("welcomed"));
+	CHECK_EQ(knock(port, "apple", elsewhere), std::string("refused key"));
+	CHECK_EQ(knock(port, "orange", here), std::string("welcomed"));
+	CHECK_EQ(knock(port, "orange", elsewhere), std::string("turned away"));
+}
+
+TEST(net_main_caps_the_wrong_key_pause_and_keeps_a_bounded_table_of_paused_addresses) {
+	LIMIT(60);
+	Bench bench;
+	ServerConfig config = quick_server("orange");
+	config.pause_after_wrong_key = true;
+	config.first_key_pause_ms = 300;
+	config.longest_key_pause_ms = 1200;
+	config.most_paused_addresses = 3;
+	Station station(bench.queue, bench.reactor, config);
+	CHECK(station.open());
+	const std::uint16_t port = station.tcp_port;
+	const auto wait_until = [&bench](std::uint64_t moment) {
+		const std::uint64_t time = harness::now();
+		if (moment > time) bench.queue.pump_for(moment - time);
+	};
+	const char* const capped = "127.0.0.11";
+	CHECK_EQ(knock(port, "apple", capped), std::string("refused key"));
+	std::uint64_t paused_at = harness::now();
+	wait_until(paused_at + 400);
+	CHECK_EQ(knock(port, "apple", capped), std::string("refused key"));
+	paused_at = harness::now();
+	wait_until(paused_at + 450);
+	CHECK_EQ(knock(port, "orange", capped), std::string("turned away"));
+	wait_until(paused_at + 700);
+	CHECK_EQ(knock(port, "apple", capped), std::string("refused key"));
+	paused_at = harness::now();
+	wait_until(paused_at + 1000);
+	CHECK_EQ(knock(port, "orange", capped), std::string("turned away"));
+	wait_until(paused_at + 1300);
+	CHECK_EQ(knock(port, "apple", capped), std::string("refused key"));
+	paused_at = harness::now();
+	wait_until(paused_at + 1000);
+	CHECK_EQ(knock(port, "orange", capped), std::string("turned away"));
+	wait_until(paused_at + 1400);
+	CHECK_EQ(knock(port, "orange", capped), std::string("welcomed"));
+	const char* const first = "127.0.0.21";
+	const char* const second = "127.0.0.22";
+	const char* const third = "127.0.0.23";
+	const char* const fourth = "127.0.0.24";
+	CHECK_EQ(knock(port, "apple", first), std::string("refused key"));
+	CHECK_EQ(knock(port, "apple", second), std::string("refused key"));
+	CHECK_EQ(knock(port, "apple", third), std::string("refused key"));
+	paused_at = harness::now();
+	CHECK_EQ(knock(port, "apple", fourth), std::string("refused key"));
+	CHECK_EQ(knock(port, "orange", fourth), std::string("welcomed"));
+	CHECK_EQ(knock(port, "orange", first), std::string("turned away"));
+	CHECK_EQ(knock(port, "orange", third), std::string("turned away"));
+	CHECK(harness::now() < paused_at + 250);
+	wait_until(paused_at + 400);
+	CHECK_EQ(knock(port, "apple", fourth), std::string("refused key"));
+	CHECK_EQ(knock(port, "orange", fourth), std::string("turned away"));
+	CHECK_EQ(knock(port, "orange", second), std::string("welcomed"));
+}
+
+TEST(net_main_with_the_shipped_limits_takes_four_from_one_address_and_pauses_it_after_a_wrong_key) {
+	LIMIT(60);
+	Bench bench;
+	const ServerConfig shipped;
+	ServerConfig config = quick_server("orange");
+	config.connections_per_address = shipped.connections_per_address;
+	config.pause_after_wrong_key = shipped.pause_after_wrong_key;
+	CHECK_EQ(config.connections_per_address, std::size_t{4});
+	CHECK(config.pause_after_wrong_key);
+	const std::size_t per_address = config.connections_per_address;
+	Station station(bench.queue, bench.reactor, config);
+	station.add("One", support::sample_entries(10, 1));
+	station.publish();
+	CHECK(station.open());
+	const std::uint16_t port = station.tcp_port;
+	std::vector<std::unique_ptr<Follower>> followers;
+	for (std::size_t i = 0; i < per_address + 2; ++i) {
+		followers.push_back(std::make_unique<Follower>(bench.queue, bench.reactor, quick_client("Follower " + std::to_string(i), "orange")));
+		followers.back()->connect(port);
+	}
+	const auto up = [&followers] {
+		return static_cast<std::size_t>(std::count_if(followers.begin(), followers.end(), [](const auto& follower) { return follower && follower->established == 1 && follower->ended.empty(); }));
+	};
+	const auto refused = [&followers] {
+		return static_cast<std::size_t>(std::count_if(followers.begin(), followers.end(), [](const auto& follower) { return follower && follower->established == 0 && !follower->ended.empty(); }));
+	};
+	CHECK(bench.queue.pump_until([&] { return up() == per_address && refused() == 2; }, 10000));
+	bench.queue.pump_for(300);
+	CHECK_EQ(up(), per_address);
+	CHECK_EQ(refused(), std::size_t{2});
+	CHECK_EQ(station.followers_now(), per_address);
+	CHECK_EQ(knock(port, "apple", nullptr), std::string("turned away"));
+	const auto leaving = std::find_if(followers.begin(), followers.end(), [](const auto& follower) { return follower->established == 1 && follower->ended.empty(); });
+	CHECK(leaving != followers.end());
+	if (leaving != followers.end()) leaving->reset();
+	CHECK(bench.queue.pump_until([&] { return station.followers_now() == per_address - 1; }, 5000));
+	CHECK_EQ(knock(port, "apple", nullptr), std::string("refused key"));
+	const std::uint64_t paused_at = harness::now();
+	CHECK_EQ(knock(port, "orange", nullptr), std::string("turned away"));
+	station.add("Two", support::sample_entries(20, 2));
+	station.publish();
+	CHECK(bench.queue.pump_until([&] { return std::all_of(followers.begin(), followers.end(), [](const auto& follower) { return !follower || !follower->ended.empty() || follower->manifests.size() >= 2; }); }, 5000));
+	CHECK_EQ(up(), per_address - 1);
+	CHECK_EQ(station.followers_now(), per_address - 1);
+	const std::uint64_t moment = paused_at + 1300;
+	const std::uint64_t time = harness::now();
+	if (moment > time) bench.queue.pump_for(moment - time);
+	Follower later(bench.queue, bench.reactor, quick_client("Later", "orange"));
+	later.connect(port);
+	CHECK(bench.queue.pump_until([&] { return later.established == 1 || !later.ended.empty(); }, 5000));
+	CHECK_EQ(later.established, 1);
+	CHECK(bench.queue.pump_until([&] { return station.followers_now() == per_address; }, 5000));
+	CHECK_EQ(knock(port, "orange", nullptr), std::string("turned away"));
+	bench.queue.pump_for(300);
+	CHECK_EQ(up(), per_address - 1);
+	CHECK(later.ended.empty());
+	CHECK_EQ(station.followers_now(), per_address);
+}
+
+TEST(net_a_destroyed_main_drops_the_events_still_on_their_way_to_the_main_thread) {
+	LIMIT(30);
+	Bench bench;
+	Station station(bench.queue, bench.reactor, harness::server_config());
+	const Id id = station.add("One", support::sample_entries(10, 1));
+	station.publish();
+	CHECK(station.open());
+	bench.queue.pump();
+	RawFollower raw(station.tcp_port);
+	CHECK(raw.establish(3000));
+	CHECK(raw.session.request(id, harness::now()));
+	CHECK(raw.flush());
+	Sleep(200);
+	station.close();
+	CHECK(bench.queue.pump() >= 1);
+	bench.queue.pump_for(200);
+	CHECK(station.joined.empty());
+	CHECK_EQ(station.requests, 0);
 }

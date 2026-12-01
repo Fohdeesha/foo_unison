@@ -69,21 +69,21 @@ function Get-Lists($rig) {
     return ,(Read-Lists (Invoke-Driver $rig 'dump' @($mirrorProperty) 120))
 }
 
-function Get-Keys($lists) {
-    $keys = [string[]]@($lists | ForEach-Object { $_.Name + "`n" + ($_.Entries -join "`n") })
-    [Array]::Sort($keys, [StringComparer]::Ordinal)
-    return ,$keys
-}
-
 function Wait-Synced($main, $follower, [double]$seconds) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $expected = Get-Keys (Get-Lists $main)
+    $shared = Get-Lists $main
+    $difference = 'not compared'
     while ($watch.Elapsed.TotalSeconds -lt $seconds) {
-        $mirrors = Get-Keys @((Get-Lists $follower) | Where-Object { $_.Mirror })
-        if (($expected -join "`r") -ceq ($mirrors -join "`r")) { return $true }
+        $difference = Get-RigFollowerDifference -Shared $shared -Own $follower.Own -Lists (Get-Lists $follower) -OwnMayBeAdopted
+        if ($difference -eq '') { return '' }
         Start-Sleep -Milliseconds 300
     }
-    return $false
+    return $difference
+}
+
+function Show-Difference([string]$difference) {
+    if ($difference) { return " - $difference" }
+    return ''
 }
 
 function Add-Lists($rig, [int]$playlists, [int]$each) {
@@ -131,9 +131,19 @@ function Test-Host($definition, [int]$port) {
         Assert-Rig ($answer.Count -gt 0) 'foobar2000 still answers after the switching'
         Assert-Rig (Enter-Role $main 1 $port '') 'main role applied again'
         Assert-Rig (Wait-RigUntil { (Get-PageText $main $idStatus) -like "Listening on port $port.*" } 30) "listening again on the same port: '$(Get-PageText $main $idStatus)'"
-        $after = Get-Counts $main
-        Assert-Rig ($after.Threads -le $before.Threads + 2 -and $after.Handles -le $before.Handles + 60) "switching roles leaves no threads or handles behind (threads $($before.Threads) then $($after.Threads), handles $($before.Handles) then $($after.Handles))"
-        [void](Close-UnisonPage $main)
+        Start-Sleep -Seconds 3
+        $middle = Get-Counts $main
+        Note "$($definition.name): the first $($roles.Count) switches took threads from $($before.Threads) to $($middle.Threads) and handles from $($before.Handles) to $($middle.Handles); the second round below must add nothing that stays"
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $switched = $true
+        foreach ($role in $roles) { $switched = (Enter-Role $main $role $port "127.0.0.1:$($port + 5)") -and $switched }
+        Assert-Rig $switched "the role was switched $($roles.Count) times more in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s"
+        Assert-Rig (Enter-Role $main 1 $port '') 'main role applied once more'
+        Assert-Rig (Wait-RigUntil { (Get-PageText $main $idStatus) -like "Listening on port $port.*" } 30) "listening once more on the same port: '$(Get-PageText $main $idStatus)'"
+        $script:counts = $middle
+        $settled = Wait-RigUntil { $script:counts = Get-Counts $main; $script:counts.Threads -le $middle.Threads -and $script:counts.Handles -lt $middle.Handles + $roles.Count } 15
+        Assert-Rig $settled "a second round of $($roles.Count) role switches leaves no thread behind and fewer handles than one per switch (threads $($middle.Threads) then $($script:counts.Threads), handles $($middle.Handles) then $($script:counts.Handles))"
+        Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
 
         $stallFile = Join-Path $Out "$($definition.name)-stall.txt"
         $staller = Start-Client @('stall', '127.0.0.1', "$port", '120') $stallFile
@@ -149,16 +159,16 @@ function Test-Host($definition, [int]$port) {
         Assert-Rig ((Start-Rig $main) -ge 0) 'the leader started again'
         Assert-Rig (Open-UnisonPage $main) 'the page opens'
         Assert-Rig (Wait-RigUntil { (Get-PageText $main $idStatus) -like "Listening on port $port.*" } 30) "the main role is back after the restart: '$(Get-PageText $main $idStatus)'"
-        [void](Close-UnisonPage $main)
+        Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
 
+        $follower | Add-Member -NotePropertyName Own -NotePropertyValue (Get-Lists $follower) -Force
         Set-Role $follower 2 0 "127.0.0.1:$port"
         Start-Sleep -Milliseconds 700
         $stopped = Stop-Rig $follower
         Assert-Rig ($stopped.Clean -and $stopped.Milliseconds -lt ($control.Milliseconds + 1500)) "a follower closed in the middle of its first sync closes cleanly ($($stopped.Milliseconds) ms; without the component a close after a 20,000-track change takes $($control.Milliseconds) ms; exit code $($stopped.ExitCode))"
         Assert-Rig ((Start-Rig $follower) -ge 0) 'the follower started again'
-        Assert-Rig (Wait-Synced $main $follower 120) 'after the restart the follower finishes the sync'
-        $names = @((Get-Lists $follower) | ForEach-Object { $_.Name } | Group-Object | Where-Object { $_.Count -gt 1 })
-        Assert-Rig ($names.Count -eq 0) "no playlist exists twice on the follower ($(($names | ForEach-Object { $_.Name }) -join ', '))"
+        $synced = Wait-Synced $main $follower 120
+        Assert-Rig ($synced -eq '') "after the restart the follower finishes the sync: its mirrors are the leader's playlists, none twice, and no playlist of its own appeared or went missing$(Show-Difference $synced)"
 
         [void](Invoke-Driver $main 'reverse' @('0') 60)
         [void](Invoke-Driver $main 'reverse' @('1') 60)
@@ -166,16 +176,16 @@ function Test-Host($definition, [int]$port) {
         Start-Sleep -Milliseconds 2600
         Stop-RigHard $follower
         Assert-Rig ((Start-Rig $follower) -ge 0) 'the follower started after being killed in the middle of an update'
-        Assert-Rig (Wait-Synced $main $follower 120) 'after the kill the follower is brought in step again'
-        $names = @((Get-Lists $follower) | ForEach-Object { $_.Name } | Group-Object | Where-Object { $_.Count -gt 1 })
-        Assert-Rig ($names.Count -eq 0) "no playlist exists twice on the follower after the kill ($(($names | ForEach-Object { $_.Name }) -join ', '))"
+        $synced = Wait-Synced $main $follower 120
+        Assert-Rig ($synced -eq '') "after the kill the follower is brought in step again: its mirrors are the leader's playlists, none twice, and no playlist of its own appeared or went missing$(Show-Difference $synced)"
 
         [void](Invoke-Driver $follower 'modalbox' @('9000'))
         Start-Sleep -Seconds 1
         [void](Invoke-Driver $main 'reverse' @('3') 60)
         $whileOpen = Wait-Synced $main $follower 7
-        Note "$($definition.name): with a message box open on the follower, an update of 20,000 entries $(if ($whileOpen) { 'was applied while the box was open' } else { 'was not applied while the box was open' })"
-        Assert-Rig (Wait-Synced $main $follower 40) 'an update that arrives while a message box is open is applied'
+        Note "$($definition.name): with a message box open on the follower, an update of 20,000 entries $(if ($whileOpen -eq '') { 'was applied while the box was open' } else { 'was not applied while the box was open' }); either is allowed (plan 12 lets a refused call wait for the box), the next check needs it applied within 40 s"
+        $synced = Wait-Synced $main $follower 40
+        Assert-Rig ($synced -eq '') "an update that arrives while a message box is open is applied$(Show-Difference $synced)"
 
         Start-Sleep -Seconds 3
         $id = [uint32]$follower.Process.Id
@@ -185,7 +195,7 @@ function Test-Host($definition, [int]$port) {
         [void](Invoke-Driver $main 'reverse' @('2') 60)
         $whileMenu = Wait-Synced $main $follower 15
         $menuStill = [RigWindows]::CountClass($id, '#32768') -gt 0
-        Assert-Rig ($whileMenu -and $menuStill) "an update of 20,000 entries is applied while a menu is open on the follower (menu still open: $menuStill)"
+        Assert-Rig ($whileMenu -eq '' -and $menuStill) "an update of 20,000 entries is applied while a menu is open on the follower (menu still open: $menuStill)$(Show-Difference $whileMenu)"
         foreach ($press in 1, 2) {
             [void][RigWindows]::Post($id, 'foobar2000 v', 0x0100, 0x1B, 0)
             [void][RigWindows]::Post($id, 'foobar2000 v', 0x0101, 0x1B, 0)

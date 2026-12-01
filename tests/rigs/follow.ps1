@@ -86,20 +86,8 @@ function Get-Shared($rig) {
     return ,@((Get-Lists $rig) | Where-Object { $_.Flags -notmatch 'u' -and $ignored -notcontains $_.Name.ToLowerInvariant() })
 }
 
-function Get-Keys($lists) {
-    $keys = [string[]]@($lists | ForEach-Object { $_.Name + "`n" + ($_.Entries -join "`n") })
-    [Array]::Sort($keys, [StringComparer]::Ordinal)
-    return ,$keys
-}
-
-function Compare-Sets($expected, $actual) {
-    $a = Get-Keys $expected
-    $b = Get-Keys $actual
-    if ($a.Count -ne $b.Count) { return "the leader shares $($a.Count) playlists, the follower mirrors $($b.Count)" }
-    for ($i = 0; $i -lt $a.Count; $i++) {
-        if ($a[$i] -cne $b[$i]) { return "differs at '$(($a[$i] -split "`n")[0])' against '$(($b[$i] -split "`n")[0])'" }
-    }
-    return ''
+function Get-Difference($expected, $follower) {
+    return (Get-RigFollowerDifference -Shared $expected -Own $follower.Own -Lists (Get-Lists $follower) -InOrder -OwnMayBeAdopted:([bool]$follower.Adopting))
 }
 
 function Wait-Synced($main, $follower, [double]$seconds) {
@@ -107,8 +95,7 @@ function Wait-Synced($main, $follower, [double]$seconds) {
     $expected = Get-Shared $main
     $difference = 'not compared'
     while ($watch.Elapsed.TotalSeconds -lt $seconds) {
-        $mirrors = @((Get-Lists $follower) | Where-Object { $_.Mirror })
-        $difference = Compare-Sets $expected $mirrors
+        $difference = Get-Difference $expected $follower
         if ($difference -eq '') { return [pscustomobject]@{ Ok = $true; Seconds = [math]::Round($watch.Elapsed.TotalSeconds, 1); Difference = ''; Count = $expected.Count } }
         Start-Sleep -Milliseconds 300
     }
@@ -118,7 +105,7 @@ function Wait-Synced($main, $follower, [double]$seconds) {
 function Assert-Synced($main, $followers, [double]$seconds, [string]$what) {
     foreach ($follower in $followers) {
         $result = Wait-Synced $main $follower $seconds
-        Assert-Rig $result.Ok "${what}: $($follower.Name) mirrors the leader's $($result.Count) playlists after $($result.Seconds) s$(if ($result.Difference) { ' - ' + $result.Difference })"
+        Assert-Rig $result.Ok "${what}: $($follower.Name) mirrors the leader's $($result.Count) playlists in the leader's tab order, none twice, beside exactly its own playlists, after $($result.Seconds) s$(if ($result.Difference) { ' - ' + $result.Difference })"
     }
 }
 
@@ -180,7 +167,7 @@ function Test-Set($set, [int]$port) {
         }
         Set-Main $main "Main $($set.name)" $port ''
         Assert-Rig (Wait-RigUntil { (Get-Status $main) -like "Listening on port $port.*" } 30) "the leader is listening: '$(Get-Status $main)'"
-        [void](Close-UnisonPage $main)
+        Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
 
         $shared = (Get-Shared $main).Count
         $entries = 0
@@ -188,25 +175,30 @@ function Test-Set($set, [int]$port) {
         Note "$($set.name): the leader shares $shared playlists with $entries entries"
 
         foreach ($follower in $followers) {
+            $follower | Add-Member -NotePropertyName Own -NotePropertyValue (Get-Lists $follower) -Force
+            $follower | Add-Member -NotePropertyName Adopting -NotePropertyValue $true -Force
             $started = Get-Date
             Set-Follower $follower "Follower $($follower.Name)" "127.0.0.1:$port" ''
             $result = Wait-Synced $main $follower 120
             $took = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
-            Assert-Rig $result.Ok "first sync: $($follower.Name) holds the leader's $shared playlists and $entries entries $took s after Apply$(if ($result.Difference) { ' - ' + $result.Difference })"
+            Assert-Rig $result.Ok "first sync: $($follower.Name) holds the leader's $shared playlists and $entries entries in the leader's tab order, none twice, and of its own playlists only those taken over are gone, $took s after Apply$(if ($result.Difference) { ' - ' + $result.Difference })"
             $status = Get-Status $follower
             Assert-Rig ($status -like "Connected to `"Main $($set.name)`".*Playlists mirrored: $shared.*") "$($follower.Name): the page says so: '$status'"
             Save-RigWindowShot $follower 'Preferences' (Join-Path $Out "$($follower.Name)-page-follower.png")
-            [void](Close-UnisonPage $follower)
+            Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
             $own = Get-Local $follower 'Selection'
             Assert-Rig ($own.Count -eq 1 -and $own[0].Entries.Count -eq 1 -and $own[0].Entries[0] -like '*own selection.flac') "$($follower.Name): its own Selection playlist is untouched and the leader's was not mirrored"
             $mine = Get-Local $follower 'Mine'
             Assert-Rig ($mine.Count -eq 1 -and $mine[0].Entries.Count -eq 2) "$($follower.Name): its own playlist 'Mine' is untouched"
             Assert-Rig (@((Get-Lists $follower) | Where-Object { $_.Name -eq 'Smart' }).Count -eq 0) "$($follower.Name): the leader's autoplaylist was not mirrored"
+            $follower.Own = @((Get-Lists $follower) | Where-Object { -not $_.Mirror })
+            $follower.Adopting = $false
+            Note "$($follower.Name): its own playlists after the first sync: $(@($follower.Own | ForEach-Object { Get-RigListText $_ }) -join ', ')"
         }
         Assert-Rig (Open-UnisonPage $main) 'the main page opens again'
         $status = Get-Status $main
         Assert-Rig ($status -like "*Followers connected: $($followers.Count)*") "the leader counts $($followers.Count) followers: '$status'"
-        [void](Close-UnisonPage $main)
+        Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
 
         $rock = Find-Index $main 'Rock'
         $editAt = Get-Date
@@ -257,22 +249,26 @@ function Test-Set($set, [int]$port) {
         Start-Sleep -Seconds 3
         foreach ($follower in $followers) { Assert-Rig (-not $follower.Process.HasExited) "$($follower.Name) keeps running without its leader" }
         Assert-Rig ((Start-Rig $main) -ge 0) 'the leader started again'
+        $movedPort = $port + 50
+        Set-Main $main "Main $($set.name)" $movedPort ''
+        Assert-Rig (Wait-RigUntil { (Get-Status $main) -like "Listening on port $movedPort.*" } 30) "the restarted leader listens on another port, ${movedPort}: '$(Get-Status $main)'"
+        Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
         [void](Add-Playlist $main 'After the restart' @('file://D:\Music\After\1.flac'))
-        Assert-Synced $main $followers 75 'followers find the restarted leader by themselves'
+        Assert-Synced $main $followers 75 "followers find the restarted leader on its new port $movedPort by themselves, through the search, although they were set up with 127.0.0.1:$port"
 
         Stop-RigHard $main
         Start-Sleep -Seconds 2
         Assert-Rig ((Start-Rig $main) -ge 0) 'the leader started after being killed'
         [void](Add-Playlist $main 'After the kill' @('file://D:\Music\After\2.flac'))
         Assert-Synced $main $followers 75 'followers follow the leader again after it was killed'
+        $expected = Get-Shared $main
         foreach ($follower in $followers) {
-            $names = @((Get-Lists $follower) | ForEach-Object { $_.Name })
-            $twice = @($names | Group-Object | Where-Object { $_.Count -gt 1 -and $_.Name -ne 'Twin' -and $_.Name -ne 'Twin renamed' })
-            Assert-Rig ($twice.Count -eq 0) "$($follower.Name): no playlist exists twice after the leader lost unsaved state ($(($twice | ForEach-Object { $_.Name }) -join ', '))"
+            $difference = Get-Difference $expected $follower
+            Assert-Rig ($difference -eq '') "$($follower.Name): after the leader lost unsaved state no playlist exists twice (both Twins counted as the leader has them) and no playlist of its own appeared or went missing$(if ($difference) { ' - ' + $difference })"
         }
 
-        Set-Main $main "Main $($set.name)" $port 'open sesame'
-        [void](Close-UnisonPage $main)
+        Set-Main $main "Main $($set.name)" $movedPort 'open sesame'
+        Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
         [void](Add-Playlist $main 'Behind the key' @('file://D:\Music\Key\1.flac'))
         Start-Sleep -Seconds 6
         $locked = $followers[0]
@@ -281,7 +277,7 @@ function Test-Set($set, [int]$port) {
         Assert-Rig (@((Get-Lists $locked) | Where-Object { $_.Name -eq 'Behind the key' }).Count -eq 0) "$($locked.Name): nothing new arrives without the key"
         Assert-Rig ((Set-PageText $locked $idKey 'open sesame') -and (Push-RigApply $locked)) "$($locked.Name): the key entered"
         Assert-Synced $main @($locked) 45 'with the right key the follower catches up'
-        [void](Close-UnisonPage $locked)
+        Assert-Rig (Close-UnisonPage $locked) "$($locked.Name): the page closes"
 
         foreach ($rig in $all) {
             if ($rig.Process.HasExited) { continue }
@@ -312,7 +308,20 @@ $sets = @(
         extraEntries = 2000
         main = @{ name = 'follow-b-main-2.26.3-x64'; installer = 'foobar2000-x64_v2.26.3.exe'; platform = 'x64' }
         followers = @(
-            @{ name = 'follow-b-f1-1.6.20'; installer = 'foobar2000_v1.6.20.exe'; platform = 'Win32' }
+            @{ name = 'follow-b-f1-1.6.20'; installer = 'foobar2000_v1.6.20.exe'; platform = 'Win32' },
+            @{ name = 'follow-b-f2-2.26.3-x86'; installer = 'foobar2000_v2.26.3.exe'; platform = 'Win32' },
+            @{ name = 'follow-b-f3-2.26.3-x64'; installer = 'foobar2000-x64_v2.26.3.exe'; platform = 'x64' }
+        )
+    },
+    @{
+        name = 'c'
+        extraPlaylists = 10
+        extraEntries = 2000
+        main = @{ name = 'follow-c-main-2.26.3-x86'; installer = 'foobar2000_v2.26.3.exe'; platform = 'Win32' }
+        followers = @(
+            @{ name = 'follow-c-f1-1.6.20'; installer = 'foobar2000_v1.6.20.exe'; platform = 'Win32' },
+            @{ name = 'follow-c-f2-2.26.3-x86'; installer = 'foobar2000_v2.26.3.exe'; platform = 'Win32' },
+            @{ name = 'follow-c-f3-2.26.3-x64'; installer = 'foobar2000-x64_v2.26.3.exe'; platform = 'x64' }
         )
     }
 )

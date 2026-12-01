@@ -154,7 +154,7 @@ TEST(main_engine_sees_renames_reorders_and_removals) {
 	CHECK_EQ(manifest->generation, std::uint64_t{3});
 }
 
-TEST(main_engine_gives_a_duplicated_playlist_a_new_id_and_the_lower_tab_keeps_the_old) {
+TEST(main_engine_gives_a_duplicated_playlist_a_new_id_and_the_one_that_had_it_keeps_the_old) {
 	Rig rig;
 	rig.add("Rock", 5, 1);
 	rig.run();
@@ -166,10 +166,10 @@ TEST(main_engine_gives_a_duplicated_playlist_a_new_id_and_the_lower_tab_keeps_th
 	rig.side.playlists[0].name = "Rock first";
 	rig.engine.rescan();
 	rig.run();
-	CHECK(rig.side.playlists[0].id == std::optional<Id>(original));
-	CHECK(rig.side.playlists[1].id.has_value() && *rig.side.playlists[1].id != original);
+	CHECK(rig.side.playlists[1].id == std::optional<Id>(original));
+	CHECK(rig.side.playlists[0].id.has_value() && *rig.side.playlists[0].id != original);
 	CHECK(rig.side.playlists[2].id.has_value() && *rig.side.playlists[2].id != original);
-	CHECK(*rig.side.playlists[1].id != *rig.side.playlists[2].id);
+	CHECK(*rig.side.playlists[0].id != *rig.side.playlists[2].id);
 	const auto manifest = rig.engine.manifest();
 	CHECK_EQ(manifest->entries.size(), std::size_t{3});
 }

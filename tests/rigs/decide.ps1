@@ -65,21 +65,29 @@ function Get-Lists($rig) {
     return ,(Read-Lists (Invoke-Driver $rig 'dump' @($mirrorProperty) 120))
 }
 
-function Get-Keys($lists) {
-    $keys = [string[]]@($lists | ForEach-Object { $_.Name + "`n" + ($_.Entries -join "`n") })
-    [Array]::Sort($keys, [StringComparer]::Ordinal)
-    return ,$keys
-}
-
 function Wait-Synced($main, $follower, [double]$seconds, [string[]]$except = @()) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $expected = Get-Keys @((Get-Lists $main) | Where-Object { $ignored -notcontains $_.Name.ToLowerInvariant() -and $except -notcontains $_.Name })
+    $expected = @((Get-Lists $main) | Where-Object { $ignored -notcontains $_.Name.ToLowerInvariant() -and $except -notcontains $_.Name })
+    $difference = 'not compared'
     while ($watch.Elapsed.TotalSeconds -lt $seconds) {
-        $mirrors = Get-Keys @((Get-Lists $follower) | Where-Object { $_.Mirror })
-        if (($expected -join "`r") -ceq ($mirrors -join "`r")) { return $true }
+        $difference = Get-RigFollowerDifference -Shared $expected -Own $follower.Own -Lists (Get-Lists $follower) -OwnMayBeAdopted:([bool]$follower.Adopting)
+        if ($difference -eq '') { return $true }
         Start-Sleep -Milliseconds 300
     }
+    Note "$($follower.Name) is not in step with the leader after $seconds s: $difference"
     return $false
+}
+
+function Add-Own($follower, $lists) {
+    $follower.Own = @(@($follower.Own) + @($lists))
+}
+
+function Remove-Own($follower, [string]$name) {
+    $follower.Own = @($follower.Own | Where-Object { $_.Name -cne $name })
+}
+
+function Rename-Own($follower, [string]$name, [string]$newName) {
+    $follower.Own = @($follower.Own | ForEach-Object { if ($_.Name -ceq $name) { [pscustomobject]@{ Name = $newName; Flags = $_.Flags; Mirror = $false; Entries = $_.Entries } } else { $_ } })
 }
 
 function Add-Playlist($rig, [string]$name, [string[]]$paths) {
@@ -112,7 +120,7 @@ function Open-Decisions($rig) {
     Assert-Rig (Push-WindowButton $rig 'Preferences' $idDecisions) "$($rig.Name): Decisions pressed"
     $shown = Wait-RigUntil { (Get-ListCount $rig $decisions $idClashList) -ge 0 } 10
     Assert-Rig $shown "$($rig.Name): the decisions window opened"
-    [void](Close-UnisonPage $rig)
+    Assert-Rig (Close-UnisonPage $rig) "$($rig.Name): the page closes"
 }
 
 function Close-Decisions($rig) {
@@ -134,7 +142,7 @@ function Set-SplitOnEveryEdit($rig) {
 function Get-FollowerStatus($rig) {
     Assert-Rig (Open-UnisonPage $rig) "$($rig.Name): the Unison page opens"
     $text = Get-PageText $rig $idStatus
-    [void](Close-UnisonPage $rig)
+    Assert-Rig (Close-UnisonPage $rig) "$($rig.Name): the page closes"
     return $text
 }
 
@@ -157,14 +165,19 @@ function Test-Pair($definition, [int]$port) {
         Assert-Rig (Open-UnisonPage $main) 'the main page opens'
         Assert-Rig ((Set-PageChoice $main $idRole 1) -and (Set-PageText $main $idPort "$port") -and (Push-RigApply $main)) 'main role applied'
         Assert-Rig (Wait-RigUntil { (Get-PageText $main $idStatus) -like "Listening on port $port.*" } 30) "listening: '$(Get-PageText $main $idStatus)'"
-        [void](Close-UnisonPage $main)
+        Assert-Rig (Close-UnisonPage $main) "$($main.Name): the page closes"
+        $follower | Add-Member -NotePropertyName Own -NotePropertyValue (Get-Lists $follower) -Force
+        $follower | Add-Member -NotePropertyName Adopting -NotePropertyValue $true -Force
         Assert-Rig (Open-UnisonPage $follower) 'the follower page opens'
         Assert-Rig ((Set-PageChoice $follower $idRole 2) -and (Set-PageChoice $follower $idMain 0) -and (Set-PageText $follower $idAddress "127.0.0.1:$port")) 'follower role chosen'
         Assert-Rig (Set-SplitOnEveryEdit $follower) 'mirror options: moving, removing and adding tracks all split a mirror off, as this scenario tests'
         Assert-Rig (Push-RigApply $follower) 'follower role applied'
 
         $clashNames = @('Clash A', 'Clash B', 'Clash C')
-        Assert-Rig (Wait-Synced $main $follower 60 $clashNames) 'everything without a clash is mirrored'
+        Assert-Rig (Wait-Synced $main $follower 60 $clashNames) 'everything without a clash is mirrored, none twice, and of the follower''s own playlists only those taken over are gone'
+        $follower.Own = @((Get-Lists $follower) | Where-Object { -not $_.Mirror })
+        $follower.Adopting = $false
+        Note "$($definition.name): the follower's own playlists after the first sync: $(@($follower.Own | ForEach-Object { Get-RigListText $_ }) -join ', ')"
         $same = Find-Named $follower 'Same'
         Assert-Rig ($same.Count -eq 1 -and $same[0].Mirror) 'an identical playlist of the same name became the mirror, without a question and without a second copy'
         foreach ($name in $clashNames) {
@@ -173,20 +186,22 @@ function Test-Pair($definition, [int]$port) {
         }
         Assert-Rig (Wait-RigUntil { (Get-PageText $follower $idStatus) -like '*Waiting for your decision: 3.*' } 10) "the page says three decisions are waiting: '$(Get-PageText $follower $idStatus)'"
         Save-RigWindowShot $follower 'Preferences' (Join-Path $Out "$($definition.name)-page-waiting.png")
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
 
         Open-Decisions $follower
         Save-RigWindowShot $follower $decisions (Join-Path $Out "$($definition.name)-decisions.png")
         Assert-Rig ((Get-ListCount $follower $decisions $idClashList) -eq 3) 'the window lists three clashes'
         Assert-Rig ((Select-ListItem $follower $decisions $idClashList 0) -and (Push-WindowButton $follower $decisions $idKeep)) 'Clash A: keep mine as a local copy'
         Assert-Rig (Wait-RigUntil { (Find-Named $follower 'Clash A (local)').Count -eq 1 } 15) 'my playlist is now "Clash A (local)"'
-        Assert-Rig (Wait-Synced $main $follower 20 @('Clash B', 'Clash C')) 'and a mirror took the name Clash A'
+        Rename-Own $follower 'Clash A' 'Clash A (local)'
+        Assert-Rig (Wait-Synced $main $follower 20 @('Clash B', 'Clash C')) 'and a mirror took the name Clash A, with no other playlist added'
         $local = Find-Named $follower 'Clash A (local)'
         Assert-Rig ($local.Count -eq 1 -and -not $local[0].Mirror -and $local[0].Entries.Count -eq 1) 'the local copy kept my one track'
 
         Assert-Rig ((Get-ListCount $follower $decisions $idClashList) -eq 2) 'two clashes left'
         Assert-Rig ((Select-ListItem $follower $decisions $idClashList 0) -and (Push-WindowButton $follower $decisions $idReplace)) 'Clash B: replace mine'
-        Assert-Rig (Wait-Synced $main $follower 20 @('Clash C')) 'my Clash B became the mirror'
+        Remove-Own $follower 'Clash B'
+        Assert-Rig (Wait-Synced $main $follower 20 @('Clash C')) 'my Clash B became the mirror, with no copy of it left'
         Assert-Rig ((Find-Named $follower 'Clash B').Count -eq 1) 'there is one Clash B'
 
         Assert-Rig ((Select-ListItem $follower $decisions $idClashList 0) -and (Push-WindowButton $follower $decisions $idSkip)) 'Clash C: do not mirror it here'
@@ -199,7 +214,8 @@ function Test-Pair($definition, [int]$port) {
         Assert-Rig ((Select-ListItem $follower $decisions $idSkippedList 0) -and (Push-WindowButton $follower $decisions $idAgain)) 'Mirror again for Clash C'
         Assert-Rig (Wait-RigUntil { (Get-ListCount $follower $decisions $idClashList) -eq 1 } 15) 'it is a clash again, because mine still differs'
         Assert-Rig ((Select-ListItem $follower $decisions $idClashList 0) -and (Push-WindowButton $follower $decisions $idReplace)) 'Clash C: replace mine'
-        Assert-Rig (Wait-Synced $main $follower 20) 'every playlist of the leader is mirrored now'
+        Remove-Own $follower 'Clash C'
+        Assert-Rig (Wait-Synced $main $follower 20) 'every playlist of the leader is mirrored now, and the follower has only its own playlists besides'
 
         $rock = Find-Index $follower 'Rock'
         [void](Invoke-Driver $follower 'activate' @("$rock"))
@@ -207,20 +223,26 @@ function Test-Pair($definition, [int]$port) {
         Assert-Rig (Wait-RigUntil { (Find-Named $follower 'Rock (local)').Count -eq 1 } 15) 'an edit to a mirror is kept as "Rock (local)"'
         $copy = Find-Named $follower 'Rock (local)'
         if ($copy.Count -eq 1) { Assert-Rig ($copy[0].Entries.Count -eq 4 -and -not $copy[0].Mirror -and $copy[0].Flags -match 'a') "the copy holds my four tracks and is the playlist now shown (flags '$($copy[0].Flags)')" }
-        Assert-Rig (Wait-Synced $main $follower 20) 'and the mirror Rock is back to the leader''s three tracks'
+        Add-Own $follower $copy
+        Assert-Rig (Wait-Synced $main $follower 20) 'and the mirror Rock is back to the leader''s three tracks, with that one copy and nothing else added'
         $rock = Find-Index $follower 'Rock'
         [void](Invoke-Driver $follower 'removeitems' @("$rock", '0', '1'))
         Assert-Rig (Wait-RigUntil { @((Get-Lists $follower) | Where-Object { $_.Name.StartsWith('Rock (local') }).Count -eq 2 } 15) 'a second edit makes a second local copy'
         $second = @((Get-Lists $follower) | Where-Object { $_.Name -ceq 'Rock (local 2)' })
         Assert-Rig ($second.Count -eq 1 -and $second[0].Flags -notmatch 'a') 'a copy of a mirror that was not being shown does not take over the view'
-        Assert-Rig (Wait-Synced $main $follower 20) 'the mirror is put back again'
+        Assert-Rig ($second.Count -eq 1 -and $second[0].Entries.Count -eq 2 -and -not $second[0].Mirror) "the second copy holds the mirror's three tracks less the one removed ($(if ($second.Count -eq 1) { $second[0].Entries.Count } else { 'no copy' }))"
+        Add-Own $follower $second
+        Assert-Rig (Wait-Synced $main $follower 20) 'the mirror is put back again, with the second copy and nothing else added'
         $copies = @((Get-Lists $follower) | Where-Object { $_.Name.StartsWith('Rock (local') } | ForEach-Object { $_.Name })
         Note ("{0}: local copies are named {1}" -f $definition.name, ($copies -join ', '))
 
         $jazz = Find-Index $follower 'Jazz'
         [void](Invoke-Driver $follower 'rename' @("$jazz", 'My Jazz'))
         Assert-Rig (Wait-RigUntil { (Find-Index $follower 'My Jazz' $false) -ge 0 -and (Find-Index $follower 'Jazz' $true) -ge 0 } 15) 'a renamed mirror: my name goes to a copy and the mirror is called Jazz again'
-        Assert-Rig (Wait-Synced $main $follower 20) 'mirrors equal the leader after the rename'
+        $myJazz = @((Get-Lists $follower) | Where-Object { $_.Name -ceq 'My Jazz' -and -not $_.Mirror })
+        Assert-Rig ($myJazz.Count -eq 1 -and $myJazz[0].Entries.Count -eq 4) "the copy under my name holds Jazz's four tracks ($(if ($myJazz.Count -eq 1) { $myJazz[0].Entries.Count } else { "$($myJazz.Count) copies" }))"
+        Add-Own $follower $myJazz
+        Assert-Rig (Wait-Synced $main $follower 20) 'mirrors equal the leader after the rename, with that copy and nothing else added'
 
         $keep = Find-Index $follower 'Keep 01'
         $before = (Get-Lists $follower).Count
@@ -240,7 +262,7 @@ function Test-Pair($definition, [int]$port) {
 
         Assert-Rig (Open-UnisonPage $follower) 'the follower page opens'
         Assert-Rig (([RigWindows]::SetChecked([uint32]$follower.Process.Id, 'Preferences', $idReturn, $true)) -and (Push-RigApply $follower)) 'deleted mirrors come back: switched on'
-        [void](Close-UnisonPage $follower)
+        Assert-Rig (Close-UnisonPage $follower) "$($follower.Name): the page closes"
         Assert-Rig (Wait-Synced $main $follower 30) 'still in step after the setting changed'
         [void](Invoke-Driver $follower 'remove' @("$(Find-Index $follower 'Keep 03')"))
         Assert-Rig (Wait-RigUntil { (Find-Named $follower 'Keep 03').Count -eq 1 } 30) 'with that setting a deleted mirror comes back by itself'
@@ -253,13 +275,20 @@ function Test-Pair($definition, [int]$port) {
         Start-Sleep -Seconds 9
         $held = @((Get-Lists $follower) | Where-Object { $_.Name -like 'Del ?' -and $_.Mirror })
         Assert-Rig ($held.Count -eq 6) "six deletions at once are held back ($($held.Count) of 6 still there)"
-        if (-not (Wait-RigUntil { (Get-ListCount $follower $decisions $idClashList) -ge 0 } 1)) { Open-Decisions $follower }
+        $stillOpen = Wait-RigUntil { (Get-ListCount $follower $decisions $idClashList) -ge 0 } 1
+        if (-not $stillOpen) {
+            Note "$($definition.name): the decisions window was not open any more, so it is opened again from the page (allowed: the question waits there)"
+            Open-Decisions $follower
+        }
         $question = ''
         Assert-Rig (Wait-RigUntil { $script:question = Get-WindowText $follower $decisions $idDeleteText; $script:question -like 'The leader removed 6 playlists:*Delete them here too?' } 10) "the window asks: '$(Get-WindowText $follower $decisions $idDeleteText)'"
         Save-RigWindowShot $follower $decisions (Join-Path $Out "$($definition.name)-decisions-deletions.png")
         Assert-Rig (Push-WindowButton $follower $decisions $idDeleteNo) 'Keep them pressed'
         Assert-Rig (Wait-RigUntil { @((Get-Lists $follower) | Where-Object { $_.Name -like 'Del ?' -and -not $_.Mirror }).Count -eq 6 } 15) 'the six stay, as ordinary playlists'
-        Assert-Rig (Wait-Synced $main $follower 20) 'the mirrors equal the leader'
+        $kept = @((Get-Lists $follower) | Where-Object { $_.Name -like 'Del ?' -and -not $_.Mirror })
+        Assert-Rig (@($kept | Where-Object { $_.Entries.Count -eq 2 }).Count -eq 6) "each of the six kept its two tracks ($(@($kept | ForEach-Object { Get-RigListText $_ }) -join ', '))"
+        Add-Own $follower $kept
+        Assert-Rig (Wait-Synced $main $follower 20) 'the mirrors equal the leader, and besides them only the six kept playlists were added'
 
         foreach ($n in 1..6) { [void](Add-Playlist $main "Gone $n" (Tracks "Gone $n" 2)) }
         Assert-Rig (Wait-Synced $main $follower 30) 'six new playlists arrive'

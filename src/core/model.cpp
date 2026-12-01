@@ -13,6 +13,18 @@ std::string to_hex(ByteView bytes) {
 	return text;
 }
 
+bool store_as_saved(std::span<Entry> entries) {
+	bool changed = false;
+	for (Entry& entry : entries) {
+		for (char& c : entry.path) {
+			if (static_cast<unsigned char>(c) >= 0x20) continue;
+			c = '_';
+			changed = true;
+		}
+	}
+	return changed;
+}
+
 namespace {
 
 int hex_value(char c) {

@@ -145,6 +145,7 @@ public:
 		settings::set_sync(value.sync);
 		settings::set_follow(value.follow);
 		settings::set_autosave(value.autosave);
+		settings::keep_now();
 		autosave::settings_changed();
 		roles::settings_changed();
 		m_search_note.clear();
@@ -434,8 +435,10 @@ private:
 		if (!m_window) return;
 		uSetDlgItemText(m_window, IDC_FOLLOW_REFRESH, "Search");
 		EnableWindow(GetDlgItem(m_window, IDC_FOLLOW_REFRESH), TRUE);
-		const Id own = settings::instance_id();
-		found.erase(std::remove_if(found.begin(), found.end(), [&own](const net::FoundMain& entry) { return entry.id == own; }), found.end());
+		if (settings::sync().role == settings::Role::main) {
+			const Id own = settings::instance_id();
+			found.erase(std::remove_if(found.begin(), found.end(), [&own](const net::FoundMain& entry) { return entry.id == own; }), found.end());
+		}
 		m_found = std::move(found);
 		std::vector<Id> distinct;
 		for (const net::FoundMain& entry : m_found) {

@@ -31,6 +31,7 @@ constexpr GUID guid_backed_up_for = {0xfb31561f, 0xbd65, 0x44c1, {0x84, 0x8e, 0x
 constexpr GUID guid_keep_order = {0x025b2970, 0xff49, 0x450e, {0x85, 0x68, 0x38, 0x84, 0x92, 0xd7, 0x2f, 0xd1}};
 constexpr GUID guid_keep_removed = {0xfdd0e15f, 0x690f, 0x40fd, {0x9e, 0x09, 0xef, 0x6a, 0x9e, 0x92, 0xbd, 0x4b}};
 constexpr GUID guid_keep_added = {0x831067f6, 0xdce8, 0x441b, {0xbf, 0x4d, 0x8e, 0xc5, 0x7f, 0x69, 0xbd, 0x1a}};
+constexpr GUID guid_instance_machine = {0x5e0c7a19, 0x2b84, 0x4d6f, {0x9a, 0x31, 0xc8, 0x72, 0x0e, 0x4b, 0xd5, 0x63}};
 
 cfg_bool cfg_autosave_enabled(guid_autosave_enabled, true);
 cfg_uint cfg_autosave_delay(guid_autosave_delay, kAutosaveDefaultDelayMinutes);
@@ -41,6 +42,7 @@ cfg_uint cfg_port(guid_port, kDefaultPort);
 cfg_string cfg_key(guid_key, "");
 cfg_string cfg_ignore(guid_ignore, kDefaultIgnoreText);
 cfg_string cfg_instance(guid_instance, "");
+cfg_string cfg_instance_machine(guid_instance_machine, "");
 cfg_string cfg_follow_id(guid_follow_id, "");
 cfg_string cfg_follow_name(guid_follow_name, "");
 cfg_string cfg_follow_address(guid_follow_address, "");
@@ -58,10 +60,64 @@ advconfig_integer_factory advanced_discovery_port("UDP port for finding the lead
 
 std::string limited(const char* text, std::size_t limit) {
 	std::string result = text ? text : "";
-	if (result.size() > limit) result.resize(limit);
+	if (result.size() <= limit) return result;
+	std::size_t cut = limit;
+	while (cut > 0 && (static_cast<unsigned char>(result[cut]) & 0xC0) == 0x80) --cut;
+	result.resize(cut);
 	return result;
 }
 
+std::vector<std::string_view> raw_lines(std::string_view text) {
+	std::vector<std::string_view> lines;
+	std::size_t position = 0;
+	while (position < text.size()) {
+		std::size_t end = text.find('\n', position);
+		if (end == std::string_view::npos) end = text.size();
+		std::string_view line = text.substr(position, end - position);
+		if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+		if (!line.empty()) lines.push_back(line);
+		position = end + 1;
+	}
+	return lines;
+}
+
+constexpr std::string_view kNotWantedHexNames = "names in hex";
+
+std::string machine_key() {
+	static const std::string key = [] {
+		HKEY handle = nullptr;
+		if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Cryptography", 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &handle) != ERROR_SUCCESS) return std::string();
+		wchar_t value[128] = {};
+		DWORD size = sizeof(value) - sizeof(wchar_t);
+		DWORD type = 0;
+		const LSTATUS status = RegQueryValueExW(handle, L"MachineGuid", nullptr, &type, reinterpret_cast<BYTE*>(value), &size);
+		RegCloseKey(handle);
+		if (status != ERROR_SUCCESS || type != REG_SZ || value[0] == 0) return std::string();
+		const std::string text = pfc::stringcvt::string_utf8_from_wide(value).get_ptr();
+		auto hasher = windows_platform().sha256();
+		hasher->update(ByteView(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+		const Digest digest = hasher->finish();
+		return to_hex(ByteView(digest.data(), 16));
+	}();
+	return key;
+}
+
+bool g_keep_pending = false;
+
+}
+
+void keep_now() {
+	if (g_keep_pending) return;
+	if (!core_version_info_v2::get()->test_version(2, 0, 0, 0)) return;
+	g_keep_pending = true;
+	fb2k::inMainThread([] {
+		try {
+			g_keep_pending = false;
+			if (core_api::is_shutting_down() || core_api::is_quiet_mode_enabled()) return;
+			standard_commands::main_saveconfig();
+		} catch (...) {
+		}
+	});
 }
 
 AutosaveSettings autosave() {
@@ -140,23 +196,32 @@ void set_follow(const Follow& value) {
 
 std::vector<NotWantedItem> not_wanted() {
 	std::vector<NotWantedItem> result;
-	for (const std::string& line : split_lines(cfg_not_wanted.get_ptr())) {
+	const std::vector<std::string_view> lines = raw_lines(cfg_not_wanted.get_ptr());
+	const bool hex_names = !lines.empty() && lines.front() == kNotWantedHexNames;
+	for (std::size_t i = hex_names ? 1 : 0; i < lines.size(); ++i) {
+		const std::string_view line = lines[i];
 		NotWantedItem item;
-		if (line.size() < 32 || !from_hex(std::string_view(line).substr(0, 32), item.id.bytes) || item.id.is_zero()) continue;
-		if (line.size() > 33) item.name = line.substr(33);
+		if (line.size() < 32 || !from_hex(line.substr(0, 32), item.id.bytes) || item.id.is_zero()) continue;
+		if (line.size() > 33) {
+			const std::string_view rest = line.substr(33);
+			if (!hex_names) {
+				item.name = std::string(rest);
+			} else {
+				std::vector<std::uint8_t> bytes(rest.size() / 2);
+				if (rest.size() % 2 != 0 || !from_hex(rest, bytes)) continue;
+				item.name.assign(bytes.begin(), bytes.end());
+			}
+		}
 		result.push_back(std::move(item));
 	}
 	return result;
 }
 
 void set_not_wanted(const std::vector<NotWantedItem>& value) {
-	std::string text;
+	std::string text = std::string(kNotWantedHexNames) + "\r\n";
 	for (const NotWantedItem& item : value) {
-		std::string name = item.name;
-		for (char& c : name) {
-			if (c == '\r' || c == '\n') c = ' ';
-		}
-		text += to_hex(item.id.view()) + " " + name + "\r\n";
+		const std::string_view name(item.name);
+		text += to_hex(item.id.view()) + " " + to_hex(ByteView(reinterpret_cast<const std::uint8_t*>(name.data()), name.size())) + "\r\n";
 	}
 	cfg_not_wanted = text.c_str();
 }
@@ -176,9 +241,20 @@ std::vector<std::string> ignore_names() {
 Id instance_id() {
 	Id id;
 	const std::string stored = cfg_instance.get_ptr();
-	if (from_hex(stored, id.bytes) && !id.is_zero()) return id;
+	const std::string machine = machine_key();
+	const std::string stored_machine = cfg_instance_machine.get_ptr();
+	if (from_hex(stored, id.bytes) && !id.is_zero()) {
+		if (machine.empty() || stored_machine == machine) return id;
+		if (stored_machine.empty()) {
+			cfg_instance_machine = machine.c_str();
+			keep_now();
+			return id;
+		}
+	}
 	id = random_id(windows_platform());
 	cfg_instance = to_hex(id.view()).c_str();
+	cfg_instance_machine = machine.c_str();
+	keep_now();
 	return id;
 }
 

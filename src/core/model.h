@@ -72,6 +72,7 @@ struct Manifest {
 	friend bool operator==(const Manifest&, const Manifest&) = default;
 };
 
+bool store_as_saved(std::span<Entry> entries);
 std::string to_hex(ByteView bytes);
 bool from_hex(std::string_view text, std::span<std::uint8_t> out);
 

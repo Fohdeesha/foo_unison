@@ -10,7 +10,7 @@ Set-StrictMode -Version 2
 $folder = 'C:\work\foo_unison-fw'
 $alive = Join-Path $folder 'alive.txt'
 $task = 'foo_unison-fw-guard'
-$rigs = 'C:\work\foo_unison-m0\rigs\'
+$rigs = (Join-Path (Split-Path -Parent $PSScriptRoot) 'rigs') + '\'
 
 function Get-OurRules {
     $filters = @(Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object { $_.Program -and $_.Program.StartsWith($rigs, [StringComparison]::OrdinalIgnoreCase) })

@@ -41,14 +41,8 @@ function Read-Lists([string[]]$lines) {
     return ,$lists.ToArray()
 }
 
-function Get-Keys($lists) {
-    $keys = [string[]]@($lists | ForEach-Object { $_.Name + "`n" + ($_.Entries -join "`n") })
-    [Array]::Sort($keys, [StringComparer]::Ordinal)
-    return ,$keys
-}
-
-function Get-Mirrors($rig) {
-    return ,@((Read-Lists (Invoke-Driver $rig 'dump' @($mirrorProperty) 120)) | Where-Object { $_.Mirror })
+function Get-Lists($rig) {
+    return ,(Read-Lists (Invoke-Driver $rig 'dump' @($mirrorProperty) 120))
 }
 
 function Get-Truth {
@@ -86,7 +80,7 @@ try {
             $explained = Wait-RigUntil { (Get-PageText $rig $idStatus) -like 'Not connected to *' } 40
             Assert-Rig $explained "$($rig.Name): the page says it cannot reach the leader: '$(Get-PageText $rig $idStatus)'"
             Save-RigWindowShot $rig 'Preferences' (Join-Path $Out "$($rig.Name)-not-connected.png")
-            [void](Close-UnisonPage $rig)
+            Assert-Rig (Close-UnisonPage $rig) "$($rig.Name): the page closes"
             $stopped = Stop-Rig $rig
             Assert-Rig $stopped.Clean "$($rig.Name) closes cleanly while it cannot reach the leader ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
         }
@@ -108,6 +102,7 @@ try {
         Assert-Rig (Close-RigFirstRunDialog $rig) "$($definition.name): closed the first-run appearance dialog"
         $rigs += $rig
         Add-Playlist $rig 'Mine' @('file://D:\Music\Follower\mine 1.flac', 'file://D:\Music\Follower\mine 2.flac')
+        $rig | Add-Member -NotePropertyName Own -NotePropertyValue (Get-Lists $rig) -Force
 
         Assert-Rig (Open-UnisonPage $rig) "$($rig.Name): the Unison page opens"
         Assert-Rig ((Set-PageChoice $rig $idRole 2) -and (Set-PageText $rig $idName "Follower $($definition.name) on $env:COMPUTERNAME")) "$($rig.Name): follower role chosen"
@@ -123,7 +118,7 @@ try {
         Assert-Rig (Push-RigApply $rig) "$($rig.Name): Apply pressed"
         $connected = Wait-RigUntil { (Get-PageText $rig $idStatus) -like 'Connected to "Main on *' } 30
         Assert-Rig $connected "$($rig.Name): connected: '$(Get-PageText $rig $idStatus)'"
-        [void](Close-UnisonPage $rig)
+        Assert-Rig (Close-UnisonPage $rig) "$($rig.Name): the page closes"
     }
 
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -137,21 +132,21 @@ try {
         $roundStarted = $watch.Elapsed.TotalSeconds
         $truth = Get-Truth
         if (-not $truth) { $difference = 'the leader could not be read'; continue }
-        $expected = Get-Keys $truth
         $phases = @($truth | Where-Object { $_.Name -like 'Phase ?' }).Count
         $all = $true
         foreach ($rig in $rigs) {
-            $mirrors = Get-Mirrors $rig
-            foreach ($list in $mirrors) {
+            $lists = Get-Lists $rig
+            foreach ($list in @($lists | Where-Object { $_.Mirror })) {
                 $mark = "$($rig.Name)|$($list.Name)"
                 if ($list.Name -like 'Phase ?' -and -not $seen.ContainsKey($mark)) {
                     $seen[$mark] = $true
                     Note "$($rig.Name) shows '$($list.Name)' at $(Get-Date -Format 'HH:mm:ss.fff')"
                 }
             }
-            if ((($expected -join "`r") -cne ((Get-Keys $mirrors) -join "`r"))) {
+            $rigDifference = Get-RigFollowerDifference -Shared $truth -Own $rig.Own -Lists $lists -OwnMayBeAdopted
+            if ($rigDifference) {
                 $all = $false
-                $difference = "$($rig.Name) holds $($mirrors.Count) mirrors, the leader shares $($truth.Count)"
+                $difference = "$($rig.Name) against the leader's $($truth.Count) playlists: $rigDifference"
             }
         }
         if ($all -and $phases -eq 6) { $inStep = $true }
@@ -159,9 +154,9 @@ try {
         $longestRound = [math]::Max($longestRound, $watch.Elapsed.TotalSeconds - $roundStarted)
     }
     Note ("{0} comparison rounds, the longest {1:N1} s: a phase is seen at most that long plus 2 s after the follower has it" -f $rounds, $longestRound)
-    Assert-Rig $inStep "both followers hold exactly what the leader shares after its six rounds of edits ($([math]::Round($watch.Elapsed.TotalSeconds)) s)$(if (-not $inStep) { ': ' + $difference })"
+    Assert-Rig $inStep "both followers hold exactly what the leader shares after its six rounds of edits, none twice, and besides the mirrors only their own playlists ($([math]::Round($watch.Elapsed.TotalSeconds)) s)$(if (-not $inStep) { ': ' + $difference })"
     foreach ($rig in $rigs) {
-        $own = @((Read-Lists (Invoke-Driver $rig 'dump' @($mirrorProperty) 120)) | Where-Object { $_.Name -eq 'Mine' -and -not $_.Mirror })
+        $own = @((Get-Lists $rig) | Where-Object { $_.Name -eq 'Mine' -and -not $_.Mirror })
         Assert-Rig ($own.Count -eq 1 -and $own[0].Entries.Count -eq 2) "$($rig.Name): its own playlist is untouched"
         $stopped = Stop-Rig $rig
         Assert-Rig $stopped.Clean "$($rig.Name) closes cleanly ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"

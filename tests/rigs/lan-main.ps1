@@ -106,7 +106,7 @@ try {
         $left = Wait-RigUntil { (Get-FollowerCount $rig) -eq 0 } 300
         Assert-Rig $left "the followers finished and left: '$(Get-PageText $rig $idStatus)'"
     }
-    [void](Close-UnisonPage $rig)
+    Assert-Rig (Close-UnisonPage $rig) "$($rig.Name): the page closes"
     $stopped = Stop-Rig $rig
     Assert-Rig $stopped.Clean "the leader closes cleanly ($($stopped.Milliseconds) ms, exit code $($stopped.ExitCode))"
     Assert-Rig ((Get-RigCrashReports $rig).Count -eq 0) 'no crash report'

@@ -67,6 +67,32 @@ function Get-Names($rig) {
     return ,$names.ToArray()
 }
 
+function Get-Lists($rig) {
+    $lists = New-Object System.Collections.Generic.List[object]
+    $current = $null
+    $lines = Invoke-Driver $rig 'dump' @($mirrorProperty)
+    foreach ($line in $lines) {
+        if ($line.StartsWith("P`t")) {
+            $parts = $line -split "`t"
+            $current = [pscustomobject]@{ Name = $parts[2]; Mirror = $false; Paths = New-Object System.Collections.Generic.List[string] }
+            $lists.Add($current)
+        } elseif ($line.StartsWith("X`t") -and $current) {
+            $current.Mirror = $true
+        } elseif ($line.StartsWith("E`t") -and $current) {
+            $current.Paths.Add((($line -split "`t", 3)[2] -replace '\\\\', '\'))
+        }
+    }
+    return ,$lists.ToArray()
+}
+
+function Get-Tracks($rig, [string]$name, [bool]$mirror, [switch]$Sorted) {
+    $found = @((Get-Lists $rig) | Where-Object { $_.Name -ceq $name -and $_.Mirror -eq $mirror })
+    if ($found.Count -ne 1) { return "$($found.Count) playlists" }
+    $tracks = [string[]]@($found[0].Paths | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+    if ($Sorted) { [Array]::Sort($tracks, [StringComparer]::Ordinal) }
+    return ($tracks -join ',')
+}
+
 function Find-Index($rig, [string]$name) {
     foreach ($line in (Invoke-Driver $rig 'list')) {
         $parts = $line -split "`t"
@@ -94,9 +120,12 @@ function Install-From-Package($definition, [string]$name) {
     Assert-Rig (Invoke-RigButton $rig 'foobar2000 Component Installer' 'Yes') "${name}: Yes"
     Assert-Rig (Wait-Until { Invoke-RigButton $rig 'Preferences: Components' 'Apply' }) "${name}: Apply on the Components page"
     Start-Sleep -Milliseconds 300
-    if (Wait-Until { @((Get-RigDialogTitles $rig) | Where-Object { $_ -ne 'Preferences: Components' }).Count -gt 0 } 10) {
+    $prompted = Wait-Until { @((Get-RigDialogTitles $rig) | Where-Object { $_ -ne 'Preferences: Components' }).Count -gt 0 } 10
+    if ($prompted) {
         $title = @((Get-RigDialogTitles $rig) | Where-Object { $_ -ne 'Preferences: Components' })[0]
-        [void]((Invoke-RigButton $rig $title 'OK') -or (Invoke-RigButton $rig $title 'Yes'))
+        Assert-Rig ((Invoke-RigButton $rig $title 'OK') -or (Invoke-RigButton $rig $title 'Yes')) "${name}: restart prompt '$title' confirmed"
+    } else {
+        Note "${name}: no prompt followed Apply within 10 s (allowed: foobar2000 may restart without asking; the restart is checked next)"
     }
     $ready = Join-Path $rig.Driver 'ready'
     $restarted = Wait-Until {
@@ -131,7 +160,7 @@ try {
     Assert-Rig (Push-RigApply $main) 'main: Apply'
     Assert-Rig (Wait-Until { (Get-PageText $main $idStatus) -like 'Listening on port *' } 20) "main: '$(Get-PageText $main $idStatus)'"
     Shoot $main 'Preferences' 'main-page-listening'
-    [void](Close-UnisonPage $main)
+    Assert-Rig (Close-UnisonPage $main) 'main: the page closes'
     Get-Console $main 'main role on'
 
     Assert-Rig (Open-UnisonPage $follower) 'follower: the page opens'
@@ -147,7 +176,7 @@ try {
     Assert-Rig $connected "follower: '$(Get-PageText $follower $idStatus)'"
     Start-Sleep -Seconds 3
     Shoot $follower 'Preferences' 'follower-page-connected'
-    [void](Close-UnisonPage $follower)
+    Assert-Rig (Close-UnisonPage $follower) 'follower: the page closes'
     Shoot-Main $follower 'follower-playlists-after-first-sync'
     Note "follower playlists: $((Get-Names $follower) -join ' | ')"
     Get-Console $follower 'first sync'
@@ -156,9 +185,10 @@ try {
     Assert-Rig (Push-PageButton $follower $idDecisions) 'follower: Decisions'
     Assert-Rig (Wait-Until { (Get-ListCount $follower $decisions $idClashList) -ge 0 } 10) 'follower: the decisions window opened'
     Shoot $follower $decisions 'follower-decisions-clash'
-    [void](Close-UnisonPage $follower)
+    Assert-Rig (Close-UnisonPage $follower) 'follower: the page closes'
     Assert-Rig ((Select-ListItem $follower $decisions $idClashList 0) -and (Push-WindowButton $follower $decisions $idKeep)) 'follower: Party, keep mine as a local copy'
-    Assert-Rig (Wait-Until { (Get-Names $follower) -contains 'Party (mirror)' } 15) 'follower: the leader''s Party is mirrored, mine kept'
+    $partyKept = Wait-Until { (Get-Tracks $follower 'Party' $true) -ceq '01' -and (Get-Tracks $follower 'Party (local)' $false) -ceq 'party,party 2' } 15
+    Assert-Rig $partyKept "follower: the leader's Party is mirrored with its one track, and mine is kept as Party (local) with my two tracks (mirror '$(Get-Tracks $follower 'Party' $true)', mine '$(Get-Tracks $follower 'Party (local)' $false)')"
     Shoot $follower $decisions 'follower-decisions-after-keep'
     Note "follower playlists: $((Get-Names $follower) -join ' | ')"
 
@@ -167,23 +197,24 @@ try {
     [void](Invoke-Driver $main 'rename' @("$(Find-Index $main 'Workout')", 'Morning run'))
     [void](Add-Playlist $main 'New this week' @('file://D:\Music\New\01.flac'))
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    Assert-Rig (Wait-Until { $names = Get-Names $follower; ($names -contains 'Morning run (mirror)') -and ($names -contains 'New this week (mirror)') } 20) "follower: an append, a rename and a new playlist arrived in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s"
+    $arrived = Wait-Until { (Get-Tracks $follower 'Evening' $true) -ceq '01,02,03,04' -and (Get-Tracks $follower 'Morning run' $true) -ceq '01,02' -and (Get-Tracks $follower 'New this week' $true) -ceq '01' -and (Get-Tracks $follower 'Workout' $true) -ceq '0 playlists' } 20
+    Assert-Rig $arrived "follower: an append, a rename and a new playlist arrived in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s (Evening '$(Get-Tracks $follower 'Evening' $true)', Morning run '$(Get-Tracks $follower 'Morning run' $true)', New this week '$(Get-Tracks $follower 'New this week' $true)', Workout mirrors left: $(Get-Tracks $follower 'Workout' $true))"
     Shoot-Main $follower 'follower-playlists-after-main-edits'
     Get-Console $follower 'main edits'
 
     $mirror = Find-Index $follower 'Evening'
     [void](Invoke-Driver $follower 'activate' @("$mirror"))
-    $before = @(Invoke-Driver $follower 'dump' | Where-Object { $_.StartsWith("P`t$mirror`t") })
+    $before = Get-Tracks $follower 'Evening' $true
     [void](Invoke-Driver $follower 'removeitems' @("$mirror", '0', '1'))
     [void](Invoke-Driver $follower 'moveitem' @("$mirror", '0', '2'))
     Start-Sleep -Seconds 4
     $names = Get-Names $follower
     Assert-Rig (($names -contains 'Evening (mirror)') -and -not ($names -contains 'Evening (local)')) 'follower: a track removed from the Evening mirror and another moved keep it a mirror, with no local copy'
-    $after = @(Invoke-Driver $follower 'list' | Where-Object { $_ -like "P`t*`tEvening`t*" })
-    Note "Evening on the follower before and after my edit: $($before -join ' ') / $($after -join ' ')"
+    $after = Get-Tracks $follower 'Evening' $true
+    Assert-Rig ($after -ceq '03,04,02') "follower: the Evening mirror holds my edit, 01 removed and 02 moved to the end ('$before' became '$after')"
     [void](Invoke-Driver $main 'additems' @("$evening", 'end', "0`tfile://D:\Music\Evening\05.flac"))
-    $grew = Wait-Until { @(Invoke-Driver $follower 'list' | Where-Object { $_ -like "P`t*`tEvening`t4`t*" }).Count -eq 1 } 15
-    Assert-Rig $grew "follower: the leader's next Evening track arrived and the removed one stayed out ($(@(Invoke-Driver $follower 'list' | Where-Object { $_ -like "P`t*`tEvening`t*" }) -join ' '))"
+    $grew = Wait-Until { (Get-Tracks $follower 'Evening' $true -Sorted) -ceq '02,03,04,05' } 15
+    Assert-Rig $grew "follower: the leader's next Evening track arrived and the removed one stayed out (Evening '$(Get-Tracks $follower 'Evening' $true)')"
     Shoot-Main $follower 'follower-after-editing-a-mirror'
     [void](Invoke-Driver $follower 'rename' @("$(Find-Index $follower 'Evening')", 'Evening, my way'))
     Assert-Rig (Wait-Until { $names = Get-Names $follower; ($names -contains 'Evening, my way') -and ($names -contains 'Evening (mirror)') } 10) 'follower: a renamed mirror is kept as a copy under my name and the mirror is Evening again'
@@ -194,8 +225,8 @@ try {
     Assert-Rig (Wait-Until { [RigWindows]::FindWindow([uint32]$follower.Process.Id, 'Unison: mirror options') -ne [IntPtr]::Zero } 10) 'follower: the mirror options window opened'
     Shoot $follower 'Unison: mirror options' 'follower-mirror-options'
     [void][RigWindows]::ClickButton([uint32]$follower.Process.Id, 'Unison: mirror options', 'Cancel')
-    [void](Wait-Until { [RigWindows]::FindWindow([uint32]$follower.Process.Id, 'Unison: mirror options') -eq [IntPtr]::Zero } 10)
-    [void](Close-UnisonPage $follower)
+    Assert-Rig (Wait-Until { [RigWindows]::FindWindow([uint32]$follower.Process.Id, 'Unison: mirror options') -eq [IntPtr]::Zero } 10) 'follower: Cancel closed the mirror options window'
+    Assert-Rig (Close-UnisonPage $follower) 'follower: the page closes'
 
     [void](Invoke-Driver $follower 'remove' @("$(Find-Index $follower 'New this week')"))
     Start-Sleep -Seconds 3
@@ -212,7 +243,7 @@ try {
     Shoot $follower $decisions 'follower-decisions-six-deletions'
     Assert-Rig (Open-UnisonPage $follower) 'follower: the page opens'
     Shoot $follower 'Preferences' 'follower-page-decision-waiting'
-    [void](Close-UnisonPage $follower)
+    Assert-Rig (Close-UnisonPage $follower) 'follower: the page closes'
     Assert-Rig (Push-WindowButton $follower $decisions $idDeleteYes) 'follower: Delete them'
     Assert-Rig (Wait-Until { @((Get-Names $follower) | Where-Object { $_ -like 'Temporary *' }).Count -eq 0 } 15) 'follower: the six are deleted'
     [void][RigWindows]::CloseWindow([uint32]$follower.Process.Id, $decisions)
@@ -220,7 +251,7 @@ try {
 
     Assert-Rig (Open-UnisonPage $main) 'main: the page opens'
     Shoot $main 'Preferences' 'main-page-with-follower'
-    [void](Close-UnisonPage $main)
+    Assert-Rig (Close-UnisonPage $main) 'main: the page closes'
     Shoot-Main $follower 'follower-playlists-at-the-end'
     Note "main playlists: $((Get-Names $main) -join ' | ')"
     Note "follower playlists: $((Get-Names $follower) -join ' | ')"
