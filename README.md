@@ -217,4 +217,5 @@ This builds the SDK libraries, the component for 32-bit and 64-bit and the tests
 ## Licence
 
 foo_unison's own code is under the MIT licence ([LICENSE](LICENSE)). The foobar2000 SDK in `third_party/` keeps its
-own licence, `third_party/foobar2000-sdk/sdk-license.txt`.
+own licence, `third_party/foobar2000-sdk/sdk-license.txt`, and the Windows Template Library headers in
+`third_party/wtl/` keep theirs, `third_party/wtl/MS-PL.txt`.

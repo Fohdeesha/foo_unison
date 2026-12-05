@@ -132,7 +132,9 @@ Three layers:
   connects the other two.
 
 **Threads (Jon, 2026-11-26: "Change to a worker thread no 1990s fake windows thoroughly test for locks issues races
-etc").** The component creates no window of any kind. It has two threads of its own making: the network thread
+etc").** The component creates no hidden or helper window of any kind; the only windows it makes are the ones a
+person opens: the settings page, its dialogs, and the Unison Playlist Manager (section 20). It has two threads of
+its own making: the network thread
 below, and foobar2000's tag-reading task for new tracks (8.3), which is short-lived.
 
 - **The network thread** waits on socket events (`WSAEventSelect`) and a wake event in one
@@ -924,3 +926,92 @@ item says what it answered and what is still open.
 - (Answered 2026-11-26: scenario 15 runs on the build VM, at a time agreed with its other users, and its firewall
   state is put back afterwards.)
 - For the later push feature: the questions in section 17.
+
+## 20. Unison Playlist Manager
+
+Jon, 2026-12-04: the component brings "its own version of the built in playlist manager, but with a column for sync
+status", with "feature parity exactly with the default playlist manager", because every mark that shows in
+foobar2000's own playlist lists would mean renaming playlists. No playlist is ever renamed to show a state. His
+answers: the status column shows short words by default, or a symbol with a tooltip, chosen in the settings; it
+says something on the leader and on followers; it comes as a Default UI element and as a window opened from
+View > Unison Playlist Manager; its name is "Unison Playlist Manager"; it is built on libPPUI's `CListControl`
+(ATL on the build VM, WTL under `third_party/wtl`).
+
+### 20.1 What the built-in one does
+
+Measured with rig `manager` on 1.6.20, 2.26.3 x64 and 2.26.3 x86, 2026-12-04; the three behave the same (only the
+default playlist's name differs). The panel does each of these the same way.
+
+Window and columns:
+
+1. View > Playlist Manager opens a window titled "Playlist Manager" with a close button only. Choosing it again while
+   it is open keeps it open; Esc closes it. Its place and size are kept across closing and restarts; it does not
+   reopen by itself at startup.
+2. Columns: Playlist name (200 px, always shown), Items (50 px), Duration (75 px), Total size (75 px). Right-clicking
+   the header gives Columns > Items, Duration, Total size, each with a tick. A new install shows name and Items. The
+   choice is kept across closing and restarts.
+3. One row per playlist in playlist order, 19 px each at 96 DPI, every other row faintly shaded, numbers right
+   aligned. A name too long for its column ends in "..." and its full text shows in a tooltip while hovered.
+4. The active playlist is drawn in blue. Selected rows have a light blue background while the window has focus and
+   a grey one when it does not; the focused row has a frame.
+5. Duration is the sum of every entry's length: "2:57", "59:59", "1:00:00", "23:59:59", "1d 0:00:00", "1d 1:01:01",
+   "1wk 0d 0:00:00", "3wk 2d 4:00:00", cut with "..." when the column is narrow. When some entries have no known
+   length it starts with "> " ("> 1:00:00"; "> 0:00" when none is known). Total size counts each distinct file
+   once, in binary units ("57.6 KB", "3.43 MB", "> 3.43 MB" with unknown sizes, "0 B" when empty).
+
+Mouse:
+
+6. One click selects; it does not activate. A double click activates without starting playback. A middle click
+   does nothing; a double click on empty space does nothing; a slow second click does not start renaming.
+   Ctrl+click adds and removes, Shift+click extends.
+7. Right-click on a playlist: Activate (Enter, the default item), Rename (F2), Remove (Del), Create new (Ctrl+N), a
+   line, Cut (Ctrl+X), Copy (Ctrl+C), Paste (Ctrl+V, greyed while the clipboard holds no playlists or files),
+   Restore > (only while foobar2000's list of removed playlists is not empty), a line, Contents > (the context menu of
+   the playlist's tracks, only when it has tracks). An autoplaylist adds "Autoplaylist ..." after Create new. On empty
+   space only Create new (and Paste) are enabled. With several playlists selected, Activate and Rename are greyed.
+8. Dragging selected playlists moves them: dropped between rows they go there, dropped on empty space they go to the
+   end, dropped onto the selection itself nothing happens.
+
+Keyboard:
+
+9. Enter activates the focused playlist; Space does nothing. Up, Down, Home, End, Page Up and Page Down move the
+   focus; Shift extends; Ctrl+A selects all. Typing jumps to the first name starting with what was typed; typing the
+   same letter again moves to the next name starting with it. Ctrl or Alt with the arrows does nothing.
+10. F2 renames in place (also a locked playlist; the lock decides). Enter or clicking another row keeps the new name,
+    Esc cancels, an empty name is accepted as it is.
+11. Del removes the selected playlists at once without asking; they go to foobar2000's list of removed playlists.
+    Ctrl+Z does nothing.
+12. Ctrl+N creates "New Playlist" at the end, activates it and starts renaming it.
+13. Ctrl+C puts the selected playlists on the clipboard in foobar2000's own formats (`foobar2000_playable_location_
+    format`, {0A40946C-5C1B-4d6c-8A6F-19FC5941FE32}, {6AD9F36A-0948-44e6-A9D7-772868AA08CC}), as files for Explorer
+    (`FileGroupDescriptorW`, `FileContents`) and, for a single playlist, its name as text. Ctrl+X does the same and
+    removes them. Ctrl+V inserts copied playlists before the focused one; with files on the clipboard it creates
+    "New Playlist (2)" (the next free number) holding them; with plain text it does nothing.
+14. Renames, new and removed playlists, reorders and changed contents made anywhere else show at once.
+
+Still to measure, side by side with the panel once it exists: dropping files, folders and tracks from the playlist
+view onto a playlist and onto empty space; dragging playlists out to Explorer and to the playlist tabs; how the
+playing playlist is drawn while something plays (the VM has no audio); custom Default UI colours and 2.x dark mode
+(Jon's own screenshot shows his dark colours followed); resizing and reordering columns and whether that is kept;
+clicking a column header; how a sum of lengths with fractions of a second is
+rounded.
+
+### 20.2 The status column
+
+A fifth column, "Sync", after the built-in ones and switched on and off in the same Columns menu (on by default).
+What it says comes from the role's own state, read on the main thread; the panel never changes a mirror itself.
+Its words and symbols are listed in 20.4 once Jon has confirmed them.
+
+### 20.3 Built how
+
+- A Default UI element (`ui_element`) whose list is libPPUI's `CListControl` with foobar2000's colours
+  (`CListControlFb2kColors`) and its dark mode, plus a main menu command that opens the same list in a window of its
+  own, as the built-in one does.
+- Every action calls the same SDK services the built-in one must use: `playlist_manager` for activate, rename,
+  remove, create, reorder and the removed-playlists list; `ole_interaction` for the clipboard and drag-and-drop
+  formats; `contextmenu_manager` for the Contents submenu; `pfc::format_time` and `pfc::format_file_size_short`
+  for the Duration and Total size text (both read in the SDK's source: they give exactly the strings of 20.1).
+- libPPUI is compiled in a project of our own with the component's flags (`/MD`, `/d2notypeopt`,
+  `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR`); the SDK's own libPPUI project builds with `/MT`.
+- Tests: rig `manager` runs every item of 20.1 against the built-in Playlist Manager and against the Unison one in the
+  same foobar2000 and compares what each did; 1.6.20, 2.26.3 x86 and x64.

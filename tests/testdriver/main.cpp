@@ -178,6 +178,7 @@ void describe_playlist(size_t index, const Args& property_guids, size_t first_gu
 	manager->playlist_get_name(index, name);
 	std::string flags;
 	if (manager->get_active_playlist() == index) flags += 'a';
+	if (manager->get_playing_playlist() == index) flags += 'p';
 	if (manager->playlist_lock_is_present(index)) flags += 'l';
 	if (autoplaylist_manager::get()->is_client_present(index)) flags += 'u';
 	if (flags.empty()) flags = "-";
@@ -807,6 +808,27 @@ std::map<std::string, Handler> make_handlers() {
 	handlers["mainmenu"] = [](const Args& args, std::string& out) {
 		const bool result = standard_commands::run_main(guid_arg(args, 0));
 		out += std::string("returned\t") + (result ? "1" : "0") + "\n";
+	};
+
+	handlers["setplaying"] = [](const Args& args, std::string&) {
+		playlist_manager::get()->set_playing_playlist(playlist_arg(args, 0));
+	};
+
+	handlers["play"] = [](const Args& args, std::string& out) {
+		const bool started = playlist_manager::get()->playlist_execute_default_action(playlist_arg(args, 0), index_arg(args, 1));
+		out += std::string("started\t") + (started ? "1" : "0") + "\n";
+	};
+
+	handlers["stop"] = [](const Args&, std::string&) {
+		playback_control::get()->stop();
+	};
+
+	handlers["playback"] = [](const Args&, std::string& out) {
+		auto control = playback_control::get();
+		out += std::string("playing\t") + (control->is_playing() ? "1" : "0") + "\n";
+		out += std::string("paused\t") + (control->is_paused() ? "1" : "0") + "\n";
+		const size_t playing = playlist_manager::get()->get_playing_playlist();
+		out += "playlist\t" + (playing == SIZE_MAX ? std::string("none") : number(static_cast<long long>(playing))) + "\n";
 	};
 
 	handlers["menunames"] = [](const Args&, std::string& out) {
