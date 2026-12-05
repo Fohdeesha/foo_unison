@@ -442,6 +442,7 @@ function Start-RigRun {
     $script:logFile = Join-Path $Out 'rig.log'
     $script:detailFile = Join-Path $Out 'rig-detail.log'
     $script:failures = 0
+    $script:passes = 0
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     if (-not ('RigWindows' -as [type])) { Add-Type -TypeDefinition $script:windowCode }
@@ -771,6 +772,7 @@ function Write-Rig {
 function Assert-Rig {
     param([bool]$Condition, [string]$Text)
     if ($Condition) {
+        $script:passes++
         Write-Rig "  pass: $Text"
     } else {
         $script:failures++
@@ -780,8 +782,8 @@ function Assert-Rig {
 
 function Complete-RigRun {
     param([string]$Out)
-    $result = if ($script:failures -eq 0) { 'PASS' } else { 'FAIL' }
-    Write-Rig "finished: $result, $($script:failures) failed checks"
+    $result = if ($script:failures -eq 0 -and $script:passes -gt 0) { 'PASS' } else { 'FAIL' }
+    Write-Rig "finished: $result, $($script:failures) failed checks, $($script:passes) passed"
     [IO.File]::WriteAllText((Join-Path $Out 'DONE'), $result)
 }
 

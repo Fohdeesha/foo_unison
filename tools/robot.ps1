@@ -29,6 +29,12 @@ $held = @()
 $failed = $false
 $backedUp = $false
 $wasRunning = $false
+$putBack = $false
+$versionHeader = Get-Content (Join-Path $root 'src\host\version.h') -Raw
+$version = (@('MAJOR', 'MINOR', 'PATCH') | ForEach-Object {
+    if ($versionHeader -notmatch "#define UNISON_VERSION_$_ (\d+)") { throw "UNISON_VERSION_$_ not found" }
+    $Matches[1]
+}) -join '.'
 
 function Write-Step($text) {
     Write-Host ("==== {0} {1}" -f (Get-Date -Format 'HH:mm:ss'), $text)
@@ -194,7 +200,7 @@ try {
     Write-Step 'phase 1: robot-pc as Leader, three followers on the VM'
     $job = Start-Vm 'leader' ''
     Start-Sleep -Seconds 20
-    $code = Invoke-Robot 'robot-leader.ps1' "-Package $far\bin\foo_unison.fb2k-component -Driver $far\bin\foo_unison_testdriver.dll"
+    $code = Invoke-Robot 'robot-leader.ps1' "-Package $far\bin\foo_unison.fb2k-component -Driver $far\bin\foo_unison_testdriver.dll -Version $version"
     if ($code -ne 0) { $failed = $true; Write-Step "the leader side on robot-pc failed ($code)" }
     if (-not (Wait-Vm $job)) { $failed = $true; Write-Step 'the follower side on the VM failed' }
 
@@ -247,6 +253,7 @@ try {
             $beforeList = [IO.File]::ReadAllLines((Join-Path $env:TEMP 'robot-profile-before.txt'))
             $difference = @(Compare-Object $beforeList $after)
             if ($difference.Count -eq 0) {
+                $putBack = $true
                 Write-Step "robot-pc's profile is back exactly as before ($($after.Count) files, every SHA-256 the same)"
                 [void](Get-Remote $robot "Remove-Item $far\profile-before -Recurse -Force; 'ok'")
             } else {
@@ -260,7 +267,9 @@ try {
             Write-Host "PUTTING ROBOT-PC BACK FAILED: $($_.Exception.Message); the copy stays in $far\profile-before"
         }
     }
-    if ($wasRunning) {
+    if ($wasRunning -and $backedUp -and -not $putBack) {
+        Write-Host "robot-pc's foobar2000 is left closed because its profile was not put back exactly; the copy is in $far\profile-before"
+    } elseif ($wasRunning) {
         try {
             $started = (Invoke-ConsoleTask 'start' $startScript) -join ' '
             Write-Step "robot-pc's foobar2000 started again: $started"

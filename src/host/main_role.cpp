@@ -38,6 +38,7 @@ public:
 	void playlists_changed();
 	std::string status() const;
 	ShareStatus share_status(std::size_t index);
+	std::string serving_problem() const;
 
 private:
 	void pump();
@@ -160,9 +161,11 @@ void Role::on_step() {
 
 void Role::run_steps() {
 	const double slice_started = runtime::precise_ms();
+	bool scanned = false;
 	while (m_engine.has_work()) {
 		const double started = runtime::precise_ms();
 		m_engine.step();
+		scanned = true;
 		const double finished = runtime::precise_ms();
 		if (finished - started >= kSlowStepMs && log::detail_enabled()) log::line("a step took " + std::to_string(static_cast<int>(finished - started)) + " ms: reading the playlists");
 		write_log();
@@ -182,6 +185,8 @@ void Role::run_steps() {
 		const auto manifest = m_engine.manifest();
 		log::detail("playlist list " + std::to_string(manifest->generation) + " holds " + std::to_string(manifest->entries.size()) + " playlists");
 		m_server->offer_manifest(manifest);
+		sync_status::changed();
+	} else if (scanned) {
 		sync_status::changed();
 	}
 	if (m_engine.manifest() && !m_listening && !m_opening && m_error.empty()) open();
@@ -264,6 +269,12 @@ ShareStatus Role::share_status(std::size_t index) {
 	return m_engine.status_of(m_side.describe(index));
 }
 
+std::string Role::serving_problem() const {
+	if (!m_error.empty()) return m_error;
+	if (!m_listening) return "it is still reading the playlists";
+	return std::string();
+}
+
 std::string Role::status() const {
 	if (!m_error.empty()) return "Not serving followers: " + m_error + ". Trying again every 30 seconds.";
 	if (!m_listening) return "Starting: reading the playlists.";
@@ -303,6 +314,10 @@ std::string status_text() {
 std::optional<ShareStatus> share_status(std::size_t index) {
 	if (!g_role) return std::nullopt;
 	return g_role->share_status(index);
+}
+
+std::string serving_problem() {
+	return g_role ? g_role->serving_problem() : std::string();
 }
 
 }

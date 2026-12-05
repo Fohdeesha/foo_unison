@@ -380,8 +380,9 @@ try {
     }
     Assert-Rig (Close-UnisonPage $a) 'A: the page closes'
 
-    Write-Rig '---- each kind of backup keeps its newest 30; nothing else in the folder is touched'
+    Write-Rig '---- each kind of backup keeps its newest 30, and the oldest "before following" besides; nothing else in the folder is touched'
     foreach ($second in 0..34) { [void](Invoke-Driver $a 'makefolder' @(('2020-01-01 00-00-{0:D2} before following' -f $second))) }
+    [void](Invoke-Driver $a 'makefolder' @('2019-01-01 00-00-00 before following'))
     [void](Invoke-Driver $a 'makefolder' @('2019-12-31 23-59-59 before following', 'notes.txt'))
     [void](Invoke-Driver $a 'makefolder' @('my stuff', 'keep.txt'))
     [void](Invoke-Driver $a 'makefolder' @('2020-01-01 00-00-59 before following.writing'))
@@ -402,15 +403,17 @@ try {
     [Array]::Sort($everyBackup, [StringComparer]::Ordinal)
     $expectedGone = @()
     foreach ($group in @($everyBackup | Group-Object -CaseSensitive { $(if ($_.Length -gt 20) { $_.Substring(20) } else { '' }) -replace ' \(\d+\)$', '' })) {
-        $excess = $group.Count - 30
+        $first = if ($group.Name -ceq 'before following') { 1 } else { 0 }
+        $excess = $group.Count - $first - 30
         if ($excess -le 0) { continue }
-        $expectedGone += @($group.Group | Where-Object { $_ -ne '2019-12-31 23-59-59 before following' -and $_ -ne $new[0] } | Select-Object -First $excess)
+        $expectedGone += @($group.Group | Select-Object -Skip $first | Where-Object { $_ -ne '2019-12-31 23-59-59 before following' -and $_ -ne $new[0] } | Select-Object -First $excess)
     }
     $expectedGone = [string[]]@($expectedGone)
     [Array]::Sort($expectedGone, [StringComparer]::Ordinal)
     $gone = [string[]]@($finishedBefore | Where-Object { $_ -notin $afterNames })
     [Array]::Sort($gone, [StringComparer]::Ordinal)
     Assert-Rig ($expectedGone.Count -gt 0 -and ($gone -join '|') -ceq ($expectedGone -join '|')) "the oldest backups of each kind beyond its newest 30 were removed ($($gone.Count) removed: $($gone[0]) ... $($gone[-1]); $($expectedGone.Count) expected)"
+    Assert-Rig ($afterNames -ccontains '2019-01-01 00-00-00 before following') 'the oldest "before following" backup is kept'
     $notes = @($after.Folders | Where-Object { $_.Name -eq '2019-12-31 23-59-59 before following' })
     Assert-Rig ($notes.Count -eq 1 -and $notes[0].Others -contains 'notes.txt') 'an old backup folder holding a file of the user''s own is left with that file'
     $mine = @($after.Folders | Where-Object { $_.Name -eq 'my stuff' })

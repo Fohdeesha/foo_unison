@@ -20,6 +20,7 @@ inline constexpr std::uint64_t kSplitWindowMs = 600000;
 struct NotWanted {
 	Id id;
 	std::string name;
+	Id main_id;
 	friend bool operator==(const NotWanted&, const NotWanted&) = default;
 };
 
@@ -189,6 +190,7 @@ private:
 	void count_split(const MirrorTag& tag);
 	void reset_step();
 	void apply_step();
+	void drop_failed_arrival();
 	void split_step();
 	void verify_step();
 	void pass_step();

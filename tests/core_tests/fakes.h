@@ -73,6 +73,7 @@ public:
 	bool refuse_remove = false;
 	bool refuse_replace = false;
 	bool refuse_prepare = false;
+	std::string throw_on_path;
 	bool refuse_tag = false;
 	int refuse_tags_from = 1 << 30;
 	std::function<void(std::size_t)> after_entries;
@@ -146,6 +147,8 @@ struct World {
 	int manifests = 0;
 	int most_prepares_in_a_step = 0;
 	bool approve_deletions = false;
+	bool catch_step_errors = false;
+	int step_errors = 0;
 
 	World();
 	World(const World&) = delete;

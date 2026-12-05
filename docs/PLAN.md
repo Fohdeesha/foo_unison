@@ -347,8 +347,11 @@ as a deletion; once the leader can send it again it is an ordinary entry.
    The leader gave the playlist a new id (it lost its ids: on 1.x a kill before the next save loses them, as does a
    restored profile). The mirror is kept and takes the new id; content is fetched only if the hash differs. Where
    several share the name, one whose applied hash equals the entry's is preferred. The same pairing by name keeps an
-   entry of the "not wanted here" list attached to its playlist. A playlist deleted on the leader and replaced by
-   another of the same name within one manifest ends the same way as a delete and a create would.
+   entry of the "not wanted here" list attached to its playlist, but only for the leader the entry was made under:
+   each entry records that leader's id (a setting of its own beside the list, so an older version still reads the
+   list), so a name not wanted from one leader never hides a playlist of another (audit 2026-12-05, E1). A playlist
+   deleted on the leader and replaced by another of the same name within one manifest ends the same way as a delete
+   and a create would.
 3. **No mirror, and no local playlist has that name.** Create a playlist at the end, fetch, apply, tag it.
 4. **No mirror, and a local untagged playlist has that name.**
    - It is an autoplaylist or locked: leave it alone and go to case 3 (two playlists then share the name).
@@ -508,6 +511,11 @@ settings page while any are open ("3 playlists are waiting for your decision"). 
   replaced.
 - **Do not mirror this one here**: the id goes on the "not wanted here" list.
 
+Three more buttons answer every listed clash at once with one of these choices: **Keep all mine as local copies**,
+**Replace all mine** (after a Yes/No question, each playlist still saved to a backup first) and **Mirror none of
+them** (Jon, 2026-12-05: "Buttons that answer all at once", after 39 clashes at robot-pc's first follow of the
+studio PC).
+
 Until a choice is applied, that playlist is not touched and that id is not mirrored. The window is not modal and
 never opens from inside a callback.
 
@@ -560,7 +568,9 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
 - **How many**: after each backup, folders whose names start with a date and time are grouped by their reason, and
   each reason keeps its newest 30, oldest removed first (Jon, 2026-12-01: "Each kind keeps its own 30"), so
   deletions by the leader never push out a backup made before taking over a playlist or before making exact copies.
-  The newest "before following" one is always kept (Jon, 2026-11-28: "Always keep it"), now within its own 30. The
+  The newest "before following" one is always kept (Jon, 2026-11-28: "Always keep it"), now within its own 30, and
+  so is the oldest, which holds the playlists as they were before the component changed anything: it is not counted
+  in the 30 (Jon, 2026-12-05: "Also keep the oldest"; each Off to Follower makes a new one). The
   folder just written is never removed, even when the clock was set back and its name sorts first. Only `.fpl`
   files are deleted; a folder that still holds anything else stays (`core/backup_names`).
 - The engine remembers which content it has saved, so a retry does not save it again; it trusts only the last 10

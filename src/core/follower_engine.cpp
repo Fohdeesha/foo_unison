@@ -256,7 +256,7 @@ void FollowerEngine::mirror_removed_by_user(const MirrorTag& tag) {
 		return;
 	}
 	if (!not_wanted_contains(tag.playlist_id)) {
-		m_not_wanted.push_back(NotWanted{tag.playlist_id, tag.applied_name});
+		m_not_wanted.push_back(NotWanted{tag.playlist_id, tag.applied_name, m_settings.main_id});
 		m_not_wanted_changed = true;
 	}
 }
@@ -301,7 +301,7 @@ bool FollowerEngine::resolve_clash(const Id& id, ClashChoice choice) {
 	request_pass();
 	if (choice == ClashChoice::do_not_mirror) {
 		if (!not_wanted_contains(id)) {
-			m_not_wanted.push_back(NotWanted{id, clash.name});
+			m_not_wanted.push_back(NotWanted{id, clash.name, m_settings.main_id});
 			m_not_wanted_changed = true;
 		}
 		return true;
@@ -679,7 +679,15 @@ void FollowerEngine::normalize() {
 }
 
 bool FollowerEngine::entry_step(const ManifestEntry& entry) {
-	if (ignored(entry.name) || not_wanted_contains(entry.id) || (entry.flags & kEntryHeld)) return true;
+	if (not_wanted_contains(entry.id)) {
+		for (NotWanted& item : m_not_wanted) {
+			if (item.id != entry.id || !item.main_id.is_zero() || m_settings.main_id.is_zero()) continue;
+			item.main_id = m_settings.main_id;
+			m_not_wanted_changed = true;
+		}
+		return true;
+	}
+	if (ignored(entry.name) || (entry.flags & kEntryHeld)) return true;
 	if (const auto mirror = find_mirror(entry.id)) {
 		if (ignored(mirror->info.name)) return true;
 		if (leave_alone(*mirror)) return true;
@@ -713,7 +721,9 @@ bool FollowerEngine::entry_step(const ManifestEntry& entry) {
 	}
 	for (NotWanted& item : m_not_wanted) {
 		if (item.name != entry.name || listed(item.id)) continue;
+		if (!item.main_id.is_zero() && item.main_id != m_settings.main_id) continue;
 		item.id = entry.id;
+		item.main_id = m_settings.main_id;
 		m_not_wanted_changed = true;
 		return true;
 	}
@@ -834,21 +844,25 @@ void FollowerEngine::save_deletions() {
 	std::vector<std::size_t> indices;
 	std::vector<Id> ids;
 	std::vector<ContentHash> hashes;
+	std::vector<Id> covered;
 	const std::size_t count = m_host.count();
 	for (std::size_t index = 0; index < count; ++index) {
 		const LocalPlaylist info = m_host.describe(index);
 		if (!mine(info) || ignored(info.name)) continue;
 		const Id id = info.tag->playlist_id;
-		if (contains(m_saved_deletions, id) || contains(ids, id)) continue;
+		if (contains(m_saved_deletions, id)) continue;
 		if (std::find(m_delete_queue.begin(), m_delete_queue.end(), id) == m_delete_queue.end()) continue;
 		const ContentHash hash = content_hash(m_platform, m_host.entries(index));
 		if (already_saved(SavedContent{id, std::string(), hash})) {
-			m_saved_deletions.push_back(id);
+			add_once(covered, id);
 			continue;
 		}
 		indices.push_back(index);
 		ids.push_back(id);
 		hashes.push_back(hash);
+	}
+	for (const Id& id : covered) {
+		if (!contains(ids, id)) m_saved_deletions.push_back(id);
 	}
 	std::deque<Id> kept;
 	for (const Id& id : m_delete_queue) {
@@ -1180,7 +1194,12 @@ bool FollowerEngine::step() {
 	} else if (m_first_backup == FirstBackup::failed) {
 	} else if (m_arrived) {
 		m_last_step = "comparing a mirror with what arrived";
-		apply_step();
+		try {
+			apply_step();
+		} catch (...) {
+			drop_failed_arrival();
+			throw;
+		}
 	} else if (m_edit_due && !m_edited.empty()) {
 		m_last_step = "keeping a local edit";
 		split_step();
@@ -1205,6 +1224,20 @@ bool FollowerEngine::step() {
 		delete_step();
 	}
 	return has_work();
+}
+
+void FollowerEngine::drop_failed_arrival() {
+	if (!m_arrived) return;
+	const Id id = m_arrived->id;
+	const bool prepared = m_arrived->prepared;
+	m_arrived.reset();
+	if (prepared) m_host.discard_prepared();
+	std::string name;
+	if (m_manifest) {
+		const auto entry = std::find_if(m_manifest->entries.begin(), m_manifest->entries.end(), [&id](const ManifestEntry& item) { return item.id == id; });
+		if (entry != m_manifest->entries.end()) name = entry->name;
+	}
+	note("the playlist \"" + name + "\" could not be updated here; it is tried again when the leader's playlists change");
 }
 
 bool FollowerEngine::has_work() const {

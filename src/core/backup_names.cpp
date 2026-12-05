@@ -14,7 +14,10 @@ bool reserved(std::string_view name) {
 		if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
 	}
 	if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL") return true;
-	return base.size() == 4 && (base.compare(0, 3, "COM") == 0 || base.compare(0, 3, "LPT") == 0) && base[3] >= '1' && base[3] <= '9';
+	if (base.size() < 4 || (base.compare(0, 3, "COM") != 0 && base.compare(0, 3, "LPT") != 0)) return false;
+	const std::string_view number = std::string_view(base).substr(3);
+	if (number.size() == 1) return number[0] >= '0' && number[0] <= '9';
+	return number == "\xC2\xB9" || number == "\xC2\xB2" || number == "\xC2\xB3";
 }
 
 bool refused_by_windows(char c) {
@@ -105,11 +108,13 @@ std::vector<BackupPrune> plan_backup_prune(const BackupFolders& folders, std::st
 	for (const std::string& name : folders.finished) kinds[backup_folder_kind(name)].push_back(name);
 	std::vector<BackupPrune> plans;
 	for (const auto& [kind, names] : kinds) {
-		if (names.size() <= kBackupsKept) continue;
+		const bool keep_first = kind == backup_reason_words(BackupReason::started_following);
+		const std::size_t rotating = names.size() - (keep_first ? 1 : 0);
+		if (rotating <= kBackupsKept) continue;
 		BackupPrune prune;
-		prune.excess = names.size() - kBackupsKept;
-		for (const std::string& name : names) {
-			if (name != just_written) prune.candidates.push_back(name);
+		prune.excess = rotating - kBackupsKept;
+		for (std::size_t i = keep_first ? 1 : 0; i < names.size(); ++i) {
+			if (names[i] != just_written) prune.candidates.push_back(names[i]);
 		}
 		plans.push_back(std::move(prune));
 	}

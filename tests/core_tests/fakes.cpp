@@ -4,6 +4,7 @@
 #include "support.h"
 
 #include <algorithm>
+#include <stdexcept>
 
 using namespace unison;
 
@@ -155,6 +156,7 @@ bool FollowerSide::remove(std::size_t index) {
 
 bool FollowerSide::prepare(std::span<const Entry> entries) {
 	if (refuse_prepare) return false;
+	if (!throw_on_path.empty() && std::any_of(entries.begin(), entries.end(), [this](const Entry& entry) { return entry.path == throw_on_path; })) throw std::runtime_error("prepare failed");
 	largest_prepare = (std::max)(largest_prepare, entries.size());
 	prepared.insert(prepared.end(), entries.begin(), entries.end());
 	++prepares;
@@ -314,7 +316,12 @@ bool World::turn() {
 		const int before = follower_side.prepares;
 		engine_clock += engine_clock_step;
 		follower_engine.clock(engine_clock);
-		follower_engine.step();
+		try {
+			follower_engine.step();
+		} catch (...) {
+			if (!catch_step_errors) throw;
+			++step_errors;
+		}
 		most_prepares_in_a_step = (std::max)(most_prepares_in_a_step, follower_side.prepares - before);
 		moved = true;
 	}

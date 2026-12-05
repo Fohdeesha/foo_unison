@@ -316,3 +316,46 @@ TEST(follower_keeps_splitting_a_mirror_changed_now_and_then) {
 	CHECK(!logged(world, "left alone"));
 	check_clean(world);
 }
+
+TEST(follower_a_playlist_that_cannot_be_applied_does_not_stop_the_others) {
+	World world;
+	world.catch_step_errors = true;
+	world.follower_side.throw_on_path = song("boom").path;
+	world.main_add("Bad", songs({"a", "boom"}));
+	world.main_add("Good", songs({"b", "c"}));
+	world.connect();
+	world.settle();
+	CHECK(world.step_errors >= 1);
+	CHECK(world.step_errors < 100);
+	CHECK(mirror(world, "Good") && mirror(world, "Good")->entries == songs({"b", "c"}));
+	CHECK(logged(world, "\"Bad\" could not be updated here"));
+	world.follower_side.throw_on_path.clear();
+	world.main_side.find("Bad")->entries.push_back(song("d"));
+	world.main_changed("Bad");
+	world.settle();
+	CHECK(mirror(world, "Bad") && mirror(world, "Bad")->entries == songs({"a", "boom", "d"}));
+	check_clean(world);
+}
+
+TEST(follower_a_name_not_wanted_from_one_leader_does_not_hide_a_playlist_of_another) {
+	World world;
+	world.main_add("Rock", songs({"a", "b"}));
+	world.main_add("Jazz", songs({"c"}));
+	world.connect();
+	world.settle();
+	world.user_remove("Rock");
+	world.settle();
+	CHECK_EQ(world.follower_engine.not_wanted().size(), std::size_t{1});
+	world.disconnect();
+	world.main_id = support::id_of(0xB2);
+	world.settings.main_id = world.main_id;
+	world.reconfigure();
+	for (auto& playlist : world.main_side.playlists) playlist.id.reset();
+	world.main_side.find("Rock")->entries = songs({"x", "y"});
+	world.main_structure_changed();
+	world.connect();
+	world.settle();
+	CHECK(mirror(world, "Rock") && mirror(world, "Rock")->entries == songs({"x", "y"}));
+	CHECK(mirror(world, "Jazz") && mirror(world, "Jazz")->entries == songs({"c"}));
+	check_clean(world);
+}

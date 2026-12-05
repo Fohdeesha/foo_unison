@@ -36,6 +36,7 @@ struct Follow {
 struct NotWantedItem {
 	Id id;
 	std::string name;
+	Id main_id;
 };
 
 inline constexpr const char* kDefaultIgnoreText = "Selection\r\nLibrary Viewer Selection";

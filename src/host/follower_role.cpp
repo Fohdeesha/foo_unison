@@ -154,7 +154,7 @@ void Role::begin() {
 	const settings::Sync sync = settings::sync();
 	m_follow = settings::follow();
 	std::vector<NotWanted> not_wanted;
-	for (const settings::NotWantedItem& item : settings::not_wanted()) not_wanted.push_back(NotWanted{item.id, item.name});
+	for (const settings::NotWantedItem& item : settings::not_wanted()) not_wanted.push_back(NotWanted{item.id, item.name, item.main_id});
 	configure_engine(std::move(not_wanted));
 	net::ClientConfig config;
 	config.identity = Identity{settings::instance_id(), sync.name, sync.key};
@@ -436,7 +436,7 @@ Look Role::look(std::size_t index) {
 
 void Role::save_not_wanted() {
 	std::vector<settings::NotWantedItem> items;
-	for (const NotWanted& item : m_engine.not_wanted()) items.push_back(settings::NotWantedItem{item.id, item.name});
+	for (const NotWanted& item : m_engine.not_wanted()) items.push_back(settings::NotWantedItem{item.id, item.name, item.main_id});
 	settings::set_not_wanted(items);
 	settings::keep_now();
 	bump();

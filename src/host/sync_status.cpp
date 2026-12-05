@@ -45,7 +45,10 @@ Status follower_status(const follower_role::Look& look) {
 
 Status leader_status(ShareStatus status) {
 	switch (status) {
-	case ShareStatus::shared: return make("shared", "Followers mirror this playlist");
+	case ShareStatus::shared: {
+		const std::string problem = main_role::serving_problem();
+		return make("shared", problem.empty() ? std::string("Followers mirror this playlist") : "Followers mirror this playlist once this PC serves them again (" + problem + ")");
+	}
 	case ShareStatus::autoplaylist: return make("not shared", "Not shared: autoplaylists are not sent to followers");
 	case ShareStatus::from_follower: return make("not shared", "Not shared: it came from a follower");
 	case ShareStatus::never_sync: return make("not shared", "Not shared: its name is on the never-sync list");

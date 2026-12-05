@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Out,
     [Parameter(Mandatory = $true)][string]$Package,
     [Parameter(Mandatory = $true)][string]$Driver,
+    [Parameter(Mandatory = $true)][string]$Version,
     [string]$Install = 'C:\Program Files (x86)\foobar2000',
     [int]$Port = 47816,
     [int]$Followers = 3
@@ -68,7 +69,7 @@ $rig = [pscustomobject]@{
 
 try {
     Assert-Rig (Test-Path $rig.Exe) "the installed foobar2000 is at $($rig.Exe)"
-    Assert-Rig (-not (Get-Process foobar2000 -ErrorAction SilentlyContinue)) 'foobar2000 is not running'
+    if (Get-Process foobar2000 -ErrorAction SilentlyContinue) { throw 'foobar2000 is running, so nothing is installed' }
     $driverFolder = Join-Path $profileDir 'user-components\foo_unison_testdriver'
     New-Item -ItemType Directory -Force $driverFolder | Out-Null
     Copy-Item $Driver (Join-Path $driverFolder 'foo_unison_testdriver.dll') -Force
@@ -102,7 +103,7 @@ try {
     $components = Invoke-Driver $rig 'components'
     $mine = @($components | Where-Object { $_ -like "foo_unison`t*" })
     Note "component: $($mine -join ' ' -replace "`t", ' ')"
-    Assert-Rig ($mine.Count -eq 1 -and $mine[0] -ceq "foo_unison`tUnison`t0.4.0") 'foobar2000 lists Unison 0.4.0'
+    Assert-Rig ($mine.Count -eq 1 -and $mine[0] -ceq "foo_unison`tUnison`t$Version") "foobar2000 lists Unison $Version"
     foreach ($line in (Invoke-Driver $rig 'info')) { Note "info: $($line -replace "`t", ' ')" }
 
     $before = Get-Lists $rig

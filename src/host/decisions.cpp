@@ -44,6 +44,7 @@ void enable_buttons(HWND window) {
 	State& s = state();
 	const bool clash = selected(window, IDC_CLASH_LIST, s.clashes.size()) < s.clashes.size();
 	for (int button : {IDC_CLASH_KEEP, IDC_CLASH_REPLACE, IDC_CLASH_SKIP}) EnableWindow(GetDlgItem(window, button), clash);
+	for (int button : {IDC_CLASH_KEEP_ALL, IDC_CLASH_REPLACE_ALL, IDC_CLASH_SKIP_ALL}) EnableWindow(GetDlgItem(window, button), !s.clashes.empty());
 	for (int button : {IDC_DELETE_YES, IDC_DELETE_NO}) EnableWindow(GetDlgItem(window, button), !s.deletions.empty());
 	EnableWindow(GetDlgItem(window, IDC_SKIPPED_AGAIN), selected(window, IDC_SKIPPED_LIST, s.skipped.size()) < s.skipped.size());
 }
@@ -86,6 +87,20 @@ void decide_clash(HWND window, ClashChoice choice) {
 	refresh(window);
 }
 
+void decide_all_clashes(HWND window, ClashChoice choice) {
+	State& s = state();
+	if (s.clashes.empty()) return;
+	if (choice == ClashChoice::replace_mine) {
+		const std::string question = "Replace " + std::string(s.clashes.size() == 1 ? "your playlist" : "all " + std::to_string(s.clashes.size()) + " of your playlists") + " listed here with the leader's? Each one is saved to a backup first.";
+		const pfc::stringcvt::string_wide_from_utf8 wide(question.c_str());
+		if (MessageBoxW(window, wide.get_ptr(), L"Unison", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+	}
+	std::vector<Id> ids;
+	for (const Clash& clash : s.clashes) ids.push_back(clash.id);
+	for (const Id& id : ids) follower_role::resolve_clash(id, choice);
+	refresh(window);
+}
+
 void decide_deletions(HWND window, bool delete_them) {
 	State& s = state();
 	if (s.deletions.empty()) return;
@@ -117,6 +132,15 @@ void on_command(HWND window, WORD control, WORD code) {
 		break;
 	case IDC_CLASH_SKIP:
 		if (code == BN_CLICKED) decide_clash(window, ClashChoice::do_not_mirror);
+		break;
+	case IDC_CLASH_KEEP_ALL:
+		if (code == BN_CLICKED) decide_all_clashes(window, ClashChoice::keep_mine);
+		break;
+	case IDC_CLASH_REPLACE_ALL:
+		if (code == BN_CLICKED) decide_all_clashes(window, ClashChoice::replace_mine);
+		break;
+	case IDC_CLASH_SKIP_ALL:
+		if (code == BN_CLICKED) decide_all_clashes(window, ClashChoice::do_not_mirror);
 		break;
 	case IDC_DELETE_YES:
 		if (code == BN_CLICKED) decide_deletions(window, true);

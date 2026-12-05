@@ -54,7 +54,12 @@ TEST(backup_file_names_avoid_device_names) {
 	CHECK_EQ(name_of("COM1"), std::string("_COM1.fpl"));
 	CHECK_EQ(name_of("lpt9"), std::string("_lpt9.fpl"));
 	CHECK_EQ(name_of("NUL  "), std::string("_NUL.fpl"));
-	CHECK_EQ(name_of("COM0"), std::string("COM0.fpl"));
+	CHECK_EQ(name_of("COM0"), std::string("_COM0.fpl"));
+	CHECK_EQ(name_of("lpt0.x"), std::string("_lpt0.x.fpl"));
+	CHECK_EQ(name_of("COM\xC2\xB9"), std::string("_COM\xC2\xB9.fpl"));
+	CHECK_EQ(name_of("lpt\xC2\xB3.mix"), std::string("_lpt\xC2\xB3.mix.fpl"));
+	CHECK_EQ(name_of("COM\xC2\xB4"), std::string("COM\xC2\xB4.fpl"));
+	CHECK_EQ(name_of("COM10"), std::string("COM10.fpl"));
 	CHECK_EQ(name_of("CONSOLE"), std::string("CONSOLE.fpl"));
 }
 
@@ -149,6 +154,23 @@ TEST(the_backup_just_written_is_never_pruned_even_when_the_clock_went_back) {
 	CHECK(plan_backup_prune(sort_backup_folders(names), "").empty());
 }
 
+TEST(the_first_backup_before_following_is_never_pruned) {
+	std::vector<std::string> names;
+	for (int day = 1; day <= 28; ++day) {
+		const std::string date = "2026-02-" + std::string(day < 10 ? "0" : "") + std::to_string(day);
+		names.push_back(date + " 10-00-00 before following");
+		names.push_back(date + " 11-00-00 before following");
+	}
+	const std::string written = "2026-02-28 11-00-00 before following";
+	const std::vector<BackupPrune> plans = plan_backup_prune(sort_backup_folders(names), written);
+	CHECK_EQ(plans.size(), std::size_t{1});
+	if (plans.size() != 1) return;
+	CHECK_EQ(plans[0].excess, std::size_t{56 - 1 - 30});
+	CHECK(std::find(plans[0].candidates.begin(), plans[0].candidates.end(), std::string("2026-02-01 10-00-00 before following")) == plans[0].candidates.end());
+	CHECK(std::find(plans[0].candidates.begin(), plans[0].candidates.end(), written) == plans[0].candidates.end());
+	if (!plans[0].candidates.empty()) CHECK_EQ(plans[0].candidates.front(), std::string("2026-02-01 11-00-00 before following"));
+}
+
 TEST(each_kind_of_backup_keeps_its_own_thirty) {
 	std::vector<std::string> names;
 	names.push_back("2026-10-01 09-00-00 before following");
@@ -171,11 +193,13 @@ TEST(each_kind_of_backup_keeps_its_own_thirty) {
 	std::vector<std::string> following;
 	for (int day = 1; day <= 31; ++day) following.push_back("2026-08-" + std::string(day < 10 ? "0" : "") + std::to_string(day) + " 10-00-00 before following");
 	following.push_back("2026-07-01 10-00-00 before taking over playlists");
-	const std::vector<BackupPrune> rotated = plan_backup_prune(sort_backup_folders(following), "2026-08-31 10-00-00 before following");
+	CHECK(plan_backup_prune(sort_backup_folders(following), "2026-08-31 10-00-00 before following").empty());
+	following.push_back("2026-09-01 10-00-00 before following");
+	const std::vector<BackupPrune> rotated = plan_backup_prune(sort_backup_folders(following), "2026-09-01 10-00-00 before following");
 	CHECK_EQ(rotated.size(), std::size_t{1});
 	if (rotated.size() == 1 && !rotated[0].candidates.empty()) {
 		CHECK_EQ(rotated[0].excess, std::size_t{1});
-		CHECK_EQ(rotated[0].candidates.front(), std::string("2026-08-01 10-00-00 before following"));
+		CHECK_EQ(rotated[0].candidates.front(), std::string("2026-08-02 10-00-00 before following"));
 		CHECK(std::find(rotated[0].candidates.begin(), rotated[0].candidates.end(), std::string("2026-07-01 10-00-00 before taking over playlists")) == rotated[0].candidates.end());
 	}
 	CHECK_EQ(backup_folder_kind("2026-10-04 09-00-00 before making exact copies (2)"), std::string("before making exact copies"));

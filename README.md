@@ -33,7 +33,9 @@ Settings, at Preferences > Tools > Unison:
 The page shows when the last save happened. While nothing changes, nothing is written, apart from that slow
 interval. A playlist changed less than the set number of minutes before a crash can still be lost.
 
-foobar2000 2.x saves changes by itself, so there the settings are greyed out and Unison saves nothing.
+foobar2000 2.x saves changes by itself, so there the settings are greyed out and Unison does not save playlists.
+It only asks 2.x to write its configuration after Unison's own settings change, which 2.x would otherwise keep in
+memory until it closes.
 
 ## The leader
 
@@ -47,7 +49,10 @@ the network while the role is Off, which is how the component starts.
 - **Network key (optional)**: when set, only PCs with the same key are let in. The key itself is never sent and is
   stored as plain text in foobar2000's configuration. It is checked only when a PC connects: what travels afterwards
   is neither encrypted nor signed, so on a network you do not trust, someone who can intercept the traffic could
-  read the playlists or change what a follower receives. Without a key, a follower trusts whichever leader answers.
+  read the playlists or change what a follower receives, and a recording of one connection is enough to try keys
+offline, so a long key is better than a short one. Without a key, a follower trusts whichever leader answers; such a
+leader could also list tracks on a network share of its own, which the follower opens when it reads tags in the
+background.
   A PC that gives a wrong key is turned away for a second, then for twice as long after each further wrong key up
   to a minute, and one address can hold at most 4 connections.
 - **Never sync playlists with these names**: one name per line, upper and lower case treated alike. It starts with
@@ -94,7 +99,8 @@ Set **Role of this foobar2000** to **Follower** at Preferences > Tools > Unison.
   When exactly one leader answers and none was chosen before, it is picked for you; with more, pick one. The
   search takes about two seconds.
 - **Its address, if the search does not find it**: for a leader that the search cannot reach, type its address,
-  for example `192.168.1.20` or `192.168.1.20:47816`, and leave the list on "The address typed below".
+  for example `192.168.1.20` or `192.168.1.20:47816`, and leave the list on "The address typed below". Computer
+  names are not looked up: type the IP address.
 - **Network key**: the same key as on the leader, if it has one.
 - **A mirrored playlist deleted here comes back from the leader**: off by default, so a mirror you delete on this
   PC stays gone.
@@ -129,8 +135,9 @@ in `unison-backups` in foobar2000's profile folder; **Open backups** on the page
 `.fpl` file named after it, with characters Windows does not allow in file names replaced by `_` and very long names
 shortened. To bring one back, use File > Load playlist and pick the file. Each kind of backup keeps its newest 30
 and older ones of that kind are removed, so backups made before deletions never push out one made before your own
-playlists were taken over; a backup just written is never the one removed, even when the PC's clock was set back,
-and files of your own in that folder are left alone.
+playlists were taken over. The oldest "before following" backup, which holds your playlists as they were before
+Unison changed anything, is never removed and does not count among the 30. A backup just written is never the one
+removed, even when the PC's clock was set back, and files of your own in that folder are left alone.
 
 Until a backup is on disk, nothing it covers is changed. If it cannot be saved (the disk is full, or the folder
 cannot be written), the page and the console say so, and the follower tries again every 30 seconds; after a
@@ -183,8 +190,9 @@ console say when one is waiting.
 
 - **A playlist of the same name already exists on the follower with other tracks.** Nothing happens to it until
   you choose: keep yours as a "(local)" copy beside the mirror, replace yours with the leader's, or do not mirror
-  that playlist on this PC. A playlist with the same name and the same tracks, or an empty one, simply becomes the
-  mirror.
+  that playlist on this PC. **Keep all mine as local copies**, **Replace all mine** and **Mirror none of them**
+  answer every listed playlist at once; Replace all mine asks first, and each playlist it replaces is saved to a
+  backup. A playlist with the same name and the same tracks, or an empty one, simply becomes the mirror.
 - **The leader removed five or more playlists at once, or more than a quarter of them.** They are kept until
   you choose **Delete them** or **Keep them** ("it" when there is one); kept ones become ordinary playlists. Fewer
   deletions are carried out without asking. A deleted mirror is saved to a backup first (above), and also goes to
@@ -204,7 +212,8 @@ work as in the built-in one; the Sync column is switched on and off with the oth
 
 On a follower:
 
-- **synced**: a mirror that is the same as the leader's playlist.
+- **synced**: a mirror that is the same as the leader's playlist as it last arrived. A change on the leader shows
+  up a few seconds later, so for those seconds a mirror can say synced while the newer version is on its way.
 - **edited**: a mirror holding tracks moved, removed or added on this PC (see the mirror options above).
 - **offline**: a mirror while the leader cannot be reached.
 - **held**: a mirror left as it is: locked by another component, changed again and again after it was put back,

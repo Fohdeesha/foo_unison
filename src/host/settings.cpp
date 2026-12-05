@@ -27,6 +27,7 @@ constexpr GUID guid_follow_address = {0xf010a921, 0xae2f, 0x46af, {0xbf, 0xc7, 0
 constexpr GUID guid_mirrors_return = {0x4624822d, 0x786e, 0x4e83, {0xa5, 0x66, 0x78, 0x09, 0x35, 0x8a, 0x71, 0xfc}};
 constexpr GUID guid_read_tags = {0x72a015c9, 0xc501, 0x436c, {0x93, 0xc6, 0x60, 0x24, 0x6b, 0xec, 0x47, 0x24}};
 constexpr GUID guid_not_wanted = {0xdaafaabf, 0x73ed, 0x425b, {0x89, 0xc3, 0x93, 0x8e, 0xdc, 0x5d, 0x09, 0xea}};
+constexpr GUID guid_not_wanted_leaders = {0xcb66513c, 0xf29d, 0x4fb7, {0xb4, 0xe3, 0x18, 0xc0, 0x60, 0xf6, 0xf2, 0xd6}};
 constexpr GUID guid_backed_up_for = {0xfb31561f, 0xbd65, 0x44c1, {0x84, 0x8e, 0x02, 0x68, 0x85, 0xd3, 0xd5, 0x00}};
 constexpr GUID guid_keep_order = {0x025b2970, 0xff49, 0x450e, {0x85, 0x68, 0x38, 0x84, 0x92, 0xd7, 0x2f, 0xd1}};
 constexpr GUID guid_keep_removed = {0xfdd0e15f, 0x690f, 0x40fd, {0x9e, 0x09, 0xef, 0x6a, 0x9e, 0x92, 0xbd, 0x4b}};
@@ -52,6 +53,7 @@ cfg_bool cfg_keep_order(guid_keep_order, true);
 cfg_bool cfg_keep_removed(guid_keep_removed, true);
 cfg_bool cfg_keep_added(guid_keep_added, true);
 cfg_string cfg_not_wanted(guid_not_wanted, "");
+cfg_string cfg_not_wanted_leaders(guid_not_wanted_leaders, "");
 cfg_string cfg_backed_up_for(guid_backed_up_for, "");
 
 advconfig_branch_factory advanced_branch(UNISON_DISPLAY_NAME, guid_advanced_branch, advconfig_branch::guid_branch_tools, 0);
@@ -214,16 +216,27 @@ std::vector<NotWantedItem> not_wanted() {
 		}
 		result.push_back(std::move(item));
 	}
+	for (const std::string_view line : raw_lines(cfg_not_wanted_leaders.get_ptr())) {
+		Id id;
+		Id main_id;
+		if (line.size() != 65 || line[32] != ' ' || !from_hex(line.substr(0, 32), id.bytes) || !from_hex(line.substr(33), main_id.bytes)) continue;
+		for (NotWantedItem& item : result) {
+			if (item.id == id) item.main_id = main_id;
+		}
+	}
 	return result;
 }
 
 void set_not_wanted(const std::vector<NotWantedItem>& value) {
 	std::string text = std::string(kNotWantedHexNames) + "\r\n";
+	std::string leaders;
 	for (const NotWantedItem& item : value) {
 		const std::string_view name(item.name);
 		text += to_hex(item.id.view()) + " " + to_hex(ByteView(reinterpret_cast<const std::uint8_t*>(name.data()), name.size())) + "\r\n";
+		if (!item.main_id.is_zero()) leaders += to_hex(item.id.view()) + " " + to_hex(item.main_id.view()) + "\r\n";
 	}
 	cfg_not_wanted = text.c_str();
+	cfg_not_wanted_leaders = leaders.c_str();
 }
 
 std::string backed_up_for() {

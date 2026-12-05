@@ -10,10 +10,12 @@
 #include <SDK/metadb_callbacks.h>
 #include <SDK/ole_interaction.h>
 
+#include "host/log.h"
 #include "host/sync_status.h"
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <set>
@@ -220,7 +222,12 @@ private:
 			mark = DropMark::between;
 			return allowed & DROPEFFECT_MOVE;
 		}
-		const DWORD wanted = m_accept ? m_accept(data, mark) : DROPEFFECT_NONE;
+		DWORD wanted = DROPEFFECT_NONE;
+		try {
+			if (m_accept) wanted = m_accept(data, mark);
+		} catch (...) {
+			wanted = DROPEFFECT_NONE;
+		}
 		if (wanted == DROPEFFECT_NONE) return DROPEFFECT_NONE;
 		for (const DWORD choice : {wanted, static_cast<DWORD>(DROPEFFECT_COPY), static_cast<DWORD>(DROPEFFECT_LINK)}) {
 			if (allowed & choice) return choice;
@@ -248,8 +255,14 @@ private:
 	}
 
 	void finish_drop(IDataObject* data, CPoint screen) {
-		if (IsOwnDDActive()) return;
-		if (m_drop) m_drop(data, screen);
+		if (IsOwnDDActive() || !m_drop) return;
+		try {
+			m_drop(data, screen);
+		} catch (const std::exception& error) {
+			unison::log::line(std::string("the Unison Playlist Manager could not take that drop: ") + error.what());
+		} catch (...) {
+			unison::log::line("the Unison Playlist Manager could not take that drop");
+		}
 	}
 
 	Tooltip m_tooltip;
@@ -288,7 +301,7 @@ public:
 	void set_configuration(ui_element_config::ptr config) override {
 		m_config = config;
 		m_layout = read_layout(config);
-		if (m_list.m_hWnd) rebuild_columns();
+		if (m_list.m_hWnd) rebuild_columns(false);
 	}
 	ui_element_config::ptr get_configuration() override {
 		capture_widths();
@@ -380,8 +393,9 @@ private:
 		if (changed) m_list.ReloadItems(pfc::bit_array_true());
 	}
 
-	void rebuild_columns() {
-		capture_widths();
+	void rebuild_columns(bool keep_live_widths = true) {
+		if (keep_live_widths) capture_widths();
+		for (auto& totals : m_totals) totals.valid = false;
 		m_list.ResetColumns(false);
 		m_shown.clear();
 		for (std::size_t i = 0; i < kColumns; ++i) {
@@ -573,6 +587,12 @@ private:
 		if (item == playlist_manager::get()->get_active_playlist() && !m_list.IsItemSelected(item)) dc.SetTextColor(m_callback->getSysColor(COLOR_HOTLIGHT));
 	}
 
+	std::size_t selected_single() {
+		const std::size_t count = playlist_manager::get()->get_playlist_count();
+		const auto mask = m_list.GetSelectionMask();
+		return mask.calc_count(true, 0, count) == 1 ? mask.find_first(true, 0, count) : SIZE_MAX;
+	}
+
 	std::size_t paste_target() const {
 		const std::size_t focus = m_list.GetFocusItem();
 		const std::size_t count = playlist_manager::get()->get_playlist_count();
@@ -682,15 +702,28 @@ private:
 			SetMsgHandled(FALSE);
 			return;
 		}
-		if (point != CPoint(-1, -1)) {
-			CRect header;
-			if (m_list.GetHeaderCtrl().IsWindow() && m_list.GetHeaderCtrl().GetWindowRect(&header) && header.PtInRect(point)) {
-				header_menu(point);
-				return;
+		guarded([&] {
+			if (point != CPoint(-1, -1)) {
+				CRect header;
+				if (m_list.GetHeaderCtrl().IsWindow() && m_list.GetHeaderCtrl().GetWindowRect(&header) && header.PtInRect(point)) {
+					header_menu(point);
+					return;
+				}
 			}
+			if (point == CPoint(-1, -1)) point = m_list.GetContextMenuPoint(point);
+			item_menu(point);
+		});
+	}
+
+	template <typename Work>
+	static void guarded(Work&& work) {
+		try {
+			work();
+		} catch (const std::exception& error) {
+			unison::log::line(std::string("the Unison Playlist Manager could not finish that: ") + error.what());
+		} catch (...) {
+			unison::log::line("the Unison Playlist Manager could not finish that");
 		}
-		if (point == CPoint(-1, -1)) point = m_list.GetContextMenuPoint(point);
-		item_menu(point);
 	}
 
 	void header_menu(CPoint point) {
@@ -738,12 +771,14 @@ private:
 		menu.AppendMenu(MF_STRING | (pasteable ? 0 : kOff), IdPaste, L"Paste\tCtrl+V");
 
 		const std::size_t removed = manager->recycler_get_count();
+		std::vector<std::string> restore_names;
 		if (removed > 0) {
 			CMenu restore;
 			WIN32_OP_D(restore.CreatePopupMenu());
 			for (std::size_t i = 0; i < removed && IdRestoreBase + i <= IdRestoreLast; ++i) {
 				pfc::string8 name;
 				manager->recycler_get_name(i, name);
+				restore_names.emplace_back(name.get_ptr());
 				restore.AppendMenu(MF_STRING, IdRestoreBase + static_cast<UINT>(i), pfc::stringcvt::string_os_from_utf8(name).get_ptr());
 			}
 			menu.AppendMenu(MF_POPUP, reinterpret_cast<UINT_PTR>(restore.Detach()), L"Restore");
@@ -781,12 +816,25 @@ private:
 		}
 		if (command >= IdRestoreBase && command <= IdRestoreLast) {
 			const std::size_t which = static_cast<std::size_t>(command - IdRestoreBase);
-			if (which < manager->recycler_get_count()) manager->recycler_restore(which);
+			if (which >= restore_names.size()) return;
+			const std::size_t now = manager->recycler_get_count();
+			std::size_t target = SIZE_MAX;
+			pfc::string8 name;
+			if (which < now) {
+				manager->recycler_get_name(which, name);
+				if (restore_names[which] == name.get_ptr()) target = which;
+			}
+			for (std::size_t i = 0; target == SIZE_MAX && i < now; ++i) {
+				manager->recycler_get_name(i, name);
+				if (restore_names[which] == name.get_ptr()) target = i;
+			}
+			if (target != SIZE_MAX) manager->recycler_restore(target);
 			return;
 		}
+		const std::size_t chosen = selected_single();
 		switch (command) {
 		case IdActivate:
-			if (single != SIZE_MAX) manager->set_active_playlist(single);
+			if (chosen != SIZE_MAX) manager->set_active_playlist(chosen);
 			break;
 		case IdRename:
 			rename_focused();
@@ -798,9 +846,9 @@ private:
 			create_new();
 			break;
 		case IdAutoplaylist:
-			if (single != SIZE_MAX && autoplaylist_manager::get()->is_client_present(single)) {
-				autoplaylist_client::ptr client = autoplaylist_manager::get()->query_client(single);
-				if (client.is_valid()) client->show_ui(single);
+			if (chosen != SIZE_MAX && autoplaylist_manager::get()->is_client_present(chosen)) {
+				autoplaylist_client::ptr client = autoplaylist_manager::get()->query_client(chosen);
+				if (client.is_valid()) client->show_ui(chosen);
 			}
 			break;
 		case IdCut:
@@ -844,7 +892,9 @@ private:
 		m_list.OnItemsRemoved(mask, before);
 	}
 
-	void on_changed_sorted(metadb_handle_list_cref, bool) override { m_totalsStale = true; }
+	void on_changed_sorted(metadb_handle_list_cref, bool) override {
+		if (m_layout.shown[kDuration] || m_layout.shown[kSize]) m_totalsStale = true;
+	}
 
 	void changed(std::size_t playlist) {
 		if (playlist < m_totals.size()) m_totals[playlist].valid = false;

@@ -186,10 +186,42 @@ $cases = @(
     },
     @{
         suite = 'core'
+        name = 'the first backup before following is pruned like the others'
+        file = 'src\core\backup_names.cpp'
+        find = 'const bool keep_first = kind == backup_reason_words(BackupReason::started_following);'
+        replace = 'const bool keep_first = false;'
+        filter = 'the_first_backup_before_following_is_never_pruned'
+    },
+    @{
+        suite = 'core'
+        name = 'superscript device names are not avoided'
+        file = 'src\core\backup_names.cpp'
+        find = 'return number == "\xC2\xB9" || number == "\xC2\xB2" || number == "\xC2\xB3";'
+        replace = 'return false;'
+        filter = 'backup_file_names_avoid_device_names'
+    },
+    @{
+        suite = 'core'
+        name = 'a playlist that cannot be applied keeps blocking the others'
+        file = 'src\core\follower_engine.cpp'
+        find = 'const bool prepared = m_arrived->prepared;'
+        replace = 'const bool prepared = m_arrived->prepared; if (prepared || !prepared) return;'
+        filter = 'follower_a_playlist_that_cannot_be_applied_does_not_stop_the_others'
+    },
+    @{
+        suite = 'core'
+        name = 'a name not wanted from one leader hides the playlist of another'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (!item.main_id.is_zero() && item.main_id != m_settings.main_id) continue;'
+        replace = ''
+        filter = 'follower_a_name_not_wanted_from_one_leader_does_not_hide_a_playlist_of_another'
+    },
+    @{
+        suite = 'core'
         name = 'the backup just written can be pruned'
         file = 'src\core\backup_names.cpp'
-        find = 'if (name != just_written) prune.candidates.push_back(name);'
-        replace = 'if (!just_written.empty() || name != just_written) prune.candidates.push_back(name);'
+        find = 'if (names[i] != just_written) prune.candidates.push_back(names[i]);'
+        replace = 'if (!just_written.empty() || names[i] != just_written) prune.candidates.push_back(names[i]);'
         filter = 'the_backup_just_written_is_never_pruned_even_when_the_clock_went_back'
     },
     @{
@@ -917,7 +949,7 @@ $cases = @(
         suite = 'core'
         name = 'do not mirror is forgotten at the next pass'
         file = 'src\core\follower_engine.cpp'
-        find = 'm_not_wanted.push_back(NotWanted{id, clash.name});'
+        find = 'm_not_wanted.push_back(NotWanted{id, clash.name, m_settings.main_id});'
         replace = ''
         filter = 'follower_clash_do_not_mirror_and_mirror_again'
     },

@@ -27,6 +27,8 @@ $idDeleteYes = 1206
 $idDeleteNo = 1207
 $idSkippedList = 1208
 $idAgain = 1209
+$idKeepAll = 1210
+$idSkipAll = 1212
 $decisions = 'Unison: playlists waiting'
 $mirrorProperty = '9B526E5C-C5B7-4FE6-B2E7-C4DDFC882998'
 $ignored = @('selection', 'library viewer selection')
@@ -299,6 +301,32 @@ function Test-Pair($definition, [int]$port) {
         Assert-Rig (Wait-Synced $main $follower 20) 'the mirrors equal the leader'
         $mine = Find-Named $follower 'Mine'
         Assert-Rig ($mine.Count -eq 1 -and $mine[0].Entries.Count -eq 2 -and -not $mine[0].Mirror) 'the follower''s own playlist was never touched'
+
+        foreach ($letter in 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H') { [void](Add-Playlist $follower "Bulk $letter" (Tracks "Bulk $letter mine" 1)) }
+        $follower.Own = @((Get-Lists $follower) | Where-Object { -not $_.Mirror })
+        foreach ($letter in 'A', 'B', 'C') { [void](Add-Playlist $main "Bulk $letter" (Tracks "Bulk $letter main" 3)) }
+        Assert-Rig (Wait-RigUntil { (Get-ListCount $follower $decisions $idClashList) -eq 3 } 20) 'three new clashes are listed'
+        Assert-Rig (Push-WindowButton $follower $decisions $idKeepAll) 'Keep all mine as local copies pressed'
+        Assert-Rig (Wait-RigUntil { @('A', 'B', 'C' | Where-Object { (Find-Named $follower "Bulk $_ (local)").Count -eq 1 }).Count -eq 3 } 20) 'each of the three is kept as a local copy'
+        foreach ($letter in 'A', 'B', 'C') { Rename-Own $follower "Bulk $letter" "Bulk $letter (local)" }
+        Assert-Rig (Wait-Synced $main $follower 20) 'the three mirrors took the plain names, and nothing else was added'
+        Assert-Rig ((Get-ListCount $follower $decisions $idClashList) -eq 0) 'no clash is left'
+
+        foreach ($letter in 'D', 'E', 'F') { [void](Add-Playlist $main "Bulk $letter" (Tracks "Bulk $letter main" 3)) }
+        Assert-Rig (Wait-RigUntil { (Get-ListCount $follower $decisions $idClashList) -eq 3 } 20) 'three more clashes are listed'
+        Assert-Rig (Push-WindowButton $follower $decisions $idSkipAll) 'Mirror none of them pressed'
+        Assert-Rig (Wait-RigUntil { (Get-ListCount $follower $decisions $idClashList) -eq 0 -and (Get-ListCount $follower $decisions $idSkippedList) -eq 3 } 10) 'no clash left; the three are on the not-mirrored list'
+        Assert-Rig (Wait-Synced $main $follower 20 @('Bulk D', 'Bulk E', 'Bulk F')) 'my three playlists are untouched and none of them was mirrored'
+
+        foreach ($letter in 'G', 'H') { [void](Add-Playlist $main "Bulk $letter" (Tracks "Bulk $letter main" 3)) }
+        Assert-Rig (Wait-RigUntil { (Get-ListCount $follower $decisions $idClashList) -eq 2 } 20) 'two more clashes are listed'
+        $process = [uint32]$follower.Process.Id
+        Assert-Rig ([RigWindows]::ClickButton($process, $decisions, 'Replace all mine')) 'Replace all mine pressed'
+        Assert-Rig (Wait-RigUntil { [RigWindows]::ClickButtonAnywhere($process, 'Yes') } 10) 'it asked first, answered Yes'
+        Remove-Own $follower 'Bulk G'
+        Remove-Own $follower 'Bulk H'
+        Assert-Rig (Wait-Synced $main $follower 30 @('Bulk D', 'Bulk E', 'Bulk F')) 'my two playlists became the mirrors, with no copy of them left'
+        Assert-Rig ((Get-ListCount $follower $decisions $idClashList) -eq 0) 'no clash is left'
 
         Assert-Rig (Close-Decisions $follower) 'the decisions window closes'
         foreach ($rig in @($follower, $main)) {

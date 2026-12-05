@@ -86,7 +86,7 @@ $rig = [pscustomobject]@{
 }
 
 try {
-    Assert-Rig (-not (Get-Process foobar2000 -ErrorAction SilentlyContinue)) 'foobar2000 is not running'
+    if (Get-Process foobar2000 -ErrorAction SilentlyContinue) { throw 'foobar2000 is running, so the test does not start it' }
     Assert-Rig ((Start-Rig $rig) -ge 0) 'the installed foobar2000 started with the component'
     $before = Get-Lists $rig
     $own = Get-Own $before
