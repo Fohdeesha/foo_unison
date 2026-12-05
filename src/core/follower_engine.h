@@ -51,6 +51,8 @@ struct SyncCounts {
 	bool any() const { return created + updated + renamed + deleted + adopted + split + repaired + kept > 0; }
 };
 
+enum class MirrorStatus { own, synced, edited, offline, locked, left_alone, leader_holds, never_sync, clash, deleted_on_leader };
+
 struct FollowerSettings {
 	Id main_id;
 	std::vector<std::string> ignore_names;
@@ -105,6 +107,7 @@ public:
 	const std::vector<PendingDeletion>& pending_deletions() const { return m_pending_deletions; }
 	const std::vector<NotWanted>& not_wanted() const { return m_not_wanted; }
 	std::size_t mirror_count();
+	MirrorStatus status_of(std::size_t index, const LocalPlaylist& playlist);
 	bool is_connected() const { return m_connected; }
 	const char* last_step() const { return m_last_step; }
 
@@ -169,6 +172,7 @@ private:
 	std::optional<std::size_t> find_by_content(const std::string& name, const ContentHash& hash, const std::vector<std::size_t>& taken);
 	std::optional<Found> find_orphan(const ManifestEntry& entry);
 	bool takeover_pending(const Id& id) const;
+	bool waiting_as_clash(std::size_t index, const LocalPlaylist& playlist);
 	bool listed(const Id& id) const;
 	std::vector<std::string> all_names();
 	void request_pass();

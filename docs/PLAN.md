@@ -970,7 +970,10 @@ Mouse:
    the playlist's tracks, only when it has tracks). An autoplaylist adds "Autoplaylist ..." after Create new. On empty
    space only Create new (and Paste) are enabled. With several playlists selected, Activate and Rename are greyed.
 8. Dragging selected playlists moves them: dropped between rows they go there, dropped on empty space they go to the
-   end, dropped onto the selection itself nothing happens.
+   end, dropped onto the selection itself nothing happens. Files or a folder dragged in from Explorer: over a
+   playlist that row gets a frame and the files are added to it (it is not activated); over empty space an insertion
+   line shows after the last row and a new "New Playlist (n)" holds them. The drop reports Link to the source
+   (measured 2026-12-05).
 
 Keyboard:
 
@@ -989,8 +992,7 @@ Keyboard:
     "New Playlist (2)" (the next free number) holding them; with plain text it does nothing.
 14. Renames, new and removed playlists, reorders and changed contents made anywhere else show at once.
 
-Still to measure, side by side with the panel once it exists: dropping files, folders and tracks from the playlist
-view onto a playlist and onto empty space; dragging playlists out to Explorer and to the playlist tabs; how the
+Still to measure, side by side with the panel: dragging playlists out to Explorer and to the playlist tabs; how the
 playing playlist is drawn while something plays (the VM has no audio); custom Default UI colours and 2.x dark mode
 (Jon's own screenshot shows his dark colours followed); resizing and reordering columns and whether that is kept;
 clicking a column header; how a sum of lengths with fractions of a second is
@@ -1000,7 +1002,27 @@ rounded.
 
 A fifth column, "Sync", after the built-in ones and switched on and off in the same Columns menu (on by default).
 What it says comes from the role's own state, read on the main thread; the panel never changes a mirror itself.
-Its words and symbols are listed in 20.4 once Jon has confirmed them.
+Jon's choice, 2026-12-04: short words by default, or a symbol with the same sentence as a tooltip.
+
+| Where | State | Word | Symbol |
+|---|---|---|---|
+| Follower | a mirror that is an exact copy of the leader's playlist | synced | ⇄ |
+| Follower | a mirror holding moves, removals or additions made here | edited | ✎ |
+| Follower | a mirror while the leader cannot be reached | offline | ⏸ |
+| Follower | a mirror left as it is: locked by another component, given up after 3 copies in 10 minutes, on the never-sync list, or one the leader cannot send | held | ⚠ |
+| Follower | a playlist of its own named like a leader's playlist, or a mirror the leader deleted, waiting under Decisions | decision | ? |
+| Follower | a playlist of its own, including "(local)" copies | (blank) | (blank) |
+| Leader | a playlist followers receive | shared | ↑ |
+| Leader | a playlist on the never-sync list, an autoplaylist, or one too large to send | not shared | – |
+| Off | every playlist | (blank) | (blank) |
+
+The tooltip is a sentence with the detail, for example "Mirror of ROBOT-PC: 2 removed here, own order"; it shows
+over the cell with words and with symbols alike, since "not shared" needs its reason. Where two playlists of
+one's own share a name and only one is the subject of a decision, the one whose tracks the decision holds is
+marked. The look is chosen on its own page, Preferences > Tools > Unison > Unison Playlist Manager: the main page
+already fills 1.6.20's preferences window, which cannot grow. The roles count every change of their state; the
+panel checks the count every 400 ms and redraws when it moved. Each state is worked out in `src/core` (the
+follower and leader engines answer it per playlist) and tested there.
 
 ### 20.3 Built how
 
@@ -1011,6 +1033,14 @@ Its words and symbols are listed in 20.4 once Jon has confirmed them.
   remove, create, reorder and the removed-playlists list; `ole_interaction` for the clipboard and drag-and-drop
   formats; `contextmenu_manager` for the Contents submenu; `pfc::format_time` and `pfc::format_file_size_short`
   for the Duration and Total size text (both read in the SDK's source: they give exactly the strings of 20.1).
+- The window opened from the View menu is foobar2000's own element host, which runs the keyboard shortcuts before
+  the list sees a key, so Ctrl+N made a playlist without the rename the built-in one starts. The panel takes its
+  own keys (F2, Del, Ctrl+N, Ctrl+C, Ctrl+X, Ctrl+V) through a `message_filter` while the list has the focus;
+  every other key reaches the shortcuts as before.
+- libPPUI's drop target never sets the effect in `Drop`, so a drop reported the source's whole allowed set
+  (Copy, Move and Link) back; from Explorer a Move can mean the files are deleted at the source. The panel registers
+  its own drop target on the list instead: one effect (Link for files, Copy for playlists, Move only for its own
+  reorders), the frame and insertion line of item 8, and libPPUI's own reorder left as it is.
 - libPPUI is compiled in a project of our own with the component's flags (`/MD`, `/d2notypeopt`,
   `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR`); the SDK's own libPPUI project builds with `/MT`.
 - Tests: rig `manager` runs every item of 20.1 against the built-in Playlist Manager and against the Unison one in the

@@ -7,6 +7,14 @@
 
 namespace unison {
 
+namespace {
+
+bool name_unsendable(const std::string& name) {
+	return name.size() > kMaxNameBytes || name.find('\0') != std::string::npos;
+}
+
+}
+
 void MainEngine::configure(const std::vector<std::string>& ignore_names) {
 	m_ignore = IgnoreList(m_platform, ignore_names);
 	rescan();
@@ -56,7 +64,7 @@ void MainEngine::scan() {
 		const MainPlaylist& playlist = playlists[index];
 		if (!synced(playlist)) continue;
 		const bool owned = playlist.id && !playlist.id->is_zero() && owners.at(*playlist.id) == index;
-		const bool bad_name = playlist.name.size() > kMaxNameBytes || playlist.name.find('\0') != std::string::npos;
+		const bool bad_name = name_unsendable(playlist.name);
 		if (bad_name) {
 			note("\"" + name_within_limit(playlist.name).substr(0, 60) + "\" cannot be sent to followers: its name is too long" + std::string(owned ? "; they keep their copy as it is" : ""));
 			if (!owned) continue;
@@ -176,6 +184,18 @@ std::optional<std::vector<Entry>> MainEngine::read(const Id& id) {
 		return entries;
 	}
 	return std::nullopt;
+}
+
+ShareStatus MainEngine::status_of(const MainPlaylist& playlist) const {
+	if (playlist.autoplaylist) return ShareStatus::autoplaylist;
+	if (playlist.from_follower) return ShareStatus::from_follower;
+	if (m_ignore.contains(m_platform, playlist.name)) return ShareStatus::never_sync;
+	if (name_unsendable(playlist.name)) return ShareStatus::name_too_long;
+	if (playlist.id) {
+		const auto cached = m_cache.find(*playlist.id);
+		if (cached != m_cache.end() && !cached->second.sendable) return ShareStatus::cannot_send;
+	}
+	return ShareStatus::shared;
 }
 
 std::vector<std::string> MainEngine::take_log() {

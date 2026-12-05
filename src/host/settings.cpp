@@ -32,6 +32,7 @@ constexpr GUID guid_keep_order = {0x025b2970, 0xff49, 0x450e, {0x85, 0x68, 0x38,
 constexpr GUID guid_keep_removed = {0xfdd0e15f, 0x690f, 0x40fd, {0x9e, 0x09, 0xef, 0x6a, 0x9e, 0x92, 0xbd, 0x4b}};
 constexpr GUID guid_keep_added = {0x831067f6, 0xdce8, 0x441b, {0xbf, 0x4d, 0x8e, 0xc5, 0x7f, 0x69, 0xbd, 0x1a}};
 constexpr GUID guid_instance_machine = {0x5e0c7a19, 0x2b84, 0x4d6f, {0x9a, 0x31, 0xc8, 0x72, 0x0e, 0x4b, 0xd5, 0x63}};
+constexpr GUID guid_status_symbols = {0xde1b95bf, 0x845b, 0x495b, {0x8b, 0xc7, 0x4d, 0x6f, 0x5b, 0xf2, 0xe1, 0x46}};
 
 cfg_bool cfg_autosave_enabled(guid_autosave_enabled, true);
 cfg_uint cfg_autosave_delay(guid_autosave_delay, kAutosaveDefaultDelayMinutes);
@@ -53,6 +54,7 @@ cfg_bool cfg_keep_removed(guid_keep_removed, true);
 cfg_bool cfg_keep_added(guid_keep_added, true);
 cfg_string cfg_not_wanted(guid_not_wanted, "");
 cfg_string cfg_backed_up_for(guid_backed_up_for, "");
+cfg_bool cfg_status_symbols(guid_status_symbols, false);
 
 advconfig_branch_factory advanced_branch(UNISON_DISPLAY_NAME, guid_advanced_branch, advconfig_branch::guid_branch_tools, 0);
 advconfig_checkbox_factory advanced_verbose_log("Write every sync and save step to the console", guid_verbose_log, guid_advanced_branch, 0, false);
@@ -265,6 +267,14 @@ std::uint16_t discovery_port() {
 
 bool verbose_log() {
 	return advanced_verbose_log.get();
+}
+
+bool status_symbols() {
+	return cfg_status_symbols.get();
+}
+
+void set_status_symbols(bool value) {
+	cfg_status_symbols = value;
 }
 
 }

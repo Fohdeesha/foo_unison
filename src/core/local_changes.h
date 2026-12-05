@@ -45,6 +45,16 @@ struct LocalEdit {
 	bool any() const { return reordered || !removed.empty() || !added.empty(); }
 };
 
+struct ChangeCounts {
+	std::size_t removed = 0;
+	std::size_t added = 0;
+	bool own_order = false;
+
+	bool any() const { return removed > 0 || added > 0 || own_order; }
+};
+
+ChangeCounts count_changes(const LocalChanges& local);
+
 struct LocalRules {
 	bool keep_order = true;
 	bool keep_removed = true;

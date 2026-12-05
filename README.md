@@ -195,6 +195,30 @@ console say when one is waiting.
 The window opens only from the button, never by itself, so it cannot get in the way of a program running full
 screen.
 
+## The Unison Playlist Manager
+
+View > Unison Playlist Manager opens a copy of foobar2000's own Playlist Manager with one more column, **Sync**, that
+says what Unison does with each playlist. It can also be placed in a Default UI layout as an element of the same
+name. Its columns, menus, keys, renaming, moving playlists by dragging, dropping files onto it and the clipboard
+work as in the built-in one; the Sync column is switched on and off with the others by right-clicking the header.
+
+On a follower:
+
+- **synced**: a mirror that is the same as the leader's playlist.
+- **edited**: a mirror holding tracks moved, removed or added on this PC (see the mirror options above).
+- **offline**: a mirror while the leader cannot be reached.
+- **held**: a mirror left as it is: locked by another component, changed again and again after it was put back,
+  named on the never-sync list, or one the leader cannot send.
+- **decision**: a playlist waiting under Decisions.
+- Nothing for this PC's own playlists, "(local)" copies included.
+
+On the leader, **shared** marks the playlists followers receive and **not shared** the others (names on the
+never-sync list, autoplaylists, playlists too large to send). The column is empty while the role is Off.
+
+Hovering over a cell shows the reason, for example "Mirror of ROBOT-PC: 2 removed here, own order". Preferences >
+Tools > Unison > Unison Playlist Manager switches the column to symbols with the same text on hover: ⇄ synced,
+✎ edited, ⏸ offline, ⚠ held, ? decision, ↑ shared, – not shared.
+
 ## The console
 
 Connections, refusals and their reasons, each backup with its folder, and a summary of each round of changes on a

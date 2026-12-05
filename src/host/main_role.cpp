@@ -7,6 +7,7 @@
 #include "host/playlists.h"
 #include "host/runtime.h"
 #include "host/settings.h"
+#include "host/sync_status.h"
 #include "net/server.h"
 
 namespace unison::main_role {
@@ -36,6 +37,7 @@ public:
 	void playlist_content_changed(std::size_t index);
 	void playlists_changed();
 	std::string status() const;
+	ShareStatus share_status(std::size_t index);
 
 private:
 	void pump();
@@ -180,6 +182,7 @@ void Role::run_steps() {
 		const auto manifest = m_engine.manifest();
 		log::detail("playlist list " + std::to_string(manifest->generation) + " holds " + std::to_string(manifest->entries.size()) + " playlists");
 		m_server->offer_manifest(manifest);
+		sync_status::changed();
 	}
 	if (m_engine.manifest() && !m_listening && !m_opening && m_error.empty()) open();
 }
@@ -257,6 +260,10 @@ void Role::on_left(const net::PeerLeft& left) {
 	else log::detail("dropped " + left.address + (left.why.empty() ? std::string() : ": " + left.why));
 }
 
+ShareStatus Role::share_status(std::size_t index) {
+	return m_engine.status_of(m_side.describe(index));
+}
+
 std::string Role::status() const {
 	if (!m_error.empty()) return "Not serving followers: " + m_error + ". Trying again every 30 seconds.";
 	if (!m_listening) return "Starting: reading the playlists.";
@@ -277,10 +284,12 @@ std::string Role::status() const {
 void start() {
 	if (g_role || !runtime::running()) return;
 	g_role = std::make_unique<Role>();
+	sync_status::changed();
 }
 
 void stop() {
 	g_role.reset();
+	sync_status::changed();
 }
 
 bool running() {
@@ -289,6 +298,11 @@ bool running() {
 
 std::string status_text() {
 	return g_role ? g_role->status() : std::string();
+}
+
+std::optional<ShareStatus> share_status(std::size_t index) {
+	if (!g_role) return std::nullopt;
+	return g_role->share_status(index);
 }
 
 }

@@ -140,6 +140,40 @@ std::size_t FollowerEngine::mirror_count() {
 	return mirrors;
 }
 
+bool FollowerEngine::waiting_as_clash(std::size_t index, const LocalPlaylist& playlist) {
+	if (playlist.locked || playlist.autoplaylist) return false;
+	const auto named = [&playlist](const Clash& clash) { return clash.name == playlist.name; };
+	const std::size_t clashes = static_cast<std::size_t>(std::count_if(m_clashes.begin(), m_clashes.end(), named));
+	if (clashes == 0) return false;
+	std::size_t candidates = 0;
+	const std::size_t count = m_host.count();
+	for (std::size_t other = 0; other < count; ++other) {
+		const LocalPlaylist info = m_host.describe(other);
+		if (info.name == playlist.name && !mine(info) && !info.locked && !info.autoplaylist) ++candidates;
+	}
+	if (candidates <= clashes) return true;
+	const ContentHash hash = content_hash(m_platform, m_host.entries(index));
+	return std::any_of(m_clashes.begin(), m_clashes.end(), [&](const Clash& clash) { return named(clash) && clash.local_hash == hash; });
+}
+
+MirrorStatus FollowerEngine::status_of(std::size_t index, const LocalPlaylist& playlist) {
+	if (!mine(playlist)) return waiting_as_clash(index, playlist) ? MirrorStatus::clash : MirrorStatus::own;
+	const Id& id = playlist.tag->playlist_id;
+	if (std::any_of(m_pending_deletions.begin(), m_pending_deletions.end(), [&id](const PendingDeletion& item) { return item.id == id; })) return MirrorStatus::deleted_on_leader;
+	if (playlist.locked) return MirrorStatus::locked;
+	if (std::any_of(m_left_alone.begin(), m_left_alone.end(), [&id](const auto& item) { return item.first == id; })) return MirrorStatus::left_alone;
+	if (ignored(playlist.name)) return MirrorStatus::never_sync;
+	if (!m_connected) return MirrorStatus::offline;
+	if (m_manifest) {
+		const auto entry = std::find_if(m_manifest->entries.begin(), m_manifest->entries.end(), [&id](const ManifestEntry& item) { return item.id == id; });
+		if (entry != m_manifest->entries.end()) {
+			if (entry->flags & kEntryHeld) return MirrorStatus::leader_holds;
+			if (ignored(entry->name)) return MirrorStatus::never_sync;
+		}
+	}
+	return count_changes(playlist.tag->local).any() ? MirrorStatus::edited : MirrorStatus::synced;
+}
+
 void FollowerEngine::note(std::string text) {
 	if (m_log.size() < 200) m_log.push_back(std::move(text));
 }

@@ -21,6 +21,8 @@ struct MainPlaylist {
 	std::optional<Id> id;
 };
 
+enum class ShareStatus { shared, autoplaylist, from_follower, never_sync, name_too_long, cannot_send };
+
 class MainHost {
 public:
 	virtual ~MainHost() = default;
@@ -45,6 +47,7 @@ public:
 	bool take_manifest_changed();
 	bool take_retry_wanted();
 	std::optional<std::vector<Entry>> read(const Id& id);
+	ShareStatus status_of(const MainPlaylist& playlist) const;
 	std::vector<std::string> take_log();
 
 private:

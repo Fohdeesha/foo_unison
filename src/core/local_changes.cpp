@@ -571,4 +571,16 @@ std::vector<Entry> merge_with_leader(std::span<const Entry> current, std::span<c
 	return merge_in_own_order(current, current_keys, leader, leader_keys, kept_in, kept_out, result_keys);
 }
 
+ChangeCounts count_changes(const LocalChanges& local) {
+	ChangeCounts counts;
+	std::size_t stand_ins = 0;
+	for (const KeptOut& item : local.kept_out) {
+		if (item.merged) ++stand_ins;
+		else ++counts.removed;
+	}
+	counts.added = local.kept_in.size() > stand_ins ? local.kept_in.size() - stand_ins : 0;
+	counts.own_order = local.own_order;
+	return counts;
+}
+
 }

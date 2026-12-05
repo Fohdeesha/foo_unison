@@ -9,6 +9,7 @@
 #include "host/roles.h"
 #include "host/runtime.h"
 #include "host/settings.h"
+#include "host/sync_status.h"
 #include "host/version.h"
 #include "net/finder.h"
 
@@ -17,6 +18,7 @@ namespace unison {
 namespace {
 
 constexpr GUID guid_preferences_page = {0x478e4c81, 0x075a, 0x4232, {0x80, 0x8a, 0x20, 0xd3, 0xdb, 0x2f, 0xa4, 0xd7}};
+constexpr GUID guid_manager_page = {0xeed88a59, 0x2b3d, 0x4c39, {0x90, 0x4a, 0x22, 0x23, 0xc9, 0x8b, 0xcd, 0x6b}};
 constexpr UINT_PTR kStatusTimer = 1;
 constexpr UINT kStatusIntervalMs = 2000;
 
@@ -538,6 +540,99 @@ public:
 };
 
 preferences_page_factory_t<Page> page_factory;
+
+class ManagerPageInstance : public preferences_page_instance {
+public:
+	ManagerPageInstance(HWND parent, preferences_page_callback::ptr callback) : m_callback(callback) {
+		m_window = CreateDialogParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_MANAGER_PREFERENCES), parent, &ManagerPageInstance::dialog_proc, reinterpret_cast<LPARAM>(this));
+	}
+
+	~ManagerPageInstance() {
+		if (m_window) DestroyWindow(m_window);
+	}
+
+	t_uint32 get_state() override {
+		t_uint32 result = preferences_state::resettable | preferences_state::dark_mode_supported;
+		if (m_window && symbols_shown() != settings::status_symbols()) result |= preferences_state::changed;
+		return result;
+	}
+
+	fb2k::hwnd_t get_wnd() override {
+		return m_window;
+	}
+
+	void apply() override {
+		if (!m_window) return;
+		settings::set_status_symbols(symbols_shown());
+		settings::keep_now();
+		sync_status::changed();
+		m_callback->on_state_changed();
+	}
+
+	void reset() override {
+		if (!m_window) return;
+		show(false);
+		m_callback->on_state_changed();
+	}
+
+private:
+	static INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
+		try {
+			if (message == WM_INITDIALOG) {
+				SetWindowLongPtrW(window, DWLP_USER, l);
+				auto* self = reinterpret_cast<ManagerPageInstance*>(l);
+				self->m_window = window;
+				self->m_dark.AddDialogWithControls(window);
+				for (const wchar_t* look : {L"Short words", L"Symbols with a tooltip"}) SendDlgItemMessageW(window, IDC_MANAGER_LOOK, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(look));
+				self->show(settings::status_symbols());
+				return FALSE;
+			}
+			auto* self = reinterpret_cast<ManagerPageInstance*>(GetWindowLongPtrW(window, DWLP_USER));
+			if (!self) return FALSE;
+			if (message == WM_COMMAND && LOWORD(w) == IDC_MANAGER_LOOK && HIWORD(w) == CBN_SELCHANGE) {
+				self->m_callback->on_state_changed();
+				return TRUE;
+			}
+			if (message == WM_NCDESTROY) {
+				SetWindowLongPtrW(window, DWLP_USER, 0);
+				self->m_window = nullptr;
+			}
+			return FALSE;
+		} catch (...) {
+			return FALSE;
+		}
+	}
+
+	void show(bool symbols) {
+		SendDlgItemMessageW(m_window, IDC_MANAGER_LOOK, CB_SETCURSEL, symbols ? 1 : 0, 0);
+	}
+
+	bool symbols_shown() const {
+		return SendDlgItemMessageW(m_window, IDC_MANAGER_LOOK, CB_GETCURSEL, 0, 0) == 1;
+	}
+
+	const preferences_page_callback::ptr m_callback;
+	HWND m_window = nullptr;
+	fb2k::CCoreDarkModeHooks m_dark;
+};
+
+class ManagerPage : public preferences_page_v3 {
+public:
+	const char* get_name() override {
+		return "Unison Playlist Manager";
+	}
+	GUID get_guid() override {
+		return guid_manager_page;
+	}
+	GUID get_parent_guid() override {
+		return guid_preferences_page;
+	}
+	preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent, preferences_page_callback::ptr callback) override {
+		return fb2k::service_new<ManagerPageInstance>(parent, callback);
+	}
+};
+
+preferences_page_factory_t<ManagerPage> manager_page_factory;
 
 }
 

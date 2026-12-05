@@ -14,6 +14,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root 'build'
 $logs = Join-Path $build 'logs'
 $sdk = Join-Path $root 'third_party\foobar2000-sdk'
+$wtl = Join-Path $root 'third_party\wtl\Include'
+$uiProps = Join-Path $root 'tools\msbuild\unison.sdk-ui.props'
 $sdkDefine = '/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR'
 $sizeLimit = 1MB
 $Only = @($Only | ForEach-Object { $_ -split '[,+]' } | Where-Object { $_ })
@@ -21,7 +23,7 @@ $Platforms = @($Platforms | ForEach-Object { $_ -split '[,+]' } | Where-Object {
 $allowedImports = @(
     '^shared\.dll$', '^kernel32\.dll$', '^user32\.dll$', '^gdi32\.dll$', '^advapi32\.dll$', '^ole32\.dll$',
     '^oleaut32\.dll$', '^shell32\.dll$', '^shlwapi\.dll$', '^comctl32\.dll$', '^ws2_32\.dll$', '^bcrypt\.dll$',
-    '^iphlpapi\.dll$', '^version\.dll$', '^msvcp140\.dll$', '^vcruntime140\.dll$', '^vcruntime140_1\.dll$',
+    '^iphlpapi\.dll$', '^version\.dll$', '^dwmapi\.dll$', '^uxtheme\.dll$', '^gdiplus\.dll$', '^msimg32\.dll$', '^oleacc\.dll$', '^msvcp140\.dll$', '^vcruntime140\.dll$', '^vcruntime140_1\.dll$',
     '^api-ms-win-crt-[a-z0-9-]+\.dll$'
 )
 
@@ -48,13 +50,15 @@ function Invoke-MSBuild($project, $platform, $logName, $extra) {
 }
 
 function Get-SdkStamp {
-    $folders = @('pfc', 'foobar2000\SDK', 'foobar2000\foobar2000_component_client', 'foobar2000\shared')
+    $folders = @('pfc', 'foobar2000\SDK', 'foobar2000\foobar2000_component_client', 'foobar2000\shared', 'libPPUI', 'foobar2000\helpers')
     $text = New-Object System.Text.StringBuilder
     [void]$text.AppendLine($sdkDefine)
-    foreach ($folder in $folders) {
-        Get-ChildItem (Join-Path $sdk $folder) -File -Recurse | Sort-Object FullName | ForEach-Object {
-            [void]$text.AppendLine(('{0} {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.FullName.Substring($sdk.Length)))
-        }
+    $files = @()
+    foreach ($folder in $folders) { $files += @(Get-ChildItem (Join-Path $sdk $folder) -File -Recurse) }
+    $files += @(Get-ChildItem $wtl -File -Recurse)
+    $files += @(Get-Item $uiProps)
+    foreach ($file in ($files | Sort-Object FullName)) {
+        [void]$text.AppendLine(('{0} {1}' -f (Get-FileHash $file.FullName -Algorithm SHA256).Hash, $file.FullName.Substring($root.Length)))
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes($text.ToString())
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -64,7 +68,7 @@ function Get-SdkStamp {
 function Build-Sdk($platform, $stamp) {
     $out = Join-Path $build "sdk\$platform"
     $stampFile = Join-Path $out 'stamp.txt'
-    $libs = @('pfc.lib', 'foobar2000_SDK.lib', 'foobar2000_component_client.lib')
+    $libs = @('pfc.lib', 'foobar2000_SDK.lib', 'foobar2000_component_client.lib', 'libPPUI.lib', 'foobar2000_sdk_helpers.lib')
     $present = @($libs | Where-Object { Test-Path (Join-Path $out $_) }).Count -eq $libs.Count
     if ($present -and (Test-Path $stampFile) -and ((Get-Content $stampFile -Raw).Trim() -eq $stamp)) {
         Write-Step "SDK libraries for $platform are current"
@@ -74,14 +78,18 @@ function Build-Sdk($platform, $stamp) {
     $projects = @(
         @{ name = 'pfc'; path = 'pfc\pfc.vcxproj' },
         @{ name = 'foobar2000_SDK'; path = 'foobar2000\SDK\foobar2000_SDK.vcxproj' },
-        @{ name = 'foobar2000_component_client'; path = 'foobar2000\foobar2000_component_client\foobar2000_component_client.vcxproj' }
+        @{ name = 'foobar2000_component_client'; path = 'foobar2000\foobar2000_component_client\foobar2000_component_client.vcxproj' },
+        @{ name = 'libPPUI'; path = 'libPPUI\libPPUI.vcxproj'; ui = $true },
+        @{ name = 'foobar2000_sdk_helpers'; path = 'foobar2000\helpers\foobar2000_sdk_helpers.vcxproj'; ui = $true }
     )
     $env:CL = $sdkDefine
     try {
         foreach ($project in $projects) {
             Write-Step "SDK $($project.name) $platform"
             $int = Join-Path $build "obj\sdk\$($project.name)\$platform"
-            $warnings = Invoke-MSBuild (Join-Path $sdk $project.path) $platform "sdk-$($project.name)" @("/p:OutDir=$out/", "/p:IntDir=$int/", "/p:SolutionDir=$sdk/")
+            $extra = @("/p:OutDir=$out/", "/p:IntDir=$int/", "/p:SolutionDir=$sdk/")
+            if ($project.ContainsKey('ui')) { $extra += @("/p:ForceImportAfterCppTargets=$uiProps", "/p:UnisonWtlDir=$wtl\") }
+            $warnings = Invoke-MSBuild (Join-Path $sdk $project.path) $platform "sdk-$($project.name)" $extra
             $script:report += "sdk $($project.name) $platform warnings $warnings"
         }
     } finally {

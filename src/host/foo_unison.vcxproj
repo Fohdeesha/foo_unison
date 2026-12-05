@@ -25,6 +25,7 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <Import Project="..\..\tools\msbuild\unison.props" />
   <Import Project="..\..\tools\msbuild\unison.sdk.props" />
+  <Import Project="..\..\tools\msbuild\unison.ui.props" />
   <PropertyGroup>
     <TargetName>foo_unison</TargetName>
   </PropertyGroup>
@@ -48,6 +49,9 @@
     <ClCompile Include="log.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="main_role.cpp" />
+    <ClCompile Include="manager_panel.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="platform_win.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
@@ -56,6 +60,7 @@
     <ClCompile Include="roles.cpp" />
     <ClCompile Include="runtime.cpp" />
     <ClCompile Include="settings.cpp" />
+    <ClCompile Include="sync_status.cpp" />
     <ClCompile Include="tag_loader.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -72,6 +77,7 @@
     <ClInclude Include="roles.h" />
     <ClInclude Include="runtime.h" />
     <ClInclude Include="settings.h" />
+    <ClInclude Include="sync_status.h" />
     <ClInclude Include="tag_loader.h" />
     <ClInclude Include="version.h" />
   </ItemGroup>

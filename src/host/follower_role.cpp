@@ -9,6 +9,7 @@
 #include "host/roles.h"
 #include "host/runtime.h"
 #include "host/settings.h"
+#include "host/sync_status.h"
 #include "host/tag_loader.h"
 #include "net/client.h"
 #include "net/finder.h"
@@ -48,6 +49,7 @@ public:
 	FollowerEngine& engine() { return m_engine; }
 	void after_decision();
 	unsigned revision() const { return m_revision; }
+	Look look(std::size_t index);
 
 private:
 	enum class Stage { idle, searching, connecting, connected, waiting };
@@ -67,6 +69,7 @@ private:
 	void begin();
 	void after_engine();
 	void save_not_wanted();
+	void bump();
 
 	playlists::FollowerSide m_side;
 	FollowerEngine m_engine;
@@ -176,7 +179,7 @@ void Role::begin() {
 	m_watcher = std::make_unique<Watcher>();
 	m_side.on_backup_finished([alive = m_alive] { return alive->load(); }, [alive = m_alive, this] {
 		if (!alive->load()) return;
-		++m_revision;
+		bump();
 		pump();
 	});
 	const std::string key = backup_key(m_follow);
@@ -248,7 +251,7 @@ void Role::on_established(const Id& id, const std::string& name) {
 	if (adopted) configure_engine(m_engine.not_wanted());
 	log::line("connected to the leader \"" + name + "\" at " + m_trying);
 	m_engine.connected();
-	++m_revision;
+	bump();
 	pump();
 }
 
@@ -263,7 +266,7 @@ void Role::on_ended(const net::ClientEnded& ended) {
 	const bool final_answer = reason == CloseReason::refused_key || reason == CloseReason::main_failed_key_check || reason == CloseReason::refused_version || reason == CloseReason::version_mismatch || reason == CloseReason::refused_full || reason == CloseReason::refused_not_serving;
 	if (!was_connected && problem != m_problem && final_answer) log::line("the leader at " + m_trying + " did not accept this PC: " + problem);
 	m_problem = problem;
-	++m_revision;
+	bump();
 	pump();
 	if (final_answer) {
 		m_slow_retry = true;
@@ -299,7 +302,7 @@ void Role::on_found(const std::vector<net::FoundMain>& found, const std::string&
 	}
 	if (!error.empty()) m_problem = error;
 	else if (m_problem.empty()) m_problem = "the leader was not found on the network";
-	++m_revision;
+	bump();
 	wait_and_retry(next_backoff());
 }
 
@@ -376,7 +379,7 @@ void Role::after_engine() {
 	if (m_engine.take_first_backup_written()) {
 		settings::set_backed_up_for(backup_key(m_follow));
 		settings::keep_now();
-		++m_revision;
+		bump();
 	}
 	for (const std::string& line : m_engine.take_log()) log::line(line);
 	const SyncCounts counts = m_engine.take_counts();
@@ -413,8 +416,22 @@ void Role::after_engine() {
 			log::line("changes from the leader: " + parts);
 			m_counts = SyncCounts();
 		}
-		++m_revision;
+		bump();
 	}
+}
+
+void Role::bump() {
+	++m_revision;
+	sync_status::changed();
+}
+
+Look Role::look(std::size_t index) {
+	const LocalPlaylist info = m_side.describe(index);
+	Look result;
+	result.status = m_engine.status_of(index, info);
+	if (info.tag) result.changes = count_changes(info.tag->local);
+	result.leader = m_follow.main_name.empty() ? m_follow.address : m_follow.main_name;
+	return result;
 }
 
 void Role::save_not_wanted() {
@@ -422,12 +439,12 @@ void Role::save_not_wanted() {
 	for (const NotWanted& item : m_engine.not_wanted()) items.push_back(settings::NotWantedItem{item.id, item.name});
 	settings::set_not_wanted(items);
 	settings::keep_now();
-	++m_revision;
+	bump();
 }
 
 void Role::after_decision() {
 	if (m_engine.take_not_wanted_changed()) save_not_wanted();
-	++m_revision;
+	bump();
 	pump();
 }
 
@@ -489,12 +506,14 @@ void start() {
 	if (g_role || !runtime::running()) return;
 	tag_loader::start();
 	g_role = std::make_unique<Role>();
+	sync_status::changed();
 }
 
 void stop() {
 	decisions::close();
 	g_role.reset();
 	tag_loader::stop();
+	sync_status::changed();
 }
 
 bool running() {
@@ -585,6 +604,11 @@ void mirror_again(const Id& id) {
 
 unsigned decisions_revision() {
 	return g_role ? g_role->revision() : 0;
+}
+
+std::optional<Look> look(std::size_t index) {
+	if (!g_role) return std::nullopt;
+	return g_role->look(index);
 }
 
 }

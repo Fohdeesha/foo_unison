@@ -2,10 +2,17 @@
 
 #include "core/follower_engine.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace unison::follower_role {
+
+struct Look {
+	MirrorStatus status = MirrorStatus::own;
+	ChangeCounts changes;
+	std::string leader;
+};
 
 void start();
 void stop();
@@ -22,5 +29,6 @@ void resolve_clash(const Id& id, ClashChoice choice);
 void resolve_deletions(bool delete_them, const std::vector<Id>& shown);
 void mirror_again(const Id& id);
 unsigned decisions_revision();
+std::optional<Look> look(std::size_t index);
 
 }

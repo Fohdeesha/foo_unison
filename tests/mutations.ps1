@@ -1120,6 +1120,78 @@ $cases = @(
         find = 'if (edit.added.size() > edit.cancels && !rules.keep_added) return false;'
         replace = 'if (edit.added.size() > 0 * edit.cancels && !rules.keep_added) return false;'
         filter = 'an_undo_needs_no_adding_option'
+    },
+    @{
+        suite = 'core'
+        name = 'the status counts a stand-in as no change'
+        file = 'src\core\local_changes.cpp'
+        find = 'if (item.merged) ++stand_ins;'
+        replace = 'if (item.merged) ++counts.removed;'
+        filter = 'status_counts_only_the_changes_a_person_made'
+    },
+    @{
+        suite = 'core'
+        name = 'the status marks only the playlist a decision is about'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (candidates <= clashes) return true;'
+        replace = 'return true;'
+        filter = 'status_marks_only_the_playlist_a_decision_is_about'
+    },
+    @{
+        suite = 'core'
+        name = 'the status shows a locked mirror as held'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (playlist.locked) return MirrorStatus::locked;'
+        replace = ''
+        filter = 'status_follows_a_mirror_through_its_states'
+    },
+    @{
+        suite = 'core'
+        name = 'the status shows mirrors offline'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (!m_connected) return MirrorStatus::offline;'
+        replace = ''
+        filter = 'status_follows_a_mirror_through_its_states'
+    },
+    @{
+        suite = 'core'
+        name = 'the status shows mirrors waiting to be deleted'
+        file = 'src\core\follower_engine.cpp'
+        find = 'return item.id == id; })) return MirrorStatus::deleted_on_leader;'
+        replace = 'return item.id == id; })) {}'
+        filter = 'status_shows_mirrors_waiting_to_be_deleted'
+    },
+    @{
+        suite = 'core'
+        name = 'the status shows a mirror left alone'
+        file = 'src\core\follower_engine.cpp'
+        find = 'return item.first == id; })) return MirrorStatus::left_alone;'
+        replace = 'return item.first == id; })) {}'
+        filter = 'status_shows_a_mirror_left_alone_after_repeated_copies'
+    },
+    @{
+        suite = 'core'
+        name = 'the status shows a mirror the leader cannot send'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (entry->flags & kEntryHeld) return MirrorStatus::leader_holds;'
+        replace = ''
+        filter = 'status_on_the_leader_says_what_is_shared_and_why_not'
+    },
+    @{
+        suite = 'core'
+        name = 'the leader status shows a playlist it cannot send'
+        file = 'src\core\main_engine.cpp'
+        find = 'if (cached != m_cache.end() && !cached->second.sendable) return ShareStatus::cannot_send;'
+        replace = ''
+        filter = 'status_on_the_leader_says_what_is_shared_and_why_not'
+    },
+    @{
+        suite = 'core'
+        name = 'the leader status shows the never-sync list'
+        file = 'src\core\main_engine.cpp'
+        find = 'if (m_ignore.contains(m_platform, playlist.name)) return ShareStatus::never_sync;'
+        replace = ''
+        filter = 'status_on_the_leader_says_what_is_shared_and_why_not'
     }
 )
 

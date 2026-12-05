@@ -50,6 +50,7 @@
     <ClCompile Include="mirror_tests.cpp" />
     <ClCompile Include="platform_tests.cpp" />
     <ClCompile Include="session_tests.cpp" />
+    <ClCompile Include="status_tests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="fakes.h" />

@@ -798,6 +798,21 @@ std::map<std::string, Handler> make_handlers() {
 		autoplaylist_manager::get()->add_client_simple(arg(args, 1).c_str(), "", playlist_arg(args, 0), 0);
 	};
 
+	handlers["elements"] = [](const Args&, std::string& out) {
+		for (auto element : ui_element::enumerate()) {
+			pfc::string8 name;
+			element->get_name(name);
+			out += std::string("E\t") + pfc::print_guid(element->get_guid()).get_ptr() + "\t" + name.get_ptr() + "\n";
+		}
+	};
+
+	handlers["copyelement"] = [](const Args& args, std::string& out) {
+		ui_element::ptr element;
+		if (!service_by_guid(element, guid_arg(args, 0))) throw std::runtime_error("no such ui element");
+		ui_element_common_methods::get()->copy(element->get_default_configuration());
+		out += "copied\n";
+	};
+
 	handlers["preferences"] = [](const Args& args, std::string&) {
 		const GUID page = guid_arg(args, 0);
 		fb2k::inMainThread([page] {
