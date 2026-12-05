@@ -133,7 +133,9 @@ is back.
 
 A follower saves playlists to files before it changes anything that could be missed later:
 
-- every playlist it has, when it becomes a follower or is set to follow another leader, before anything is synced;
+- every playlist it has, when it becomes a follower or is set to follow another leader, before anything is synced
+  (for a leader given by its address, once it has been reached: an address where nothing answers, or the same
+  leader at another address, makes no new backup);
 - its own playlists that are about to become mirrors (one of the same name with the same tracks, an empty one, or
   one you chose **Replace mine** for);
 - mirrors it is about to delete because the leader deleted them;

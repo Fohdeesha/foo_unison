@@ -89,6 +89,7 @@ private:
 	bool m_step_posted = false;
 	bool m_in_step = false;
 	bool m_slow_retry = false;
+	bool m_backup_at_connect = false;
 	SYSTEMTIME m_last_change = {};
 	bool m_changed_once = false;
 	unsigned m_revision = 0;
@@ -210,7 +211,11 @@ void Role::begin() {
 		pump();
 	});
 	const std::string key = backup_key(m_follow);
-	if (!key.empty() && settings::backed_up_for() != key) m_engine.require_first_backup();
+	const std::string backed_up = settings::backed_up_for();
+	if (!key.empty() && backed_up != key) {
+		if (m_follow.main_id.is_zero() && !backed_up.empty()) m_backup_at_connect = true;
+		else m_engine.require_first_backup();
+	}
 	m_engine.verify_all();
 	pump();
 	attempt();
@@ -323,6 +328,10 @@ void Role::on_established(const Id& id, const std::string& name) {
 		if (!key_before.empty() && settings::backed_up_for() == key_before) settings::set_backed_up_for(backup_key(m_follow));
 		settings::keep_now();
 		roles::followed_main_learned();
+	}
+	if (m_backup_at_connect) {
+		m_backup_at_connect = false;
+		if (settings::backed_up_for() != backup_key(m_follow)) m_engine.require_first_backup();
 	}
 	if (adopted) configure_engine(m_engine.not_wanted());
 	log::line("connected to the leader \"" + name + "\" at " + m_trying);
@@ -578,8 +587,8 @@ std::string Role::status() const {
 		}
 		break;
 	}
-	case Stage::resolving: text = "Looking up " + m_trying + "."; break;
-	case Stage::connecting: text = "Connecting to " + m_trying + "."; break;
+	case Stage::resolving: text = "Looking up " + m_trying + "." + (m_problem.empty() ? std::string() : " The last try: " + m_problem + "."); break;
+	case Stage::connecting: text = "Connecting to " + m_trying + "." + (m_problem.empty() ? std::string() : " The last try: " + m_problem + "."); break;
 	case Stage::searching: text = "Looking for " + name + " on the network."; break;
 	case Stage::waiting: text = "Not connected to " + name + ": " + m_problem + (m_problem == net::kNoAnswer ? " (if that PC is on, its firewall may be blocking foobar2000)" : "") + ". " + (m_slow_retry ? "Trying again every 30 seconds." : "Trying again shortly."); break;
 	}

@@ -11,8 +11,8 @@ Import-Module (Join-Path $PSScriptRoot 'Rig.psm1') -Force
 Start-RigRun $Out
 
 $base = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$queue = Join-Path $base 'queue'
-New-Item -ItemType Directory -Force $queue | Out-Null
+$agentQueue = Join-Path $base 'queue'
+New-Item -ItemType Directory -Force $agentQueue | Out-Null
 $profileDir = Join-Path $env:APPDATA 'foobar2000'
 $rig = [pscustomobject]@{
     Name = 'installed'
@@ -31,31 +31,41 @@ Add-Type -MemberDefinition $code -Name IdleProbe -Namespace UnisonTwoPc
 function Get-IdleSeconds { return [UnisonTwoPc.IdleProbe]::Seconds() }
 
 Write-Rig ("agent started as {0}, session {1}, process {2}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name, (Get-Process -Id $PID).SessionId, $PID)
-[IO.File]::WriteAllText((Join-Path $queue 'agent.ready'), "$PID")
+[IO.File]::WriteAllText((Join-Path $agentQueue 'agent.ready'), "$PID")
 
 for (;;) {
-    if (Test-Path (Join-Path $queue 'quit')) { break }
-    $steps = @(Get-ChildItem $queue -Filter '*.ps1' | Sort-Object Name)
-    if ($steps.Count -eq 0) {
+    if (Test-Path (Join-Path $agentQueue 'quit')) { break }
+    $agentFiles = @(Get-ChildItem $agentQueue -Filter '*.ps1' | Sort-Object Name)
+    if ($agentFiles.Count -eq 0) {
         Start-Sleep -Milliseconds 200
         continue
     }
-    foreach ($step in $steps) {
-        $answer = Join-Path $queue ($step.BaseName + '.txt')
-        $partial = $answer + '.new'
-        Write-Rig "step $($step.Name)"
-        $text = ''
-        $watch = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($agentFile in $agentFiles) {
+        $agentPath = $agentFile.FullName
+        $agentName = $agentFile.Name
+        $agentAnswer = Join-Path $agentQueue ($agentFile.BaseName + '.txt')
+        Write-Rig "step $agentName"
+        $agentText = ''
+        $agentClock = [Diagnostics.Stopwatch]::StartNew()
         try {
-            $text = (. $step.FullName 2>&1 | Out-String -Width 400)
+            $agentText = (. $agentPath 2>&1 | Out-String -Width 400)
         } catch {
-            $text = "ERROR: $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)`r`n$($_.ScriptStackTrace)"
+            $agentText = "ERROR: $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)`r`n$($_.ScriptStackTrace)"
         }
-        $text += "`r`n[step took {0:N1} s]" -f $watch.Elapsed.TotalSeconds
-        Remove-Item $step.FullName -Force -ErrorAction SilentlyContinue
-        [IO.File]::WriteAllText($partial, $text, (New-Object Text.UTF8Encoding $false))
-        Move-Item $partial $answer -Force
+        $agentText += "`r`n[step took {0:N1} s]" -f $agentClock.Elapsed.TotalSeconds
+        Remove-Item $agentPath -Force -ErrorAction SilentlyContinue
+        [IO.File]::WriteAllText($agentAnswer + '.new', $agentText, (New-Object Text.UTF8Encoding $false))
+        for ($agentTry = 1; ; $agentTry++) {
+            try {
+                Move-Item ($agentAnswer + '.new') $agentAnswer -Force -ErrorAction Stop
+                break
+            } catch {
+                Write-Rig "answer of $agentName not moved yet (attempt $agentTry): $($_.Exception.Message)"
+                if ($agentTry -ge 100) { break }
+                Start-Sleep -Milliseconds 200
+            }
+        }
     }
 }
-Remove-Item (Join-Path $queue 'agent.ready') -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $agentQueue 'agent.ready') -Force -ErrorAction SilentlyContinue
 Write-Rig 'agent stopped'

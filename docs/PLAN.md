@@ -587,7 +587,13 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
 
 - **When**: every playlist, when the follower role starts with a leader (id, or address while the id is not known)
   other than the one the last such backup was made for; that record is cleared whenever the role is not Follower,
-  so switching to Follower always saves. Before playlists of this PC become mirrors (same name and content, empty,
+  so switching to Follower always saves. When a follower that has made that backup is given only an address
+  (no leader id yet), the backup waits until it reaches a leader there and learns its id, and is skipped when that
+  is the leader it was made for: a mistyped address, one where nothing answers, or the same leader at another
+  address makes no backup (two-PC test 2026-12-05: five full backups in a minute from typing addresses). Until
+  then no playlist is replaced, taken over or deleted, since nothing has come from a leader; the check of 8.4 may
+  set a mirror edited here aside as a copy, which only adds, and the earlier backup still holds everything as it
+  was when following began. Before playlists of this PC become mirrors (same name and content, empty,
   or Replace mine), those playlists. Before mirrors are deleted because the leader deleted them (with or without
   the question of 8.7), those mirrors.
 - **Order**: the playlists are read on the main thread (names and track handles), written one backup at a time
@@ -907,6 +913,14 @@ build VM as the leader, if the firewall is on there; otherwise that prompt stays
 As run (`tools/lan.ps1`): the VM as leader with its firewall off, on and blocking (prompt unanswered), and on
 with foobar2000 allowed; and the second PC as leader with the VM following (`-Reverse`). The followers are
 1.6.20 and 2.26.3 x64 each time.
+
+Between the studio PC and robot-pc (`tools/twopc.ps1`, the agent `tests/rigs/twopc-agent.ps1` in each desktop
+session): `tests/twopc/plib.ps1` sets up portable foobar2000s in `C:\work\foo_unison-twopc\port` and the steps there
+(`s*` on the studio PC, `r*` on robot-pc, sent in order with `twopc.ps1 -Action step -Path`) run the campaign of
+2026-12-05: a leader with a PC's real playlists, followers that find it by name, one edit read once for several
+followers, an edit storm, the network key both ways, mirrors deleted while not following, killed followers and a
+killed leader, a second leader, the page kept from an old page (against 0.6.0), an upgrade from 0.6.0, typed
+addresses, and idle time. `wait-sig.ps1` takes the leader's signature in place of `__WANT__`.
 
 ### 15.4 Walk
 

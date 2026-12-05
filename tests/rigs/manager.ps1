@@ -988,7 +988,7 @@ try {
                     if ($at -lt 0) { return }
                     $text = $_.Substring($at + $prefix.Length)
                     $text = $text -replace 'Unison Playlist Manager', 'Playlist Manager'
-                    if ($text -match '\bSync\b') { return }
+                    if ($text -match '\bSync\b' -or $text -like ' child: *') { return }
                     $text = $text -replace 'rect=\S+', 'rect=*' -replace '\b0x[0-9A-Fa-f]+\b', '#' -replace '\b[0-9A-F]{5,}\b', '#' -replace '\d+(\.\d+)? ms\b', '* ms' -replace 'at -?\d+,-?\d+,-?\d+,-?\d+', 'at *'
                     $text
                 })

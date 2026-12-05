@@ -309,6 +309,18 @@ try {
     Show-Snapshot $b 'after A came back as leader'
     Assert-Rig ((Find-Backups $b 'before following').Count -eq 1) 'B made no second backup of everything: it never stopped following A'
 
+    Write-Rig '---- B is given an address where nothing listens, then the address of A again'
+    Set-Role $b 2 0 '127.0.0.1:1'
+    Start-Sleep -Seconds 5
+    Note "B with an address where nothing listens: '$(Get-Status $b)'"
+    Assert-Rig (Close-UnisonPage $b) 'B: the page closes'
+    Assert-Rig ((Find-Backups $b 'before following').Count -eq 1) 'B made no backup for an address it never reached'
+    Set-Role $b 2 0 "127.0.0.1:$portA"
+    Assert-Rig (Wait-Until { (Get-Status $b) -like 'Connected to *' } 30) "B follows A again: '$(Get-Status $b)'"
+    Assert-Rig (Close-UnisonPage $b) 'B: the page closes'
+    Start-Sleep -Seconds 3
+    Assert-Rig ((Find-Backups $b 'before following').Count -eq 1) 'B made no backup when it reached the leader it had followed before'
+
     Write-Rig '---- A follows C again; then C deletes all its playlists'
     Set-Role $a 2 0 "127.0.0.1:$portC"
     Assert-Rig (Wait-Until { (Get-Status $a) -like 'Connected to *' } 30) "A follows C again: '$(Get-Status $a)'"
