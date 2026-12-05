@@ -215,9 +215,7 @@ On a follower:
 On the leader, **shared** marks the playlists followers receive and **not shared** the others (names on the
 never-sync list, autoplaylists, playlists too large to send). The column is empty while the role is Off.
 
-Hovering over a cell shows the reason, for example "Mirror of ROBOT-PC: 2 removed here, own order". Preferences >
-Tools > Unison > Unison Playlist Manager switches the column to symbols with the same text on hover: ⇄ synced,
-✎ edited, ⏸ offline, ⚠ held, ? decision, ↑ shared, – not shared.
+Hovering over a cell shows the reason, for example "Mirror of ROBOT-PC: 2 removed here, own order".
 
 ## The console
 

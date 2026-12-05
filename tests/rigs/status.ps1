@@ -15,8 +15,6 @@ $idPort = 1103
 $idStatus = 1106
 $idMain = 1109
 $idAddress = 1112
-$idLook = 1401
-$managerPage = 'EED88A59-2B3D-4C39-904A-2223C98BCD6B'
 $panelTitle = 'Unison Playlist Manager'
 $cache = Join-Path $root 'cache'
 $bin = Join-Path $root 'build\bin'
@@ -235,24 +233,6 @@ function Show-Tooltip([string]$label, $rig, $window, [string]$name, [string]$sho
     return $text
 }
 
-function Set-Look($rig, [int]$choice) {
-    [void](Invoke-Driver $rig 'preferences' @($managerPage))
-    $id = [uint32]$rig.Process.Id
-    $open = Wait-RigUntil { [RigWindows]::FindControl($id, 'Preferences', $idLook) -ne [IntPtr]::Zero } 10
-    if (-not $open) { return $false }
-    $done = (Set-PageChoice $rig $idLook $choice) -and (Push-RigApply $rig)
-    [void](Invoke-RigButton $rig 'Preferences' 'Cancel')
-    [void](Wait-RigUntil { [RigWindows]::FindWindow($id, 'Preferences') -eq [IntPtr]::Zero } 5)
-    return $done
-}
-
-$symbolSynced = [string][char]0x21C4
-$symbolEdited = [string][char]0x270E
-$symbolHeld = [string][char]0x26A0
-$symbolOffline = [string][char]0x23F8
-$symbolShared = [string][char]0x2191
-$symbolNotShared = [string][char]0x2013
-
 $all = @()
 try {
     $leader = New-Instance 'status-leader-2.26.3-x64' 'foobar2000-x64_v2.26.3.exe' 'x64'
@@ -286,12 +266,8 @@ try {
     [void](Test-Column 'leader' 'as Leader' $panel @{ Rock = 'shared'; Jazz = 'shared'; Blues = 'shared'; Pop = 'shared'; Selection = 'not shared'; Smart = 'not shared' })
     [void](Show-Tooltip 'leader' $leader $panel 'Selection' 'leader-1-tooltip-selection')
     [void](Show-Tooltip 'leader' $leader $panel 'Smart' 'leader-2-tooltip-smart')
-    Assert-Rig (Set-Look $leader 1) 'leader: symbols chosen on the Unison Playlist Manager page'
-    [void](Test-Column 'leader' 'with symbols' $panel @{ Rock = $symbolShared; Selection = $symbolNotShared; Smart = $symbolNotShared })
     [void][StatusProbe]::Front($panel)
-    Save-Screen 'leader-3-symbols'
-    Assert-Rig (Set-Look $leader 0) 'leader: words chosen again'
-    [void](Test-Column 'leader' 'with words again' $panel @{ Rock = 'shared'; Smart = 'not shared' })
+    Save-Screen 'leader-3-column'
     Close-Panel $leader
 
     foreach ($follower in $followers) {
@@ -323,17 +299,8 @@ try {
         [void](Show-Tooltip $label $follower $panel 'Pop' "$label-4-tooltip-pop")
         [void](Show-Tooltip $label $follower $panel 'Blues' "$label-5-tooltip-blues")
 
-        Write-Rig "---- $label, symbols"
-        Assert-Rig (Set-Look $follower 1) "${label}: symbols chosen"
-        [void](Test-Column $label 'with symbols' $panel @{ Mine = ''; Pop = '?'; Rock = $symbolEdited; Jazz = $symbolHeld; Blues = $symbolSynced })
-        [void][StatusProbe]::Front($panel)
-        Save-Screen "$label-6-symbols"
-        $text = Show-Tooltip $label $follower $panel 'Rock' "$label-7-tooltip-rock-symbol"
-        Assert-Rig ($text -like '*1 removed here*') "${label}: the symbol has the same tooltip ('$text')"
         [void](Invoke-Driver $follower 'probeunlock' @("$jazz"))
-        [void](Test-Column $label 'after Jazz was unlocked' $panel @{ Jazz = $symbolSynced })
-        Assert-Rig (Set-Look $follower 0) "${label}: words chosen again"
-        [void](Test-Column $label 'with words again' $panel @{ Jazz = 'synced'; Rock = 'edited' })
+        [void](Test-Column $label 'after Jazz was unlocked' $panel @{ Jazz = 'synced'; Rock = 'edited' })
         Close-Panel $follower
     }
 
@@ -348,11 +315,6 @@ try {
         Save-Screen "$label-8-offline"
         $text = Show-Tooltip $label $follower $panel 'Rock' "$label-9-tooltip-offline"
         Assert-Rig ($text -like '*cannot be reached*1 removed here*') "${label}: the offline tooltip keeps the change count ('$text')"
-        Assert-Rig (Set-Look $follower 1) "${label}: symbols chosen while offline"
-        [void](Test-Column $label 'offline with symbols' $panel @{ Mine = ''; Pop = '?'; Rock = $symbolOffline; Blues = $symbolOffline })
-        [void][StatusProbe]::Front($panel)
-        Save-Screen "$label-10-offline-symbols"
-        Assert-Rig (Set-Look $follower 0) "${label}: words chosen again while offline"
         Close-Panel $follower
     }
 

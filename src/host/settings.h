@@ -60,7 +60,5 @@ void keep_now();
 std::string computer_name();
 std::uint16_t discovery_port();
 bool verbose_log();
-bool status_symbols();
-void set_status_symbols(bool value);
 
 }

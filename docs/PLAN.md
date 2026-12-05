@@ -932,8 +932,8 @@ item says what it answered and what is still open.
 Jon, 2026-12-04: the component brings "its own version of the built in playlist manager, but with a column for sync
 status", with "feature parity exactly with the default playlist manager", because every mark that shows in
 foobar2000's own playlist lists would mean renaming playlists. No playlist is ever renamed to show a state. His
-answers: the status column shows short words by default, or a symbol with a tooltip, chosen in the settings; it
-says something on the leader and on followers; it comes as a Default UI element and as a window opened from
+answers: the status column shows short words (first: words by default or symbols as a setting; 2026-12-05, after
+seeing ⏸ drawn as an emoji: "No emojis actually words only"); it says something on the leader and on followers; it comes as a Default UI element and as a window opened from
 View > Unison Playlist Manager; its name is "Unison Playlist Manager"; it is built on libPPUI's `CListControl`
 (ATL on the build VM, WTL under `third_party/wtl`).
 
@@ -1002,26 +1002,24 @@ rounded.
 
 A fifth column, "Sync", after the built-in ones and switched on and off in the same Columns menu (on by default).
 What it says comes from the role's own state, read on the main thread; the panel never changes a mirror itself.
-Jon's choice, 2026-12-04: short words by default, or a symbol with the same sentence as a tooltip.
+Words only (Jon, 2026-12-05); there is no setting for the column's look.
 
-| Where | State | Word | Symbol |
-|---|---|---|---|
-| Follower | a mirror that is an exact copy of the leader's playlist | synced | ⇄ |
-| Follower | a mirror holding moves, removals or additions made here | edited | ✎ |
-| Follower | a mirror while the leader cannot be reached | offline | ⏸ |
-| Follower | a mirror left as it is: locked by another component, given up after 3 copies in 10 minutes, on the never-sync list, or one the leader cannot send | held | ⚠ |
-| Follower | a playlist of its own named like a leader's playlist, or a mirror the leader deleted, waiting under Decisions | decision | ? |
-| Follower | a playlist of its own, including "(local)" copies | (blank) | (blank) |
-| Leader | a playlist followers receive | shared | ↑ |
-| Leader | a playlist on the never-sync list, an autoplaylist, or one too large to send | not shared | – |
-| Off | every playlist | (blank) | (blank) |
+| Where | State | Word |
+|---|---|---|
+| Follower | a mirror that is an exact copy of the leader's playlist | synced |
+| Follower | a mirror holding moves, removals or additions made here | edited |
+| Follower | a mirror while the leader cannot be reached | offline |
+| Follower | a mirror left as it is: locked by another component, given up after 3 copies in 10 minutes, on the never-sync list, or one the leader cannot send | held |
+| Follower | a playlist of its own named like a leader's playlist, or a mirror the leader deleted, waiting under Decisions | decision |
+| Follower | a playlist of its own, including "(local)" copies | (blank) |
+| Leader | a playlist followers receive | shared |
+| Leader | a playlist on the never-sync list, an autoplaylist, or one too large to send | not shared |
+| Off | every playlist | (blank) |
 
-The tooltip is a sentence with the detail, for example "Mirror of ROBOT-PC: 2 removed here, own order"; it shows
-over the cell with words and with symbols alike, since "not shared" needs its reason. Where two playlists of
-one's own share a name and only one is the subject of a decision, the one whose tracks the decision holds is
-marked. The look is chosen on its own page, Preferences > Tools > Unison > Unison Playlist Manager: the main page
-already fills 1.6.20's preferences window, which cannot grow. The roles count every change of their state; the
-panel checks the count every 400 ms and redraws when it moved. Each state is worked out in `src/core` (the
+The tooltip over the cell is a sentence with the detail, for example "Mirror of ROBOT-PC: 2 removed here, own
+order"; the leader's "not shared" says why. Where two playlists of one's own share a name and only one is the
+subject of a decision, the one whose tracks the decision holds is marked. The roles count every change of their
+state; the panel checks the count every 400 ms and redraws when it moved. Each state is worked out in `src/core` (the
 follower and leader engines answer it per playlist) and tested there.
 
 ### 20.3 Built how

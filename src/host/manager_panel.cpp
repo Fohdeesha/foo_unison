@@ -447,8 +447,7 @@ private:
 			return out;
 		}
 		case kSync: {
-			const auto status = unison::sync_status::describe(item);
-			return unison::sync_status::symbols() ? status.symbol.c_str() : status.word.c_str();
+			return unison::sync_status::describe(item).word.c_str();
 		}
 		default:
 			return "";
