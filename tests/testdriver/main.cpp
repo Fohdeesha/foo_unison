@@ -988,6 +988,8 @@ std::string run_command(const std::string& text) {
 		found->second(args, body);
 	} catch (const std::exception& error) {
 		return std::string("error\t") + error.what() + "\n";
+	} catch (...) {
+		return "error\tan exception that is not a std::exception\n";
 	}
 	return "ok\t" + milliseconds(now_ms() - start) + "\n" + body;
 }

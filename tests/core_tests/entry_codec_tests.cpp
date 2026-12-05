@@ -237,3 +237,22 @@ TEST(entry_codec_damaged_streams_never_break_the_decoder) {
 		CHECK(out.size() <= 40);
 	}
 }
+
+TEST(entry_codec_refuses_paths_that_grow_far_beyond_what_was_received) {
+	Bytes data = raw_entry(0, std::string(kMaxPathBytes, 'x'), 0);
+	const std::uint32_t count = 2000;
+	for (std::uint32_t i = 1; i < count; ++i) {
+		const Bytes next = raw_entry(kMaxPathBytes, "", 0);
+		data.insert(data.end(), next.begin(), next.end());
+	}
+	std::vector<Entry> out;
+	CHECK(!decodes(data, count, out));
+	CHECK(out.size() < count);
+	const std::vector<Entry> huge(count, Entry{std::string(kMaxPathBytes, 'x'), 0});
+	CHECK(!can_send(huge));
+	const std::vector<Entry> same(20000, Entry{"file://D:\\Music\\" + std::string(250, 'a') + ".flac", 0});
+	CHECK(can_send(same));
+	std::vector<Entry> back;
+	CHECK(decodes(encode_all(same), 20000, back));
+	CHECK(back == same);
+}

@@ -13,6 +13,7 @@
 #include "host/tag_loader.h"
 #include "net/client.h"
 #include "net/finder.h"
+#include "net/resolver.h"
 
 namespace unison::follower_role {
 
@@ -52,11 +53,12 @@ public:
 	Look look(std::size_t index);
 
 private:
-	enum class Stage { idle, searching, connecting, connected, waiting };
+	enum class Stage { idle, searching, resolving, connecting, connected, waiting };
 
 	void configure_engine(std::vector<NotWanted> not_wanted);
 	void attempt();
 	void connect_to(const sockaddr_in& address, const std::string& text);
+	void on_resolved(const std::optional<sockaddr_in>& address, const std::string& error);
 	void on_established(const Id& id, const std::string& name);
 	void on_ended(const net::ClientEnded& ended);
 	void look_for_main();
@@ -77,6 +79,7 @@ private:
 	net::Alive m_alive = net::make_alive();
 	std::unique_ptr<net::Client> m_client;
 	std::unique_ptr<net::Finder> m_finder;
+	std::unique_ptr<net::Resolver> m_resolver;
 	std::unique_ptr<Watcher> m_watcher;
 	Stage m_stage = Stage::idle;
 	std::string m_trying;
@@ -154,8 +157,31 @@ void Role::begin() {
 	const settings::Sync sync = settings::sync();
 	m_follow = settings::follow();
 	std::vector<NotWanted> not_wanted;
-	for (const settings::NotWantedItem& item : settings::not_wanted()) not_wanted.push_back(NotWanted{item.id, item.name, item.main_id});
+	bool claimed = false;
+	for (const settings::NotWantedItem& item : settings::not_wanted()) {
+		NotWanted entry{item.id, item.name, item.main_id};
+		if (entry.main_id.is_zero() && !m_follow.main_id.is_zero()) {
+			entry.main_id = m_follow.main_id;
+			claimed = true;
+		}
+		not_wanted.push_back(std::move(entry));
+	}
+	MirrorsAtStop away;
+	for (const settings::NotWantedItem& item : settings::mirrors_at_stop()) {
+		away.main_id = item.main_id;
+		away.mirrors.push_back(NotWanted{item.id, item.name, item.main_id});
+	}
+	settings::set_mirrors_at_stop({});
+	std::vector<NotWanted> gone;
+	if (!m_follow.deleted_mirrors_return) gone = gone_while_away(away, m_side, m_follow.main_id, not_wanted);
+	not_wanted.insert(not_wanted.end(), gone.begin(), gone.end());
 	configure_engine(std::move(not_wanted));
+	if (!gone.empty()) {
+		log::line(std::to_string(gone.size()) + (gone.size() == 1 ? " mirror was" : " mirrors were") + " deleted here while this PC was not following; " + (gone.size() == 1 ? "it stays" : "they stay") + " gone and " + (gone.size() == 1 ? "is" : "are") + " listed under Decisions");
+		save_not_wanted();
+	} else if (claimed) {
+		save_not_wanted();
+	}
 	net::ClientConfig config;
 	config.identity = Identity{settings::instance_id(), sync.name, sync.key};
 	net::ClientEvents events;
@@ -176,6 +202,7 @@ void Role::begin() {
 	events.ended = [this](net::ClientEnded ended) { on_ended(ended); };
 	m_client = std::make_unique<net::Client>(runtime::reactor(), windows_platform(), std::move(config), std::move(events));
 	m_finder = std::make_unique<net::Finder>(runtime::reactor(), windows_platform());
+	m_resolver = std::make_unique<net::Resolver>(runtime::reactor());
 	m_watcher = std::make_unique<Watcher>();
 	m_side.on_backup_finished([alive = m_alive] { return alive->load(); }, [alive = m_alive, this] {
 		if (!alive->load()) return;
@@ -191,11 +218,19 @@ void Role::begin() {
 
 Role::~Role() {
 	m_alive->store(false);
+	try {
+		std::vector<settings::NotWantedItem> record;
+		for (const NotWanted& item : mirrors_at_stop(m_side, m_follow.main_id).mirrors) record.push_back(settings::NotWantedItem{item.id, item.name, item.main_id});
+		settings::set_mirrors_at_stop(record);
+		settings::keep_now();
+	} catch (...) {
+	}
 	runtime::cancel_timer(runtime::Timer::follower_connect);
 	runtime::cancel_timer(runtime::Timer::follower_edit);
 	runtime::cancel_timer(runtime::Timer::follower_retry);
 	runtime::cancel_timer(runtime::Timer::follower_step);
 	m_watcher.reset();
+	m_resolver.reset();
 	m_finder.reset();
 	m_client.reset();
 	m_side.discard_prepared();
@@ -223,7 +258,43 @@ void Role::attempt() {
 		connect_to(address, m_follow.address);
 		return;
 	}
+	std::string host;
+	std::uint16_t port = kDefaultPort;
+	if (!m_follow.address.empty() && net::split_host(m_follow.address, kDefaultPort, host, port)) {
+		m_trying = m_follow.address;
+		m_stage = Stage::resolving;
+		m_resolver->lookup(host, port, [this](std::optional<sockaddr_in> found, std::string error) { on_resolved(found, error); });
+		return;
+	}
+	if (!m_follow.address.empty()) {
+		const std::string problem = "the address " + m_follow.address + " is neither an IP address nor a name that can be looked up";
+		if (problem != m_problem) log::line(problem);
+		m_problem = problem;
+		if (m_follow.main_id.is_zero()) {
+			bump();
+			m_slow_retry = true;
+			wait_and_retry(kRetryMs);
+			return;
+		}
+	}
 	look_for_main();
+}
+
+void Role::on_resolved(const std::optional<sockaddr_in>& address, const std::string& error) {
+	if (m_stage != Stage::resolving) return;
+	if (address) {
+		connect_to(*address, m_follow.address);
+		return;
+	}
+	const std::string problem = "the name " + m_follow.address + " could not be looked up: " + error;
+	if (problem != m_problem) log::line(problem);
+	m_problem = problem;
+	bump();
+	if (!m_follow.main_id.is_zero()) {
+		look_for_main();
+		return;
+	}
+	wait_and_retry(next_backoff());
 }
 
 void Role::connect_to(const sockaddr_in& address, const std::string& text) {
@@ -238,11 +309,16 @@ void Role::on_established(const Id& id, const std::string& name) {
 	m_slow_retry = false;
 	m_problem.clear();
 	const bool adopted = m_follow.main_id.is_zero();
-	if (adopted || m_follow.main_name != name || m_follow.address != m_trying) {
+	sockaddr_in literal = {};
+	std::string host;
+	std::uint16_t port = kDefaultPort;
+	const bool typed_name = !m_follow.address.empty() && !net::parse_address(m_follow.address, kDefaultPort, literal) && net::split_host(m_follow.address, kDefaultPort, host, port);
+	const std::string address = typed_name ? m_follow.address : m_trying;
+	if (adopted || m_follow.main_name != log::printable(name) || m_follow.address != address) {
 		const std::string key_before = backup_key(m_follow);
 		m_follow.main_id = id;
-		m_follow.main_name = name;
-		m_follow.address = m_trying;
+		m_follow.main_name = log::printable(name);
+		m_follow.address = address;
 		settings::set_follow(m_follow);
 		if (!key_before.empty() && settings::backed_up_for() == key_before) settings::set_backed_up_for(backup_key(m_follow));
 		settings::keep_now();
@@ -265,6 +341,12 @@ void Role::on_ended(const net::ClientEnded& ended) {
 	const CloseReason reason = ended.reason;
 	const bool final_answer = reason == CloseReason::refused_key || reason == CloseReason::main_failed_key_check || reason == CloseReason::refused_version || reason == CloseReason::version_mismatch || reason == CloseReason::refused_full || reason == CloseReason::refused_not_serving;
 	if (!was_connected && problem != m_problem && final_answer) log::line("the leader at " + m_trying + " did not accept this PC: " + problem);
+	if (!was_connected && !final_answer && m_slow_retry) {
+		bump();
+		pump();
+		wait_and_retry(kRetryMs);
+		return;
+	}
 	m_problem = problem;
 	bump();
 	pump();
@@ -294,11 +376,14 @@ void Role::look_for_main() {
 
 void Role::on_found(const std::vector<net::FoundMain>& found, const std::string& error) {
 	if (m_stage != Stage::searching) return;
+	const net::FoundMain* chosen = nullptr;
 	for (const net::FoundMain& main_pc : found) {
-		if (!m_follow.main_id.is_zero() && main_pc.id == m_follow.main_id) {
-			connect_to(main_pc.endpoint, main_pc.address);
-			return;
-		}
+		if (m_follow.main_id.is_zero() || main_pc.id != m_follow.main_id) continue;
+		if (!chosen || main_pc.address == m_follow.address) chosen = &main_pc;
+	}
+	if (chosen) {
+		connect_to(chosen->endpoint, chosen->address);
+		return;
 	}
 	if (!error.empty()) m_problem = error;
 	else if (m_problem.empty()) m_problem = "the leader was not found on the network";
@@ -413,7 +498,7 @@ void Role::after_engine() {
 			add(m_counts.split, "local copy kept", "local copies kept");
 			add(m_counts.repaired, "mirror kept under a new id from the leader", "mirrors kept under new ids from the leader");
 			add(m_counts.kept, "change of yours kept in a mirror", "changes of yours kept in mirrors");
-			log::line("changes from the leader: " + parts);
+			log::line("synced: " + parts);
 			m_counts = SyncCounts();
 		}
 		bump();
@@ -493,6 +578,7 @@ std::string Role::status() const {
 		}
 		break;
 	}
+	case Stage::resolving: text = "Looking up " + m_trying + "."; break;
 	case Stage::connecting: text = "Connecting to " + m_trying + "."; break;
 	case Stage::searching: text = "Looking for " + name + " on the network."; break;
 	case Stage::waiting: text = "Not connected to " + name + ": " + m_problem + (m_problem == net::kNoAnswer ? " (if that PC is on, its firewall may be blocking foobar2000)" : "") + ". " + (m_slow_retry ? "Trying again every 30 seconds." : "Trying again shortly."); break;

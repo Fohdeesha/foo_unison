@@ -37,7 +37,7 @@ switch ($Action) {
         if ($Path) {
             foreach ($file in ($Path -split ';')) { Send-File $file "$farUnix/bin/$(Split-Path -Leaf $file)" }
         }
-        Get-Remote "Get-ChildItem $far -Recurse -File | ForEach-Object { `$_.FullName + ' ' + `$_.Length + ' ' + (Get-FileHash -LiteralPath `$_.FullName -Algorithm SHA256).Hash.Substring(0, 16) }"
+        Get-Remote "Get-ChildItem $far\bin, $far\tests -Recurse -File | ForEach-Object { `$_.FullName + ' ' + `$_.Length + ' ' + (Get-FileHash -LiteralPath `$_.FullName -Algorithm SHA256).Hash.Substring(0, 16) }"
     }
     'start' {
         $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $far\tests\rigs\twopc-agent.ps1 -Out $far\results\agent"

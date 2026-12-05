@@ -3,6 +3,7 @@
 #include "core/local_changes.h"
 #include "core/mirror.h"
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -172,6 +173,8 @@ TEST(removing_a_track_added_here_that_also_came_from_the_leader_keeps_it_out) {
 	edit(local, {"a", "x", "b"}, {"a", "b"});
 	CHECK(local.kept_in.empty());
 	CHECK(local.kept_out.size() == 1);
+	CHECK_EQ(count_changes(local).removed, std::size_t{1});
+	CHECK(count_changes(local).any());
 	const std::vector<Entry> later = merge_with_leader(tracks({"a", "b"}), tracks({"a", "b", "x", "c"}), local);
 	CHECK_EQ(spelled(later), std::string("a b c"));
 }
@@ -317,4 +320,21 @@ TEST(an_undo_needs_no_adding_option) {
 	CHECK(allowed(back, LocalRules{true, true, false}));
 	const LocalEdit fresh = compare_with_shown(keys({"a", "c"}), keys({"a", "x", "c"}), local);
 	CHECK(!allowed(fresh, LocalRules{true, true, false}));
+}
+
+TEST(a_long_run_of_tracks_added_in_one_edit_is_kept_quickly) {
+	std::vector<std::uint64_t> shown;
+	for (std::uint64_t i = 0; i < 20000; ++i) shown.push_back(1000 + i);
+	std::vector<std::uint64_t> now(shown.begin(), shown.begin() + 10000);
+	for (std::uint64_t i = 0; i < 20000; ++i) now.push_back(900000 + i);
+	now.insert(now.end(), shown.begin() + 10000, shown.end());
+	LocalChanges local;
+	local.kept_out.push_back(KeptOut{1005, 1004, false});
+	const auto started = std::chrono::steady_clock::now();
+	const LocalEdit edit = compare_with_shown(shown, now, local);
+	absorb(local, edit, shown, now);
+	const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+	CHECK_EQ(edit.added.size(), std::size_t{20000});
+	CHECK_EQ(local.kept_in.size(), std::size_t{20000});
+	CHECK(took < 1000);
 }

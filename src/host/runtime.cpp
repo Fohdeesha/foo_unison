@@ -63,6 +63,8 @@ void stop() {
 	const std::uint64_t before = GetTickCount64();
 	const bool stopped = g_reactor->stop(kStopWaitMs);
 	(void)g_reactor.release();
+	HMODULE self = nullptr;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&stop), &self);
 	if (stopped) log::detail("the background thread stopped in " + std::to_string(GetTickCount64() - before) + " ms");
 	else log::line("the background thread did not stop within 3 seconds and was left behind");
 }

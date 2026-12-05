@@ -330,6 +330,7 @@ TEST(session_follower_with_a_key_refuses_a_main_without_it) {
 	CHECK(pair.follower_close() == CloseReason::main_failed_key_check);
 	CHECK(find_event<Established>(pair.follower_events) == nullptr);
 	CHECK(pair.follower.closed());
+	CHECK(pair.seen_by_main.empty());
 }
 
 TEST(session_the_key_itself_never_travels) {

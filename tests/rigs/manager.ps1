@@ -796,6 +796,14 @@ try {
                 Save-Screen "$label-07-new"
                 Close-Edit
                 [void](Show-State 'after Ctrl+N with Gamma selected, and Esc')
+                $leaderIdGuid = '647A018B-05AA-4232-A7B3-6BD03BBD55EB'
+                $holders = {
+                    param([string]$name)
+                    $found = @((Get-State) | Where-Object { $_.Name -ceq $name })
+                    $with = @($found | Where-Object { (Invoke-Driver $script:rig 'getprop' @("$($_.Index)", $leaderIdGuid))[0] -like 'present*' })
+                    return "$($with.Count) of $($found.Count)"
+                }
+                [void](Invoke-Driver $script:rig 'setprop' @("$($byName['Beta'])", $leaderIdGuid, '00112233445566778899aabbccddeeff'))
                 [void](Invoke-Mouse { [ManagerProbe]::Click((Get-RowX), (Get-RowY $byName['Beta'])) } 'click Beta')
                 [System.Windows.Forms.Clipboard]::Clear()
                 [void](Send-Keys '^c' 'Ctrl+C on Beta')
@@ -803,8 +811,13 @@ try {
                 [void](Invoke-Mouse { [ManagerProbe]::Click((Get-RowX), (Get-RowY $byName['Alpha'])) } 'click Alpha')
                 [void](Send-Keys '^v' 'Ctrl+V with Alpha selected')
                 [void](Show-State 'after Ctrl+V with Alpha selected')
+                $betaHolders = & $holders 'Beta'
+                Write-Rig "${label}: playlists named Beta holding the leader id after the paste: $betaHolders"
+                if ($kind -eq 'unison') { Assert-Rig ($betaHolders -eq '1 of 2') "${label}: a pasted copy of a playlist that is still there does not take its leader id ($betaHolders)" }
                 $state = Get-State
                 $last = $state.Count - 1
+                $cutName = @($state | Where-Object { $_.Index -eq $byName['Delta'] })[0].Name
+                [void](Invoke-Driver $script:rig 'setprop' @("$($byName['Delta'])", $leaderIdGuid, 'ffeeddccbbaa99887766554433221100'))
                 [void](Invoke-Mouse { [ManagerProbe]::Click((Get-RowX), (Get-RowY $byName['Delta'])) } 'click Delta')
                 [void](Send-Keys '^x' 'Ctrl+X on Delta')
                 [void](Show-State 'after Ctrl+X on Delta')
@@ -812,6 +825,9 @@ try {
                 [void](Invoke-Mouse { [ManagerProbe]::Click((Get-RowX), $emptyY) } 'click the empty area')
                 [void](Send-Keys '^v' 'Ctrl+V with nothing selected')
                 [void](Show-State 'after Ctrl+V with nothing selected')
+                $cutHolders = & $holders $cutName
+                Write-Rig "${label}: playlists named $cutName holding the leader id after cut and paste: $cutHolders"
+                if ($kind -eq 'unison') { Assert-Rig ($cutHolders -eq '1 of 1') "${label}: a playlist cut and pasted keeps its leader id ($cutName, $cutHolders)" }
                 [System.Windows.Forms.Clipboard]::SetText('plain text, not a playlist')
                 [void](Send-Keys '^v' 'Ctrl+V with text on the clipboard')
                 [void](Show-State 'after Ctrl+V with text on the clipboard')
@@ -959,6 +975,28 @@ try {
                 Close-Menus
                 Stop-RigHard $script:rig
             }
+        }
+    }
+    if ($Target -eq 'both') {
+        $logLines = @(Get-Content (Join-Path $Out 'rig.log') -Encoding UTF8)
+        foreach ($definition in $definitions) {
+            $sides = @{}
+            foreach ($kind in 'builtin', 'unison') {
+                $prefix = "note: $($definition.name)-$kind"
+                $sides[$kind] = @($logLines | ForEach-Object {
+                    $at = $_.IndexOf($prefix)
+                    if ($at -lt 0) { return }
+                    $text = $_.Substring($at + $prefix.Length)
+                    $text = $text -replace 'Unison Playlist Manager', 'Playlist Manager'
+                    if ($text -match '\bSync\b') { return }
+                    $text = $text -replace 'rect=\S+', 'rect=*' -replace '\b0x[0-9A-Fa-f]+\b', '#' -replace '\b[0-9A-F]{5,}\b', '#' -replace '\d+(\.\d+)? ms\b', '* ms' -replace 'at -?\d+,-?\d+,-?\d+,-?\d+', 'at *'
+                    $text
+                })
+            }
+            $difference = @(Compare-Object $sides['builtin'] $sides['unison'] -SyncWindow 0 -CaseSensitive)
+            $file = Join-Path $Out "$($definition.name)-differences.txt"
+            [IO.File]::WriteAllLines($file, [string[]]@($difference | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }), (New-Object Text.UTF8Encoding $false))
+            Assert-Rig ($sides['builtin'].Count -gt 20 -and $difference.Count -eq 0) "$($definition.name): the Unison Playlist Manager did what the built-in one did in every recorded step ($($sides['builtin'].Count) and $($sides['unison'].Count) notes, $($difference.Count) lines differ; $file)"
         }
     }
 } catch {

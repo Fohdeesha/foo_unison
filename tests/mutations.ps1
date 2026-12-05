@@ -2,7 +2,8 @@
 param(
     [string]$Platform = 'x64',
     [string]$Only = '',
-    [string]$Case = ''
+    [string]$Case = '',
+    [int]$CaseTimeoutSeconds = 900
 )
 
 $ErrorActionPreference = 'Stop'
@@ -183,6 +184,30 @@ $cases = @(
         find = 'for (std::size_t k = kept_count; k < in_current; ++k) keep[static_cast<std::size_t>(items[g + k].place)] = 0;'
         replace = 'for (std::size_t k = kept_count; k + 1 < in_current; ++k) keep[static_cast<std::size_t>(items[g + k].place)] = 0;'
         filter = 'the_faster_local_change_code_gives_the_same_results_as_the_plain_one'
+    },
+    @{
+        suite = 'net'
+        name = 'a lookup that was replaced or dropped still reports'
+        file = 'src\net\resolver.cpp'
+        find = "	void stop() {`n		m_done = nullptr;"
+        replace = "	void stop() {`n"
+        filter = 'net_resolver_drops_a_lookup_when_destroyed_or_replaced'
+    },
+    @{
+        suite = 'net'
+        name = 'one asker can use up every discovery answer'
+        file = 'src\net\server.cpp'
+        find = 'if (++source->second > kAnswersPerSource) continue;'
+        replace = '++source->second;'
+        filter = 'net_discovery_answers_another_asker_while_one_floods'
+    },
+    @{
+        suite = 'core'
+        name = 'a mirror deleted while not following comes back'
+        file = 'src\core\follower_engine.cpp'
+        find = '		gone.push_back(item);'
+        replace = ''
+        filter = 'follower_a_mirror_deleted_while_not_following_stays_gone'
     },
     @{
         suite = 'core'
@@ -1224,6 +1249,118 @@ $cases = @(
         find = 'if (m_ignore.contains(m_platform, playlist.name)) return ShareStatus::never_sync;'
         replace = ''
         filter = 'status_on_the_leader_says_what_is_shared_and_why_not'
+    },
+    @{
+        suite = 'core'
+        name = 'a received playlist may grow without bound when decoded'
+        file = 'src\core\entry_codec.cpp'
+        find = 'if (!expansion_allowed(m_path_bytes, m_encoded_bytes)) return false;'
+        replace = ''
+        filter = 'entry_codec_refuses_paths_that_grow_far_beyond_what_was_received'
+    },
+    @{
+        suite = 'core'
+        name = 'a playlist that grows without bound may be sent'
+        file = 'src\core\entry_codec.cpp'
+        find = 'if (!expansion_allowed(total, encoded)) return false;'
+        replace = ''
+        filter = 'entry_codec_refuses_paths_that_grow_far_beyond_what_was_received'
+    },
+    @{
+        suite = 'core'
+        name = 'a follower with a key greets a leader that needs none'
+        file = 'src\core\session.cpp'
+        find = 'if (!m_identity.key.empty() && !m_key_required) {'
+        replace = 'if (!m_identity.key.empty() && !m_key_required && m_identity.key.empty()) {'
+        filter = 'session_follower_with_a_key_refuses_a_main_without_it'
+    },
+    @{
+        suite = 'core'
+        name = 'a stand-in counts as no change without a track added here'
+        file = 'src\core\local_changes.cpp'
+        find = "$tab$tab} else {`n$tab$tab${tab}++counts.removed;`n$tab$tab}"
+        replace = "$tab$tab}"
+        filter = 'removing_a_track_added_here_that_also_came_from_the_leader_keeps_it_out'
+    },
+    @{
+        suite = 'core'
+        name = 'a takeover goes ahead after the leader dropped the playlist'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (!listed(item.id)) {'
+        replace = 'if (!listed(item.id) && item.id.is_zero()) {'
+        filter = 'follower_a_playlist_the_leader_deletes_during_its_takeover_backup_stays_mine'
+    },
+    @{
+        suite = 'core'
+        name = 'a pass step that throws is tried again for ever'
+        file = 'src\core\follower_engine.cpp'
+        find = "$tab$tab${tab}skip_failed_pass_step();`n"
+        replace = ''
+        filter = 'follower_a_playlist_that_cannot_be_created_does_not_stop_the_others'
+    },
+    @{
+        suite = 'core'
+        name = 'same-named playlists pair by position even when one holds the leader''s tracks'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (exact != hashes.end()) {'
+        replace = 'if (exact != hashes.end() && entry.id.is_zero()) {'
+        filter = 'follower_the_same_named_playlist_with_the_leaders_tracks_becomes_the_mirror'
+    },
+    @{
+        suite = 'core'
+        name = 'same-named playlists pair in order whatever they hold'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (free.size() > 1) {'
+        replace = 'if (free.size() > 1 && entry.id.is_zero()) {'
+        filter = 'follower_same_named_playlists_pair_by_content_before_position'
+    },
+    @{
+        suite = 'core'
+        name = 'a playlist without a partner takes the partner of another'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (spare != hashes.end()) chosen = free[static_cast<std::size_t>(spare - hashes.begin())];'
+        replace = 'if (spare == hashes.end()) chosen = free.front();'
+        filter = 'follower_a_same_named_playlist_without_a_partner_leaves_another_ones_partner'
+    },
+    @{
+        suite = 'core'
+        name = 'the status marks every same-named playlist after the one a decision is about'
+        file = 'src\core\follower_engine.cpp'
+        find = 'return named(clash) && clash.local_index == index;'
+        replace = 'return named(clash) && clash.local_index <= index;'
+        filter = 'status_marks_only_the_playlist_a_decision_is_about'
+    },
+    @{
+        suite = 'net'
+        name = 'a follower that comes back leaves its old session open'
+        file = 'src\net\server.cpp'
+        find = 'for (const std::uint32_t old : older) drop(old, "the same follower connected again");'
+        replace = ''
+        filter = 'net_a_follower_that_comes_back_replaces_its_silent_session'
+    },
+    @{
+        suite = 'net'
+        name = 'a silent follower session counts against the limit'
+        file = 'src\net\server.cpp'
+        find = 'const std::uint64_t lately = m_config.timings.ping_after_ms + m_config.timings.ping_after_ms / 6;'
+        replace = 'const std::uint64_t lately = ~std::uint64_t{0};'
+        filter = 'net_a_follower_that_comes_back_replaces_its_silent_session'
+    },
+    @{
+        suite = 'net'
+        name = 'silent connections keep a follower out'
+        file = 'src\net\server.cpp'
+        find = '(m_peers.size() >= m_config.most_followers + kSpareConnections && !make_room())'
+        replace = '(m_peers.size() >= m_config.most_followers + kSpareConnections)'
+        filter = 'net_silent_connections_make_room_for_a_follower'
+    },
+    @{
+        suite = 'net'
+        name = 'sockets are inherited by child processes'
+        file = 'src\net\reactor.cpp'
+        find = 'WSASocketW(AF_INET, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED | kNoInherit);'
+        replace = 'WSASocketW(AF_INET, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED);'
+        filter = 'reactor_sockets_are_not_inherited_by_child_processes'
     }
 )
 
@@ -1292,19 +1429,37 @@ foreach ($mutation in $selected) {
     try {
         [IO.File]::WriteAllText($path, $original.Remove($first, $mutation.find.Length).Insert($first, $mutation.replace))
         if (Test-Path $log) { Remove-Item $log -Force }
-        $output = @(& powershell -NoProfile -ExecutionPolicy Bypass -File $build -Platforms $Platform -Only $suite.only -TestFilter $mutation.filter)
-        $code = $LASTEXITCODE
-        if (-not (Test-Path $log)) {
+        $runLog = Join-Path $root 'build\logs\mutation-run.txt'
+        New-Item -ItemType Directory -Force (Split-Path -Parent $runLog) | Out-Null
+        $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$build`"", '-Platforms', $Platform, '-Only', $suite.only, '-TestFilter', $mutation.filter)
+        $process = Start-Process powershell -ArgumentList $arguments -RedirectStandardOutput $runLog -NoNewWindow -PassThru
+        $null = $process.Handle
+        $finished = $process.WaitForExit($CaseTimeoutSeconds * 1000)
+        if (-not $finished) {
+            & taskkill.exe /T /F /PID $process.Id 2>&1 | Out-Null
+            [void]$process.WaitForExit(30000)
+        }
+        $code = $process.ExitCode
+        $output = @(Get-Content $runLog -ErrorAction SilentlyContinue)
+        if (-not $finished) {
+            $outcome = 'TIMED OUT    '
+            $output | Select-Object -Last 5 | ForEach-Object { Write-Host "    $_" }
+        } elseif (-not (Test-Path $log)) {
             $outcome = 'DID NOT BUILD'
             $output | Select-Object -Last 15 | ForEach-Object { Write-Host "    $_" }
         } elseif ($code -ne 0) {
             $logged = @(Get-Content $log)
             $summary = Get-TestSummary $logged
+            $failedTests = @($logged | ForEach-Object { if ("$_" -match '^\s*FAIL\s+(\S+)') { $Matches[1] } })
             if ($summary -and $summary.ran -eq 0) {
                 $outcome = 'MISSING      '
-            } else {
+            } elseif (@($failedTests | Where-Object { $_ -like "*$($mutation.filter)*" }).Count -gt 0) {
                 $outcome = 'CAUGHT       '
                 $logged | Where-Object { $_ -match 'FAILED|FAIL ' } | Select-Object -First 3 | ForEach-Object { Write-Host "    $_" }
+            } else {
+                $outcome = 'NOT BY ITS TEST'
+                Write-Host "    the run failed (exit $code) but no test named like [$($mutation.filter)] failed: $($failedTests -join ', ')"
+                $logged | Select-Object -Last 5 | ForEach-Object { Write-Host "    $_" }
             }
         } else {
             $outcome = 'MISSED       '

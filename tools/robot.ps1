@@ -90,8 +90,9 @@ function Invoke-ConsoleTask($name, $script) {
     return Get-Remote $robot $command
 }
 
-function Get-ProfileState {
-    return Get-Remote $robot "`$base = Join-Path `$env:APPDATA 'foobar2000'; Get-ChildItem `$base -Recurse -File -Force | Sort-Object FullName | ForEach-Object { `$_.FullName.Substring(`$base.Length) + ' ' + `$_.Length + ' ' + (Get-FileHash -LiteralPath `$_.FullName -Algorithm SHA256).Hash }"
+function Get-ProfileState([string]$base = '') {
+    $folder = if ($base) { "'$base'" } else { "(Join-Path `$env:APPDATA 'foobar2000')" }
+    return Get-Remote $robot "`$base = $folder; Get-ChildItem `$base -Recurse -File -Force | Sort-Object FullName | ForEach-Object { `$_.FullName.Substring(`$base.Length) + ' ' + `$_.Length + ' ' + (Get-FileHash -LiteralPath `$_.FullName -Algorithm SHA256).Hash }"
 }
 
 function Invoke-Robot($script, $arguments) {
@@ -180,6 +181,12 @@ try {
     if ($sent.Trim() -ne $source.Trim()) { throw 'the package on robot-pc is not the one that was built' }
     Write-Step "package $($source.Trim().Substring(0, 12)) on robot-pc"
 
+    $idle = [long]((Invoke-ConsoleTask 'idle' $idleScript) -join '')
+    if ($idle -lt 0 -or $idle -lt $quietMinutes * 60) { throw "robot-pc was used $idle s ago (keyboard or mouse) while the VM was awaited; nothing was changed there" }
+    $playing = (Get-Remote $robot '$a = (Get-Process RAATServer -ErrorAction SilentlyContinue | Measure-Object CPU -Sum).Sum; Start-Sleep -Seconds 5; $b = (Get-Process RAATServer -ErrorAction SilentlyContinue | Measure-Object CPU -Sum).Sum; [math]::Round([double]$b - [double]$a, 2)') -join ''
+    if ([double]$playing -gt 0.5) { throw 'Roon started playing on robot-pc while the VM was awaited; nothing was changed there' }
+    $runningNow = @((Get-Remote $robot '(Get-Process | Where-Object { $_.SessionId -ne 0 } | Select-Object -ExpandProperty Name | Sort-Object -Unique) -join '';''') -join '' -split ';') -contains 'foobar2000'
+    if ($runningNow -ne $wasRunning) { throw "robot-pc's foobar2000 was running: $wasRunning before the wait and is running: $runningNow now; nothing was changed there" }
     if ($wasRunning) {
         Write-Step 'closing robot-pc''s foobar2000 through its main window'
         $closed = (Invoke-ConsoleTask 'close' $closeScript) -join ' '
@@ -189,8 +196,15 @@ try {
     Write-Step 'copying robot-pc''s foobar2000 profile aside'
     $before = @(Get-ProfileState)
     [IO.File]::WriteAllLines((Join-Path $env:TEMP 'robot-profile-before.txt'), [string[]]$before)
+    $listing = Join-Path $env:TEMP 'robot-profile-before-listing.txt'
+    [IO.File]::WriteAllLines($listing, [string[]]$before, (New-Object Text.UTF8Encoding $false))
+    Send-Text $robot $listing "$farUnix/profile-before.txt"
+    Remove-Item $listing -Force
     [void](Get-Remote $robot "robocopy (Join-Path `$env:APPDATA 'foobar2000') $far\profile-before /MIR /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null; if (`$LASTEXITCODE -ge 8) { throw 'robocopy failed' }; 'ok'")
     $backedUp = $true
+    $copyState = @(Get-ProfileState "$far\profile-before")
+    $copyDifference = @(Compare-Object $before $copyState -CaseSensitive)
+    if ($copyDifference.Count -gt 0) { throw "the copy of robot-pc's profile differs from the profile in $($copyDifference.Count) lines, so nothing is installed; the copy stays in $far\profile-before" }
     $copied = @(Get-Remote $robot "Get-ChildItem $far\profile-before -Recurse -File -Force | Measure-Object -Property Length -Sum | ForEach-Object { [string]`$_.Count + ' files, ' + [string]`$_.Sum + ' bytes' }")
     Write-Step "profile copied: $($copied -join ' '); $($before.Count) files listed with their SHA-256"
 
@@ -251,7 +265,7 @@ try {
             [void](Get-Remote $robot "robocopy $far\profile-before (Join-Path `$env:APPDATA 'foobar2000') /MIR /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null; if (`$LASTEXITCODE -ge 8) { throw 'robocopy failed' }; 'ok'")
             $after = @(Get-ProfileState)
             $beforeList = [IO.File]::ReadAllLines((Join-Path $env:TEMP 'robot-profile-before.txt'))
-            $difference = @(Compare-Object $beforeList $after)
+            $difference = @(Compare-Object $beforeList $after -CaseSensitive)
             if ($difference.Count -eq 0) {
                 $putBack = $true
                 Write-Step "robot-pc's profile is back exactly as before ($($after.Count) files, every SHA-256 the same)"

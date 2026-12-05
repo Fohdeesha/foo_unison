@@ -21,6 +21,8 @@ inline constexpr std::size_t kMaxNameBytes = 1024;
 inline constexpr std::uint32_t kMaxManifestEntries = 16384;
 inline constexpr std::uint32_t kMaxPlaylistEntries = 1000000;
 inline constexpr std::size_t kMaxPlaylistPathBytes = std::size_t{256} << 20;
+inline constexpr std::size_t kFreeExpansionBytes = std::size_t{16} << 20;
+inline constexpr std::size_t kMostExpansion = 1024;
 inline constexpr std::size_t kMaxFollowers = 16;
 inline constexpr std::uint8_t kEntryHeld = 1;
 

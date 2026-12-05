@@ -106,6 +106,7 @@ bool FollowerSide::saved(const LocalList& list) const {
 std::optional<std::size_t> FollowerSide::create(std::string_view name, std::size_t position) {
 	check_first_backup("create");
 	if (refuse_create) return std::nullopt;
+	if (!throw_on_create.empty() && name == throw_on_create) throw std::runtime_error("create failed");
 	const std::size_t index = (std::min)(position, playlists.size());
 	LocalList list;
 	list.name = store_name ? store_name(name) : std::string(name);

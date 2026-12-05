@@ -28,12 +28,14 @@
     <ClCompile Include="client.cpp" />
     <ClCompile Include="finder.cpp" />
     <ClCompile Include="reactor.cpp" />
+    <ClCompile Include="resolver.cpp" />
     <ClCompile Include="server.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="client.h" />
     <ClInclude Include="finder.h" />
     <ClInclude Include="reactor.h" />
+    <ClInclude Include="resolver.h" />
     <ClInclude Include="server.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

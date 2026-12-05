@@ -1,8 +1,10 @@
 #include "host/pch.h"
 
 #include "core/autosave_policy.h"
+#include "core/mirror.h"
 #include "host/autosave.h"
 #include "host/log.h"
+#include "host/platform_win.h"
 #include "host/runtime.h"
 #include "host/settings.h"
 
@@ -17,10 +19,10 @@ public:
 	ChangeWatcher()
 		: playlist_callback_impl_base(flag_on_items_added | flag_on_items_reordered | flag_on_items_removed | flag_on_items_replaced | flag_on_playlist_created | flag_on_playlists_reorder | flag_on_playlists_removed | flag_on_playlist_renamed) {}
 
-	void on_items_added(t_size, t_size, metadb_handle_list_cref, const bit_array&) noexcept override { changed(); }
-	void on_items_reordered(t_size, const t_size*, t_size) noexcept override { changed(); }
-	void on_items_removed(t_size, const bit_array&, t_size, t_size) noexcept override { changed(); }
-	void on_items_replaced(t_size, const bit_array&, const pfc::list_base_const_t<t_on_items_replaced_entry>&) noexcept override { changed(); }
+	void on_items_added(t_size playlist, t_size, metadb_handle_list_cref, const bit_array&) noexcept override { content_changed(playlist); }
+	void on_items_reordered(t_size playlist, const t_size*, t_size) noexcept override { content_changed(playlist); }
+	void on_items_removed(t_size playlist, const bit_array&, t_size, t_size) noexcept override { content_changed(playlist); }
+	void on_items_replaced(t_size playlist, const bit_array&, const pfc::list_base_const_t<t_on_items_replaced_entry>&) noexcept override { content_changed(playlist); }
 	void on_playlist_created(t_size, const char*, t_size) noexcept override { changed(); }
 	void on_playlists_reorder(const t_size*, t_size) noexcept override { changed(); }
 	void on_playlists_removed(const bit_array&, t_size, t_size) noexcept override { changed(); }
@@ -33,12 +35,22 @@ private:
 		} catch (...) {
 		}
 	}
+
+	static void content_changed(t_size playlist) noexcept {
+		try {
+			if (counts(playlist)) note_change();
+		} catch (...) {
+		}
+	}
+
+	static bool counts(t_size playlist);
 };
 
 struct State {
 	bool running = false;
 	bool applies = false;
 	AutosavePolicy policy;
+	IgnoreList ignore;
 	std::unique_ptr<ChangeWatcher> watcher;
 	bool saved_once = false;
 	bool last_save_failed = false;
@@ -52,6 +64,15 @@ State& state() {
 
 std::uint64_t now_ms() {
 	return GetTickCount64();
+}
+
+bool ChangeWatcher::counts(t_size playlist) {
+	auto manager = playlist_manager::get();
+	if (playlist >= manager->get_playlist_count()) return true;
+	if (autoplaylist_manager::get()->is_client_present(playlist)) return false;
+	pfc::string8 name;
+	manager->playlist_get_name(playlist, name);
+	return !state().ignore.contains(windows_platform(), name.get_ptr());
 }
 
 void on_timer();
@@ -118,6 +139,7 @@ void start() {
 	s.applies = !core_version_info_v2::get()->test_version(2, 0, 0, 0) && !core_api::is_quiet_mode_enabled();
 	if (!s.applies || !runtime::running()) return;
 	s.running = true;
+	s.ignore = IgnoreList(windows_platform(), settings::ignore_names());
 	s.policy.configure(settings::autosave(), now_ms());
 	sync_watcher();
 	arm();
@@ -133,6 +155,7 @@ void stop() {
 void settings_changed() {
 	State& s = state();
 	if (!s.running) return;
+	s.ignore = IgnoreList(windows_platform(), settings::ignore_names());
 	s.policy.configure(settings::autosave(), now_ms());
 	sync_watcher();
 	arm();

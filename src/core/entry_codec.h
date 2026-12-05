@@ -31,6 +31,7 @@ private:
 	std::uint32_t m_expected;
 	std::uint32_t m_count = 0;
 	std::size_t m_path_bytes = 0;
+	std::size_t m_encoded_bytes = 0;
 	bool m_invalid = false;
 	std::string m_previous;
 	Bytes m_pending;
@@ -38,6 +39,7 @@ private:
 
 bool valid_path(std::string_view path);
 bool can_send(const std::vector<Entry>& entries);
+bool expansion_allowed(std::size_t path_bytes, std::size_t encoded_bytes);
 std::string name_within_limit(const std::string& name);
 
 }

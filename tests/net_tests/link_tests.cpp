@@ -800,6 +800,54 @@ TEST(net_discovery_ignores_junk_and_answers_at_a_limited_rate) {
 	closesocket(asker);
 }
 
+TEST(net_discovery_answers_another_asker_while_one_floods) {
+	LIMIT(60);
+	Bench bench;
+	Station station(bench.queue, bench.reactor, harness::server_config());
+	CHECK(station.open());
+	const SOCKET flooder = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	const SOCKET asker = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	CHECK(flooder != INVALID_SOCKET && asker != INVALID_SOCKET);
+	sockaddr_in from = harness::loopback(0);
+	inet_pton(AF_INET, "127.0.0.2", &from.sin_addr);
+	CHECK(bind(flooder, reinterpret_cast<const sockaddr*>(&from), sizeof(from)) == 0);
+	const sockaddr_in to = harness::loopback(station.udp_port);
+	DiscoveryQuery flood;
+	windows_platform().random(flood.nonce);
+	DiscoveryQuery query;
+	windows_platform().random(query.nonce);
+	const Bytes flood_datagram = encode_discovery(flood);
+	const Bytes query_datagram = encode_discovery(query);
+	const std::uint64_t next_second = (harness::now() / 1000 + 1) * 1000;
+	while (harness::now() < next_second) Sleep(1);
+	const std::uint64_t started = harness::now();
+	for (int i = 0; i < 200; ++i) sendto(flooder, reinterpret_cast<const char*>(flood_datagram.data()), static_cast<int>(flood_datagram.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+	Sleep(100);
+	sendto(asker, reinterpret_cast<const char*>(query_datagram.data()), static_cast<int>(query_datagram.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+	const bool same_second = harness::now() / 1000 == started / 1000;
+	int answers = 0;
+	const std::uint64_t deadline = harness::now() + 500;
+	while (harness::now() < deadline) {
+		Bytes datagram;
+		if (harness::raw_read(asker, datagram, 50) <= 0) continue;
+		const auto announce = decode_discovery_announce(datagram);
+		if (announce && announce->nonce == query.nonce) ++answers;
+	}
+	int flood_answers = 0;
+	for (;;) {
+		Bytes datagram;
+		if (harness::raw_read(flooder, datagram, 50) <= 0) break;
+		const auto announce = decode_discovery_announce(datagram);
+		if (announce && announce->nonce == flood.nonce) ++flood_answers;
+	}
+	CHECK_EQ(answers, 1);
+	CHECK(flood_answers >= 1);
+	CHECK(flood_answers <= 8);
+	harness::note("200 questions from 127.0.0.2 got %d answers; the question from 127.0.0.1 %s in the same second got %d", flood_answers, same_second ? "sent" : "not sent", answers);
+	closesocket(flooder);
+	closesocket(asker);
+}
+
 TEST(net_objects_can_be_destroyed_inside_their_own_callbacks) {
 	LIMIT(60);
 	Bench bench;
@@ -1261,4 +1309,129 @@ TEST(net_a_destroyed_main_drops_the_events_still_on_their_way_to_the_main_thread
 	bench.queue.pump_for(200);
 	CHECK(station.joined.empty());
 	CHECK_EQ(station.requests, 0);
+}
+
+TEST(net_resolver_looks_up_names_and_reports_unknown_ones) {
+	LIMIT(60);
+	Bench bench;
+	if (!names_supported()) {
+		harness::note("this Windows cannot look names up in the background");
+		return;
+	}
+	Resolver resolver(bench.reactor);
+	std::optional<sockaddr_in> found;
+	std::string error;
+	int calls = 0;
+	const auto done = [&](std::optional<sockaddr_in> address, std::string text) {
+		if (!bench.queue.on_main()) harness::violation();
+		++calls;
+		found = address;
+		error = std::move(text);
+	};
+	resolver.lookup("localhost", 4711, done);
+	CHECK(bench.queue.pump_until([&] { return calls > 0; }, 15000));
+	CHECK_EQ(calls, 1);
+	CHECK(found.has_value());
+	if (found) CHECK_EQ(describe_address(*found), std::string("127.0.0.1:4711"));
+	CHECK(error.empty());
+	calls = 0;
+	const std::uint64_t took = time_of([&] {
+		resolver.lookup("unison-no-such-pc.invalid", 4711, done);
+		CHECK(bench.queue.pump_until([&] { return calls > 0; }, 15000));
+	});
+	CHECK_EQ(calls, 1);
+	CHECK(!found.has_value());
+	CHECK(!error.empty());
+	harness::note("an unknown name was reported after %llu ms: %s", took, error.c_str());
+	std::size_t handles = 99;
+	CHECK(bench.reactor.run_and_wait([&] { handles = bench.reactor.watched_handles(); }, 3000));
+	CHECK_EQ(handles, std::size_t{0});
+}
+
+TEST(net_resolver_drops_a_lookup_when_destroyed_or_replaced) {
+	LIMIT(60);
+	Bench bench;
+	if (!names_supported()) return;
+	int stale = 0;
+	int fresh = 0;
+	std::optional<sockaddr_in> found;
+	{
+		Resolver resolver(bench.reactor);
+		resolver.lookup("unison-replaced-lookup.invalid", 1, [&](std::optional<sockaddr_in>, std::string) { ++stale; });
+		resolver.lookup("localhost", 2, [&](std::optional<sockaddr_in> address, std::string) {
+			++fresh;
+			found = address;
+		});
+		CHECK(bench.queue.pump_until([&] { return fresh > 0; }, 15000));
+	}
+	CHECK_EQ(fresh, 1);
+	if (found) CHECK_EQ(ntohs(found->sin_port), 2);
+	int late = 0;
+	const std::uint64_t took = time_of([&] {
+		Resolver resolver(bench.reactor);
+		resolver.lookup("unison-destroyed-lookup.invalid", 1, [&](std::optional<sockaddr_in>, std::string) { ++late; });
+	});
+	CHECK(took < 3000);
+	bench.queue.pump_for(500);
+	CHECK_EQ(stale, 0);
+	CHECK_EQ(late, 0);
+	std::size_t handles = 99;
+	CHECK(bench.reactor.run_and_wait([&] { handles = bench.reactor.watched_handles(); }, 3000));
+	CHECK_EQ(handles, std::size_t{0});
+	harness::note("a lookup dropped by destroying its resolver took %llu ms to let go", took);
+}
+
+TEST(net_a_follower_that_comes_back_replaces_its_silent_session) {
+	LIMIT(60);
+	Bench bench;
+	ServerConfig config = harness::server_config();
+	config.most_followers = 1;
+	config.timings.ping_after_ms = 600;
+	config.timings.silence_ms = 60000;
+	Station station(bench.queue, bench.reactor, config);
+	CHECK(station.open());
+	const Id same = random_id(windows_platform());
+	RawFollower first(station.tcp_port, {}, nullptr, same);
+	CHECK(first.establish(3000));
+	CHECK(bench.queue.pump_until([&] { return station.followers_now() == 1; }, 3000));
+	Sleep(1000);
+	RawFollower second(station.tcp_port, {}, nullptr, same);
+	CHECK(second.establish(3000));
+	Bytes rest;
+	CHECK(harness::raw_closed_within(first.socket, 3000, rest));
+	CHECK(bench.queue.pump_until([&] { return station.followers_now() == 1; }, 3000));
+	RawFollower other(station.tcp_port);
+	CHECK(!other.establish(2000));
+	bool full = false;
+	for (const auto& event : other.events) {
+		if (const auto* closed = std::get_if<SessionClosed>(&event)) full = closed->reason == CloseReason::refused_full;
+	}
+	CHECK(full);
+}
+
+TEST(net_silent_connections_make_room_for_a_follower) {
+	LIMIT(60);
+	Bench bench;
+	ServerConfig config = harness::server_config();
+	config.most_followers = 1;
+	config.timings.handshake_ms = 30000;
+	Station station(bench.queue, bench.reactor, config);
+	CHECK(station.open());
+	std::vector<SOCKET> silent;
+	for (int i = 0; i < 9; ++i) {
+		const SOCKET one = harness::raw_connect(station.tcp_port);
+		CHECK(one != INVALID_SOCKET);
+		silent.push_back(one);
+	}
+	Sleep(1500);
+	RawFollower follower(station.tcp_port);
+	CHECK(follower.establish(3000));
+	CHECK(bench.queue.pump_until([&] { return station.followers_now() == 1; }, 3000));
+	std::size_t closed = 0;
+	for (const SOCKET one : silent) {
+		Bytes rest;
+		if (harness::raw_closed_within(one, 200, rest)) ++closed;
+		closesocket(one);
+	}
+	CHECK_EQ(closed, std::size_t{1});
 }

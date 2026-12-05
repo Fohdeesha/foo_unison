@@ -28,6 +28,7 @@ constexpr GUID guid_mirrors_return = {0x4624822d, 0x786e, 0x4e83, {0xa5, 0x66, 0
 constexpr GUID guid_read_tags = {0x72a015c9, 0xc501, 0x436c, {0x93, 0xc6, 0x60, 0x24, 0x6b, 0xec, 0x47, 0x24}};
 constexpr GUID guid_not_wanted = {0xdaafaabf, 0x73ed, 0x425b, {0x89, 0xc3, 0x93, 0x8e, 0xdc, 0x5d, 0x09, 0xea}};
 constexpr GUID guid_not_wanted_leaders = {0xcb66513c, 0xf29d, 0x4fb7, {0xb4, 0xe3, 0x18, 0xc0, 0x60, 0xf6, 0xf2, 0xd6}};
+constexpr GUID guid_mirrors_at_stop = {0x09c265af, 0x5e21, 0x47b2, {0x85, 0xe9, 0xee, 0x44, 0x23, 0x82, 0xf6, 0x20}};
 constexpr GUID guid_backed_up_for = {0xfb31561f, 0xbd65, 0x44c1, {0x84, 0x8e, 0x02, 0x68, 0x85, 0xd3, 0xd5, 0x00}};
 constexpr GUID guid_keep_order = {0x025b2970, 0xff49, 0x450e, {0x85, 0x68, 0x38, 0x84, 0x92, 0xd7, 0x2f, 0xd1}};
 constexpr GUID guid_keep_removed = {0xfdd0e15f, 0x690f, 0x40fd, {0x9e, 0x09, 0xef, 0x6a, 0x9e, 0x92, 0xbd, 0x4b}};
@@ -54,6 +55,7 @@ cfg_bool cfg_keep_removed(guid_keep_removed, true);
 cfg_bool cfg_keep_added(guid_keep_added, true);
 cfg_string cfg_not_wanted(guid_not_wanted, "");
 cfg_string cfg_not_wanted_leaders(guid_not_wanted_leaders, "");
+cfg_string cfg_mirrors_at_stop(guid_mirrors_at_stop, "");
 cfg_string cfg_backed_up_for(guid_backed_up_for, "");
 
 advconfig_branch_factory advanced_branch(UNISON_DISPLAY_NAME, guid_advanced_branch, advconfig_branch::guid_branch_tools, 0);
@@ -109,8 +111,12 @@ bool g_keep_pending = false;
 }
 
 void keep_now() {
-	if (g_keep_pending) return;
 	if (!core_version_info_v2::get()->test_version(2, 0, 0, 0)) return;
+	keep_now_on_every_version();
+}
+
+void keep_now_on_every_version() {
+	if (g_keep_pending) return;
 	g_keep_pending = true;
 	fb2k::inMainThread([] {
 		try {
@@ -177,6 +183,8 @@ Follow follow() {
 	if (!from_hex(cfg_follow_id.get_ptr(), value.main_id.bytes)) value.main_id = Id();
 	value.main_name = limited(cfg_follow_name.get_ptr(), kMaxNameBytes);
 	value.address = limited(cfg_follow_address.get_ptr(), 300);
+	while (!value.address.empty() && static_cast<unsigned char>(value.address.back()) <= 0x20) value.address.pop_back();
+	while (!value.address.empty() && static_cast<unsigned char>(value.address.front()) <= 0x20) value.address.erase(0, 1);
 	value.deleted_mirrors_return = cfg_mirrors_return.get();
 	value.read_tags = cfg_read_tags.get();
 	value.keep_order = cfg_keep_order.get();
@@ -237,6 +245,34 @@ void set_not_wanted(const std::vector<NotWantedItem>& value) {
 	}
 	cfg_not_wanted = text.c_str();
 	cfg_not_wanted_leaders = leaders.c_str();
+}
+
+std::vector<NotWantedItem> mirrors_at_stop() {
+	std::vector<NotWantedItem> result;
+	for (const std::string_view line : raw_lines(cfg_mirrors_at_stop.get_ptr())) {
+		NotWantedItem item;
+		if (line.size() < 65 || line[32] != ' ' || (line.size() > 65 && line[65] != ' ')) continue;
+		if (!from_hex(line.substr(0, 32), item.main_id.bytes) || !from_hex(line.substr(33, 32), item.id.bytes) || item.id.is_zero() || item.main_id.is_zero()) continue;
+		if (line.size() > 66) {
+			const std::string_view rest = line.substr(66);
+			std::vector<std::uint8_t> bytes(rest.size() / 2);
+			if (rest.size() % 2 != 0 || !from_hex(rest, bytes)) continue;
+			item.name.assign(bytes.begin(), bytes.end());
+		}
+		result.push_back(std::move(item));
+	}
+	return result;
+}
+
+void set_mirrors_at_stop(const std::vector<NotWantedItem>& value) {
+	std::string text;
+	for (const NotWantedItem& item : value) {
+		const std::string_view name(item.name);
+		text += to_hex(item.main_id.view()) + " " + to_hex(item.id.view());
+		if (!name.empty()) text += " " + to_hex(ByteView(reinterpret_cast<const std::uint8_t*>(name.data()), name.size()));
+		text += "\r\n";
+	}
+	cfg_mirrors_at_stop = text.c_str();
 }
 
 std::string backed_up_for() {

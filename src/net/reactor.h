@@ -51,6 +51,9 @@ std::uint64_t now_ms();
 std::string describe_error(int code);
 std::string describe_address(const sockaddr_in& address);
 bool parse_address(const std::string& text, std::uint16_t default_port, sockaddr_in& address);
+bool split_host(const std::string& text, std::uint16_t default_port, std::string& host, std::uint16_t& port);
+SOCKET make_socket(int type, int protocol);
+void keep_private(SOCKET socket);
 
 class Source {
 public:
@@ -85,6 +88,9 @@ public:
 	bool attach(SOCKET socket, long events, Source* source, std::string& error);
 	void detach(SOCKET socket);
 	std::size_t attached() const { return m_watched.size(); }
+	bool watch_handle(HANDLE handle, Task signaled, std::string& error);
+	void unwatch_handle(HANDLE handle);
+	std::size_t watched_handles() const { return m_handles.size(); }
 
 private:
 	struct Watched {
@@ -120,6 +126,7 @@ private:
 	bool m_accepting = false;
 
 	std::vector<Watched> m_watched;
+	std::vector<std::pair<HANDLE, Task>> m_handles;
 	std::map<std::uint64_t, Timer> m_due;
 
 	std::map<std::uint64_t, std::pair<std::uint64_t, Task>> m_timers;

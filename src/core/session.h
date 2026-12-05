@@ -94,6 +94,7 @@ public:
 	void tick(std::uint64_t now_ms);
 	void offer_manifest(std::shared_ptr<const Manifest> manifest);
 	void provide_playlist(const Id& id, std::vector<Entry> entries);
+	void provide_shared_playlist(const Id& id, std::shared_ptr<const std::vector<Entry>> entries);
 	void playlist_missing(const Id& id);
 	void say_bye();
 	void set_room(bool has_room) { m_room = has_room; }
@@ -108,6 +109,7 @@ public:
 	bool closed() const { return m_state == State::closed; }
 	const Id& follower_id() const { return m_follower_id; }
 	const std::string& follower_name() const { return m_follower_name; }
+	std::uint64_t last_received() const { return m_last_received; }
 
 private:
 	enum class State { awaiting_hello, serving, closed };
@@ -115,7 +117,7 @@ private:
 	struct Transfer {
 		Id id;
 		ContentHash hash;
-		std::vector<Entry> entries;
+		std::shared_ptr<const std::vector<Entry>> entries;
 		std::size_t next_entry = 0;
 		std::uint32_t part_index = 0;
 		EntryEncoder encoder;

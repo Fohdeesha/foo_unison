@@ -384,3 +384,17 @@ TEST(reactor_is_idle_when_nothing_is_due) {
 	CHECK(used < 500000);
 	harness::note("two idle seconds with a far timer cost %llu microseconds of processor time", used / 10);
 }
+
+TEST(reactor_sockets_are_not_inherited_by_child_processes) {
+	LIMIT(30);
+	harness::start_sockets();
+	for (const int type : {SOCK_STREAM, SOCK_DGRAM}) {
+		const SOCKET made = make_socket(type, type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
+		CHECK(made != INVALID_SOCKET);
+		if (made == INVALID_SOCKET) continue;
+		DWORD flags = 0;
+		CHECK(GetHandleInformation(reinterpret_cast<HANDLE>(made), &flags) != FALSE);
+		CHECK((flags & HANDLE_FLAG_INHERIT) == 0);
+		closesocket(made);
+	}
+}

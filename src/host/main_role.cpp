@@ -20,6 +20,8 @@ constexpr std::uint64_t kRetryMs = 30000;
 constexpr double kSlowStepMs = 15;
 constexpr double kSliceMs = 8;
 constexpr std::uint64_t kBreathMs = 1;
+constexpr std::uint64_t kRefusalLogMs = 60000;
+constexpr std::size_t kMostRefusalsLogged = 256;
 
 std::uint64_t now_ms() {
 	return GetTickCount64();
@@ -59,6 +61,8 @@ private:
 	std::unique_ptr<net::Server> m_server;
 	std::unique_ptr<Watcher> m_watcher;
 	std::map<std::uint32_t, std::string> m_followers;
+	std::map<std::string, std::uint64_t> m_refusals_logged;
+	std::map<Id, std::weak_ptr<const std::vector<Entry>>> m_reads;
 	std::string m_error;
 	bool m_listening = false;
 	bool m_opening = false;
@@ -112,7 +116,7 @@ Role::Role() : m_engine(windows_platform(), m_side) {
 	net::ServerEvents events;
 	events.listening = [this](bool listening, std::string error, std::uint16_t, std::uint16_t) { on_listening(listening, error); };
 	events.follower_joined = [this](std::uint32_t peer, std::string name, std::string address) {
-		m_followers[peer] = name;
+		m_followers[peer] = log::printable(name);
 		log::line("follower \"" + name + "\" connected from " + address);
 	};
 	events.playlist_wanted = [this](std::uint32_t peer, Id playlist) { on_wanted(peer, playlist); };
@@ -208,12 +212,18 @@ void Role::schedule_scan() {
 
 void Role::playlist_content_changed(std::size_t index) {
 	const auto id = playlists::read_main_id(index);
-	if (id) m_engine.content_changed(*id);
-	else m_engine.rescan();
+	if (id) {
+		m_reads.erase(*id);
+		m_engine.content_changed(*id);
+	} else {
+		m_reads.clear();
+		m_engine.rescan();
+	}
 	schedule_scan();
 }
 
 void Role::playlists_changed() {
+	m_reads.clear();
 	m_engine.rescan();
 	schedule_scan();
 }
@@ -240,6 +250,13 @@ void Role::on_listening(bool listening, const std::string& error) {
 }
 
 void Role::on_wanted(std::uint32_t peer, const Id& playlist) {
+	const auto cached = m_reads.find(playlist);
+	std::shared_ptr<const std::vector<Entry>> shared = cached == m_reads.end() ? nullptr : cached->second.lock();
+	if (shared) {
+		log::detail("a follower gets a playlist of " + std::to_string(shared->size()) + " tracks as it was read for another follower");
+		m_server->provide_shared(peer, playlist, std::move(shared));
+		return;
+	}
 	std::optional<std::vector<Entry>> entries;
 	const double started = runtime::precise_ms();
 	try {
@@ -249,8 +266,16 @@ void Role::on_wanted(std::uint32_t peer, const Id& playlist) {
 	}
 	const double took = runtime::precise_ms() - started;
 	if (took >= kSlowStepMs && log::detail_enabled()) log::line("a step took " + std::to_string(static_cast<int>(took)) + " ms: reading a playlist of " + std::to_string(entries ? entries->size() : 0) + " tracks for a follower");
-	if (entries) m_server->provide(peer, playlist, std::move(*entries));
-	else m_server->missing(peer, playlist);
+	if (!entries) {
+		m_reads.erase(playlist);
+		m_server->missing(peer, playlist);
+		return;
+	}
+	log::detail("read a playlist of " + std::to_string(entries->size()) + " tracks for a follower");
+	shared = std::make_shared<const std::vector<Entry>>(std::move(*entries));
+	for (auto it = m_reads.begin(); it != m_reads.end();) it = it->second.expired() ? m_reads.erase(it) : std::next(it);
+	m_reads[playlist] = shared;
+	m_server->provide_shared(peer, playlist, std::move(shared));
 }
 
 void Role::on_left(const net::PeerLeft& left) {
@@ -259,10 +284,19 @@ void Role::on_left(const net::PeerLeft& left) {
 		log::line("follower \"" + left.name + "\" left" + (left.why.empty() ? std::string() : ": " + left.why));
 		return;
 	}
+	if (left.reason != CloseReason::refused_key && left.reason != CloseReason::refused_version && left.reason != CloseReason::refused_full) {
+		log::detail("dropped " + left.address + (left.why.empty() ? std::string() : ": " + left.why));
+		return;
+	}
+	const std::string host = left.address.substr(0, left.address.rfind(':'));
+	const std::uint64_t now = now_ms();
+	const auto logged = m_refusals_logged.find(host);
+	if (logged != m_refusals_logged.end() && now - logged->second < kRefusalLogMs) return;
+	if (m_refusals_logged.size() >= kMostRefusalsLogged) m_refusals_logged.clear();
+	m_refusals_logged[host] = now;
 	if (left.reason == CloseReason::refused_key) log::line("refused " + left.address + ": it does not have the network key");
 	else if (left.reason == CloseReason::refused_version) log::line("refused " + left.address + ": " + left.why);
-	else if (left.reason == CloseReason::refused_full) log::line("refused " + left.address + ": " + std::to_string(kMaxFollowers) + " followers are connected already");
-	else log::detail("dropped " + left.address + (left.why.empty() ? std::string() : ": " + left.why));
+	else log::line("refused " + left.address + ": " + std::to_string(kMaxFollowers) + " followers are connected already");
 }
 
 ShareStatus Role::share_status(std::size_t index) {

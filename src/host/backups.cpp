@@ -85,7 +85,9 @@ bool remove_folder(const std::wstring& path) {
 	const HANDLE find = FindFirstFileW(long_path(path + L"\\*.fpl").c_str(), &data);
 	if (find != INVALID_HANDLE_VALUE) {
 		do {
-			if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(long_path(path + L"\\" + data.cFileName).c_str());
+			const std::wstring name = data.cFileName;
+			const bool playlist_file = name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".fpl") == 0;
+			if (playlist_file && !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(long_path(path + L"\\" + data.cFileName).c_str());
 		} while (FindNextFileW(find, &data));
 		FindClose(find);
 	}
@@ -127,6 +129,13 @@ struct Outcome {
 	std::string error;
 };
 
+void flush_file(const std::wstring& path) {
+	const HANDLE file = CreateFileW(long_path(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return;
+	FlushFileBuffers(file);
+	CloseHandle(file);
+}
+
 Outcome run(const Job& job) {
 	const std::lock_guard<std::mutex> hold(folder_lock());
 	Outcome outcome;
@@ -145,11 +154,13 @@ Outcome run(const Job& job) {
 		outcome.error = windows_error(GetLastError());
 		return outcome;
 	}
+	std::vector<std::wstring> written;
 	try {
 		BackupFileNames names(windows_platform());
 		for (const Playlist& playlist : job.playlists) {
 			const std::wstring path = writing + L"\\" + wide(names.next(playlist.name));
 			playlist_loader::g_save_playlist(("file://" + narrow(path)).c_str(), playlist.items, *job.abort);
+			written.push_back(path);
 		}
 	} catch (const std::exception& error) {
 		outcome.error = error.what();
@@ -157,7 +168,10 @@ Outcome run(const Job& job) {
 	} catch (...) {
 		outcome.error = "the playlist file could not be written";
 	}
-	if (outcome.error.empty() && !MoveFileExW(long_path(writing).c_str(), long_path(finished).c_str(), 0)) outcome.error = windows_error(GetLastError());
+	if (outcome.error.empty()) {
+		for (const std::wstring& path : written) flush_file(path);
+		if (!MoveFileExW(long_path(writing).c_str(), long_path(finished).c_str(), MOVEFILE_WRITE_THROUGH)) outcome.error = windows_error(GetLastError());
+	}
 	if (!outcome.error.empty()) {
 		remove_folder(writing);
 		return outcome;

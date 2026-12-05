@@ -359,3 +359,80 @@ TEST(follower_a_name_not_wanted_from_one_leader_does_not_hide_a_playlist_of_anot
 	CHECK(mirror(world, "Jazz") && mirror(world, "Jazz")->entries == songs({"c"}));
 	check_clean(world);
 }
+
+TEST(follower_a_mirror_deleted_while_not_following_stays_gone) {
+	World world;
+	world.main_add("Rock", songs({"a"}));
+	world.main_add("Jazz", songs({"b"}));
+	world.main_add("Pop", songs({"c"}));
+	world.connect();
+	world.settle();
+	const MirrorsAtStop record = mirrors_at_stop(world.follower_side, world.main_id);
+	CHECK_EQ(record.mirrors.size(), std::size_t{3});
+	world.disconnect();
+	const auto jazz = world.follower_side.index_of("Jazz");
+	CHECK(jazz.has_value());
+	if (!jazz) return;
+	world.follower_side.playlists.erase(world.follower_side.playlists.begin() + static_cast<std::ptrdiff_t>(*jazz));
+	std::vector<NotWanted> not_wanted = world.follower_engine.not_wanted();
+	const std::vector<NotWanted> gone = gone_while_away(record, world.follower_side, world.main_id, not_wanted);
+	CHECK_EQ(gone.size(), std::size_t{1});
+	if (gone.size() == 1) CHECK_EQ(gone[0].name, std::string("Jazz"));
+	not_wanted.insert(not_wanted.end(), gone.begin(), gone.end());
+	world.follower_engine.configure(world.settings, not_wanted);
+	world.connect();
+	world.settle();
+	CHECK_EQ(world.follower_side.count_named("Jazz"), 0);
+	CHECK(mirror(world, "Rock") != nullptr);
+	CHECK(mirror(world, "Pop") != nullptr);
+	CHECK(gone_while_away(record, world.follower_side, world.main_id, world.follower_engine.not_wanted()).empty());
+	MirrorsAtStop other = record;
+	other.main_id = support::id_of(0xB3);
+	CHECK(gone_while_away(other, world.follower_side, world.main_id, {}).empty());
+	check_clean(world);
+}
+
+TEST(follower_a_playlist_the_leader_deletes_during_its_takeover_backup_stays_mine) {
+	World world;
+	world.main_add("Rock", songs({"a", "b"}));
+	world.main_add("Jazz", songs({"c"}));
+	world.follower_side.playlists.push_back(LocalList{"Rock", songs({"a", "b"})});
+	world.follower_side.hold_backups = true;
+	world.connect();
+	world.settle();
+	CHECK(world.follower_side.find("Rock") && !world.follower_side.find("Rock")->tag);
+	auto& lists = world.main_side.playlists;
+	lists.erase(std::remove_if(lists.begin(), lists.end(), [](const fakes::MainList& list) { return list.name == "Rock"; }), lists.end());
+	world.main_structure_changed();
+	world.settle();
+	world.follower_side.hold_backups = false;
+	world.follower_side.finish_backups(true);
+	world.settle();
+	const LocalList* mine = world.follower_side.find("Rock");
+	CHECK(mine != nullptr);
+	CHECK(mine && !mine->tag);
+	CHECK(mine && mine->entries == songs({"a", "b"}));
+	CHECK_EQ(world.follower_side.backups_of(BackupReason::deleting_mirrors), std::size_t{0});
+	CHECK(mirror(world, "Jazz") != nullptr);
+	check_clean(world);
+}
+
+TEST(follower_a_playlist_that_cannot_be_created_does_not_stop_the_others) {
+	World world;
+	world.catch_step_errors = true;
+	world.follower_side.throw_on_create = "Bad";
+	world.main_add("Bad", songs({"a"}));
+	world.main_add("Good", songs({"b"}));
+	world.connect();
+	world.settle();
+	CHECK(world.step_errors >= 1);
+	CHECK(world.step_errors < 100);
+	CHECK(mirror(world, "Good") && mirror(world, "Good")->entries == songs({"b"}));
+	CHECK(logged(world, "\"Bad\" could not be checked"));
+	world.follower_side.throw_on_create.clear();
+	world.main_side.find("Bad")->entries.push_back(song("c"));
+	world.main_changed("Bad");
+	world.settle();
+	CHECK(mirror(world, "Bad") && mirror(world, "Bad")->entries == songs({"a", "c"}));
+	check_clean(world);
+}

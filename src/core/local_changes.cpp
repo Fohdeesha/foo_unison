@@ -53,11 +53,18 @@ Counts kept_out_counts(const LocalChanges& local) {
 	return counts;
 }
 
-std::uint64_t anchor_before(std::span<const std::uint64_t> keys, std::size_t position, const Counts& skipped) {
-	for (std::size_t i = (std::min)(position, keys.size()); i > 0; --i) {
-		if (of(skipped, keys[i - 1]) == 0) return keys[i - 1];
+std::vector<std::uint64_t> anchors_before(std::span<const std::uint64_t> keys, const Counts& skipped) {
+	std::vector<std::uint64_t> anchors(keys.size() + 1, kTopAnchor);
+	std::uint64_t last = kTopAnchor;
+	for (std::size_t i = 0; i < keys.size(); ++i) {
+		if (of(skipped, keys[i]) == 0) last = keys[i];
+		anchors[i + 1] = last;
 	}
-	return kTopAnchor;
+	return anchors;
+}
+
+std::uint64_t anchor_at(const std::vector<std::uint64_t>& anchors, std::size_t position) {
+	return anchors[(std::min)(position, anchors.size() - 1)];
 }
 
 std::vector<std::size_t> complete_positions(std::span<const std::size_t> known, std::size_t total) {
@@ -507,13 +514,15 @@ LocalEdit compare_with_shown(std::span<const std::uint64_t> shown, std::span<con
 	if (edit.added.empty() || local.kept_out.empty()) return edit;
 	const Counts own = kept_in_counts(local);
 	const Counts skipped = with_added(own, edit.added);
+	const std::vector<std::uint64_t> own_anchors = anchors_before(now, own);
+	const std::vector<std::uint64_t> skipped_anchors = anchors_before(now, skipped);
 	Cancels cancels(local.kept_out);
 	const std::vector<std::uint64_t> added = keys_in_walk_order(edit.added, edit.added_at, now);
 	const std::vector<std::size_t> added_at = complete_positions(edit.added_at, added.size());
 	for (std::size_t a = 0; a < added.size(); ++a) {
 		const bool known = added_at[a] != SIZE_MAX;
 		bool moved = false;
-		if (!cancels.pick(added[a], known ? std::optional<std::uint64_t>(anchor_before(now, added_at[a], own)) : std::nullopt, known ? std::optional<std::uint64_t>(anchor_before(now, added_at[a], skipped)) : std::nullopt, moved)) continue;
+		if (!cancels.pick(added[a], known ? std::optional<std::uint64_t>(anchor_at(own_anchors, added_at[a])) : std::nullopt, known ? std::optional<std::uint64_t>(anchor_at(skipped_anchors, added_at[a])) : std::nullopt, moved)) continue;
 		++edit.cancels;
 		if (moved) edit.reordered = true;
 	}
@@ -534,6 +543,7 @@ void absorb(LocalChanges& local, const LocalEdit& edit, std::span<const std::uin
 	std::vector<KeptOut> out = local.kept_out;
 	const std::vector<std::uint64_t> removed = keys_in_walk_order(edit.removed, edit.removed_at, shown);
 	const std::vector<std::size_t> removed_at = complete_positions(edit.removed_at, removed.size());
+	const std::vector<std::uint64_t> shown_anchors = removed.empty() ? std::vector<std::uint64_t>{kTopAnchor} : anchors_before(shown, own);
 	for (std::size_t r = 0; r < removed.size(); ++r) {
 		const std::uint64_t key = removed[r];
 		const auto mine = in.find(key);
@@ -541,17 +551,20 @@ void absorb(LocalChanges& local, const LocalEdit& edit, std::span<const std::uin
 			--mine->second;
 			continue;
 		}
-		const std::uint64_t anchor = removed_at[r] == SIZE_MAX ? 0 : anchor_before(shown, removed_at[r], own);
+		const std::uint64_t anchor = removed_at[r] == SIZE_MAX ? 0 : anchor_at(shown_anchors, removed_at[r]);
 		out.push_back(KeptOut{key, anchor, false});
 	}
 	const Counts skipped = with_added(own, edit.added);
+	const bool any_added = !edit.added.empty();
+	const std::vector<std::uint64_t> own_anchors = any_added ? anchors_before(now, own) : std::vector<std::uint64_t>{kTopAnchor};
+	const std::vector<std::uint64_t> skipped_anchors = any_added ? anchors_before(now, skipped) : std::vector<std::uint64_t>{kTopAnchor};
 	Cancels cancels(out);
 	const std::vector<std::uint64_t> added = keys_in_walk_order(edit.added, edit.added_at, now);
 	const std::vector<std::size_t> added_at = complete_positions(edit.added_at, added.size());
 	for (std::size_t a = 0; a < added.size(); ++a) {
 		const bool known = added_at[a] != SIZE_MAX;
 		bool moved = false;
-		if (!cancels.pick(added[a], known ? std::optional<std::uint64_t>(anchor_before(now, added_at[a], own)) : std::nullopt, known ? std::optional<std::uint64_t>(anchor_before(now, added_at[a], skipped)) : std::nullopt, moved)) ++in[added[a]];
+		if (!cancels.pick(added[a], known ? std::optional<std::uint64_t>(anchor_at(own_anchors, added_at[a])) : std::nullopt, known ? std::optional<std::uint64_t>(anchor_at(skipped_anchors, added_at[a])) : std::nullopt, moved)) ++in[added[a]];
 	}
 	local.kept_in = place_kept_in(now, in);
 	local.kept_out = cancels.remaining();
@@ -573,12 +586,22 @@ std::vector<Entry> merge_with_leader(std::span<const Entry> current, std::span<c
 
 ChangeCounts count_changes(const LocalChanges& local) {
 	ChangeCounts counts;
-	std::size_t stand_ins = 0;
+	std::unordered_map<std::uint64_t, std::size_t> added_by_key;
+	for (const KeptIn& item : local.kept_in) ++added_by_key[item.key];
+	counts.added = local.kept_in.size();
 	for (const KeptOut& item : local.kept_out) {
-		if (item.merged) ++stand_ins;
-		else ++counts.removed;
+		if (!item.merged) {
+			++counts.removed;
+			continue;
+		}
+		const auto partner = added_by_key.find(item.key);
+		if (partner != added_by_key.end() && partner->second > 0) {
+			--partner->second;
+			--counts.added;
+		} else {
+			++counts.removed;
+		}
 	}
-	counts.added = local.kept_in.size() > stand_ins ? local.kept_in.size() - stand_ins : 0;
 	counts.own_order = local.own_order;
 	return counts;
 }

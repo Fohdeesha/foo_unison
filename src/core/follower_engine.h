@@ -24,6 +24,14 @@ struct NotWanted {
 	friend bool operator==(const NotWanted&, const NotWanted&) = default;
 };
 
+struct MirrorsAtStop {
+	Id main_id;
+	std::vector<NotWanted> mirrors;
+};
+
+MirrorsAtStop mirrors_at_stop(PlaylistHost& host, const Id& main_id);
+std::vector<NotWanted> gone_while_away(const MirrorsAtStop& record, PlaylistHost& host, const Id& main_id, const std::vector<NotWanted>& not_wanted);
+
 enum class ClashChoice { keep_mine, replace_mine, do_not_mirror };
 
 struct Clash {
@@ -32,6 +40,7 @@ struct Clash {
 	std::uint32_t main_entries = 0;
 	std::size_t local_entries = 0;
 	ContentHash local_hash;
+	std::size_t local_index = 0;
 };
 
 struct PendingDeletion {
@@ -169,7 +178,7 @@ private:
 	bool ignored(std::string_view name) const;
 	bool not_wanted_contains(const Id& id) const;
 	std::optional<Found> find_mirror(const Id& id);
-	std::optional<Found> find_candidate(const std::string& name, std::size_t ordinal);
+	std::optional<Found> find_candidate(const ManifestEntry& entry);
 	std::optional<std::size_t> find_by_content(const std::string& name, const ContentHash& hash, const std::vector<std::size_t>& taken);
 	std::optional<Found> find_orphan(const ManifestEntry& entry);
 	bool takeover_pending(const Id& id) const;
@@ -191,6 +200,7 @@ private:
 	void reset_step();
 	void apply_step();
 	void drop_failed_arrival();
+	void skip_failed_pass_step();
 	void split_step();
 	void verify_step();
 	void pass_step();
@@ -223,7 +233,7 @@ private:
 	bool m_pass_requested = false;
 	Phase m_phase = Phase::idle;
 	std::size_t m_cursor = 0;
-	std::map<std::string, std::size_t> m_clash_ordinals;
+	std::vector<std::size_t> m_claimed;
 	std::vector<Clash> m_new_clashes;
 	std::vector<Clash> m_clashes;
 

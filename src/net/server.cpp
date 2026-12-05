@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 
 namespace unison::net {
 
@@ -12,8 +13,11 @@ namespace {
 constexpr std::size_t kSpareConnections = 8;
 constexpr std::uint64_t kLingerMs = 2000;
 constexpr int kAcceptsPerEvent = 16;
+constexpr std::uint64_t kGreetingGraceMs = 1000;
 constexpr int kDatagramsPerEvent = 32;
 constexpr int kAnswersPerSecond = 50;
+constexpr int kAnswersPerSource = 4;
+constexpr std::size_t kSourcesCounted = 256;
 constexpr std::size_t kReadChunk = 65536;
 
 void shut(SOCKET& socket) {
@@ -86,11 +90,11 @@ public:
 		}
 	}
 
-	void provide(std::uint32_t id, const Id& playlist, std::vector<Entry> entries) {
+	void provide(std::uint32_t id, const Id& playlist, std::shared_ptr<const std::vector<Entry>> entries) {
 		const auto found = m_peers.find(id);
 		if (found == m_peers.end()) return;
 		found->second.session->tick(now_ms());
-		found->second.session->provide_playlist(playlist, std::move(entries));
+		found->second.session->provide_shared_playlist(playlist, std::move(entries));
 		service(id);
 	}
 
@@ -162,6 +166,7 @@ private:
 		bool blocked = false;
 		bool joined = false;
 		bool reported = false;
+		std::uint64_t connected_at = 0;
 		std::uint64_t closing_since = 0;
 		CloseReason reason = CloseReason::none;
 		std::string detail;
@@ -175,7 +180,7 @@ private:
 	}
 
 	bool open_listener(std::string& error) {
-		m_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		m_listener = make_socket(SOCK_STREAM, IPPROTO_TCP);
 		if (m_listener == INVALID_SOCKET) {
 			error = "no socket: " + describe_error(WSAGetLastError());
 			return false;
@@ -198,7 +203,7 @@ private:
 	}
 
 	bool open_datagram(std::string& error) {
-		m_datagram = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		m_datagram = make_socket(SOCK_DGRAM, IPPROTO_UDP);
 		if (m_datagram == INVALID_SOCKET) {
 			error = "no socket: " + describe_error(WSAGetLastError());
 			return false;
@@ -247,8 +252,34 @@ private:
 		entry.until = now + entry.length;
 	}
 
+	bool make_room() {
+		const std::uint64_t now = now_ms();
+		std::optional<std::uint32_t> oldest;
+		std::uint64_t oldest_at = 0;
+		for (const auto& item : m_peers) {
+			const Peer& peer = item.second;
+			if (peer.session->accepted() || now - peer.connected_at < kGreetingGraceMs) continue;
+			if (!oldest || peer.connected_at < oldest_at) {
+				oldest = item.first;
+				oldest_at = peer.connected_at;
+			}
+		}
+		if (!oldest) return false;
+		drop(*oldest, "made room for a new connection");
+		return true;
+	}
+
 	std::size_t followers() const {
 		return static_cast<std::size_t>(std::count_if(m_peers.begin(), m_peers.end(), [](const auto& item) { return item.second.session->accepted(); }));
+	}
+
+	std::size_t followers_heard_lately() const {
+		const std::uint64_t now = now_ms();
+		const std::uint64_t lately = m_config.timings.ping_after_ms + m_config.timings.ping_after_ms / 6;
+		return static_cast<std::size_t>(std::count_if(m_peers.begin(), m_peers.end(), [now, lately](const auto& item) {
+			const MainSession& session = *item.second.session;
+			return session.accepted() && now - session.last_received() <= lately;
+		}));
 	}
 
 	void accept_some() {
@@ -256,8 +287,12 @@ private:
 			sockaddr_in from = {};
 			int size = sizeof(from);
 			SOCKET accepted = accept(m_listener, reinterpret_cast<sockaddr*>(&from), &size);
-			if (accepted == INVALID_SOCKET) return;
-			if (m_peers.size() >= m_config.most_followers + kSpareConnections || turned_away(from.sin_addr.s_addr)) {
+			if (accepted == INVALID_SOCKET) {
+				if (WSAGetLastError() == WSAEWOULDBLOCK) return;
+				continue;
+			}
+			keep_private(accepted);
+			if (turned_away(from.sin_addr.s_addr) || (m_peers.size() >= m_config.most_followers + kSpareConnections && !make_room())) {
 				shut(accepted);
 				continue;
 			}
@@ -273,7 +308,8 @@ private:
 			peer.socket = accepted;
 			peer.ip = from.sin_addr.s_addr;
 			peer.address = describe_address(from);
-			const auto admission = followers() >= m_config.most_followers ? MainSession::Admission::full : MainSession::Admission::welcome;
+			peer.connected_at = now_ms();
+			const auto admission = followers_heard_lately() >= m_config.most_followers ? MainSession::Admission::full : MainSession::Admission::welcome;
 			peer.session = std::make_unique<MainSession>(m_platform, m_config.identity, admission, now_ms(), m_config.timings);
 			m_peers.emplace(id, std::move(peer));
 			service(id);
@@ -296,6 +332,13 @@ private:
 			if (second != m_answer_second) {
 				m_answer_second = second;
 				m_answers = 0;
+				m_answers_by_source.clear();
+			}
+			const auto source = m_answers_by_source.find(from.sin_addr.s_addr);
+			if (source != m_answers_by_source.end()) {
+				if (++source->second > kAnswersPerSource) continue;
+			} else if (m_answers_by_source.size() < kSourcesCounted) {
+				m_answers_by_source.emplace(from.sin_addr.s_addr, 1);
 			}
 			if (++m_answers > kAnswersPerSecond) continue;
 			DiscoveryAnnounce announce;
@@ -310,7 +353,7 @@ private:
 	}
 
 	bool receive_some(Peer& peer, bool to_the_end) {
-		if (!peer.session->accepted()) peer.session->set_room(followers() < m_config.most_followers);
+		if (!peer.session->accepted()) peer.session->set_room(followers_heard_lately() < m_config.most_followers);
 		for (std::size_t round = 0; to_the_end || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {
 			const int received = recv(peer.socket, m_buffer.data(), static_cast<int>(m_buffer.size()), 0);
 			if (received > 0) {
@@ -363,6 +406,11 @@ private:
 				m_pauses.erase(peer.ip);
 				peer.joined = true;
 				peer.name = accepted->name;
+				std::vector<std::uint32_t> older;
+				for (const auto& other : m_peers) {
+					if (other.first != id && other.second.session->accepted() && other.second.session->follower_id() == peer.session->follower_id()) older.push_back(other.first);
+				}
+				for (const std::uint32_t old : older) drop(old, "the same follower connected again");
 				post([events = m_events, id, name = peer.name, address = peer.address] {
 					if (events.follower_joined) events.follower_joined(id, name, address);
 				});
@@ -371,7 +419,8 @@ private:
 				peer.closing_since = now_ms();
 				peer.reason = closed->reason;
 				peer.detail = closed->detail;
-				if (closed->reason == CloseReason::refused_key && m_config.pause_after_wrong_key) pause(peer.ip);
+				const bool refused = closed->reason == CloseReason::refused_key || closed->reason == CloseReason::refused_version || closed->reason == CloseReason::refused_full;
+				if (refused && m_config.pause_after_wrong_key) pause(peer.ip);
 			}
 		}
 		if (!send_some(peer)) {
@@ -417,6 +466,7 @@ private:
 	std::shared_ptr<const Manifest> m_manifest;
 	std::uint64_t m_answer_second = 0;
 	int m_answers = 0;
+	std::map<std::uint32_t, int> m_answers_by_source;
 };
 
 Server::Server(Reactor& reactor, Platform& platform, ServerConfig config, ServerEvents events)
@@ -439,8 +489,11 @@ void Server::offer_manifest(std::shared_ptr<const Manifest> manifest) {
 }
 
 void Server::provide(std::uint32_t peer, const Id& playlist, std::vector<Entry> entries) {
-	auto shared = std::make_shared<std::vector<Entry>>(std::move(entries));
-	m_reactor.run([core = m_core, peer, playlist, shared] { core->provide(peer, playlist, std::move(*shared)); });
+	provide_shared(peer, playlist, std::make_shared<const std::vector<Entry>>(std::move(entries)));
+}
+
+void Server::provide_shared(std::uint32_t peer, const Id& playlist, std::shared_ptr<const std::vector<Entry>> entries) {
+	m_reactor.run([core = m_core, peer, playlist, entries = std::move(entries)] { core->provide(peer, playlist, entries); });
 }
 
 void Server::missing(std::uint32_t peer, const Id& playlist) {

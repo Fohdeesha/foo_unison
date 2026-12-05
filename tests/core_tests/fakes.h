@@ -74,6 +74,7 @@ public:
 	bool refuse_replace = false;
 	bool refuse_prepare = false;
 	std::string throw_on_path;
+	std::string throw_on_create;
 	bool refuse_tag = false;
 	int refuse_tags_from = 1 << 30;
 	std::function<void(std::size_t)> after_entries;

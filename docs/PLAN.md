@@ -208,7 +208,9 @@ follower (reserved for section 17).
 ### 6.1 Discovery (UDP)
 
 - Port 47816 by default (plan's choice; changeable under Advanced preferences, and it must match on all PCs).
-- A leader binds UDP `0.0.0.0:47816` with `SO_REUSEADDR` and answers queries. It sends nothing by itself.
+- A leader binds UDP `0.0.0.0:47816` with `SO_REUSEADDR` and answers queries. It sends nothing by itself. It
+  answers at most 50 queries a second, and at most 4 of them to one sending address, so one host that floods it
+  cannot use up the answers meant for others (up to 256 senders are counted in each second).
 - A follower sends one query from a throwaway socket to `255.255.255.255` and to the directed broadcast address of
   each IPv4 adapter, then collects answers for 1.5 s. It never listens on a fixed port, so a follower needs no
   inbound firewall rule.
@@ -230,8 +232,18 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
 - The leader listens on TCP 47816 by default (a setting). If the port is taken it says so in the settings page and
   the console and does not serve. At most 16 followers at a time, and at most 4 connections from one address. A
   connection refused for a wrong key turns that address away for 1 s, then twice as long after each further wrong
-  key up to 60 s, until a connection from it gets in (Jon, 2026-11-28: "Limits only"). The key is checked only in
-  the greeting; nothing afterwards is encrypted or signed, and the README says so.
+  key up to 60 s, until a connection from it gets in (Jon, 2026-11-28: "Limits only"); a refusal for a wrong
+  version or for a full leader does the same, and the console notes a refusal once a minute per address. The key is
+  checked only in the greeting; nothing afterwards is encrypted or signed, and the README says so.
+- Towards the 16 count only followers heard from within the last ping interval and a sixth, so a follower whose old
+  connection died silently is not shut out by it; a follower id that connects again replaces its older session. When
+  24 connections are open, a new one takes the place of the oldest connection that has not finished its greeting
+  after 1 s, so connections that never speak cannot keep followers out.
+- Sockets are created not inheritable, so a program foobar2000 starts does not hold the leader's port open.
+- The listening socket does not use `SO_EXCLUSIVEADDRUSE`. With it a restarted role cannot bind its port while
+  connections it accepted before are in TIME_WAIT (up to 4 minutes after every Apply that restarts the leader). The
+  case it guards against needs a program already running on the leader's PC under the same Windows, which can read
+  the playlists anyway.
 - A follower connects out, and the connection stays open. The follower sends a ping whenever it has sent nothing for
   30 s and the leader answers each one, so both sides see a frame at least every 30 s and an idle connection costs
   one ping and one pong per 30 s. Each side drops the connection after 90 s without any frame. A side that has not
@@ -265,7 +277,8 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
 
 - `proof_f = HMAC-SHA256(key, "F" | nonce_m | nonce_f | follower_id | main_id)`,
   `proof_m = HMAC-SHA256(key, "M" | nonce_f | nonce_m | main_id | follower_id)`. With an empty key on the leader the
-  proofs are not checked. A follower with a key set refuses a leader whose proof is wrong. The key itself never
+  proofs are not checked. A follower with a key set refuses a leader whose proof is wrong, and a leader that does not
+  ask for a key, before it sends its own proof. The key itself never
   travels. Playlist data is not encrypted. The key is stored as plain text in foobar2000's configuration.
 - Versions: the major number must match or the leader answers REFUSED 1; the lower minor number is used. A
   follower that sees another major number in the CHALLENGE closes the connection itself and shows both versions.
@@ -276,7 +289,12 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
   to the previous entry's path. The byte stream runs across parts; a part is at most 256 KiB.
 - The leader builds a playlist's bytes when it is asked, from the live playlist, and keeps nothing afterwards. The
   hash in PLAYLIST_PART is the hash of what was sent; if the playlist changed since the manifest, the follower simply
-  ends up with the newer state and the next manifest agrees.
+  ends up with the newer state and the next manifest agrees. Followers that ask for one playlist while it is still
+  being sent to another get the same read, shared, as long as no change of that playlist was seen in between; so 16
+  followers asking after one edit cost one read on the main thread, not 16.
+- A decoded playlist may hold at most 16 MiB of path text plus 1,024 times the bytes received beyond that, so a few
+  kilobytes of front-coded entries cannot make a follower allocate hundreds of megabytes; the leader checks the same
+  rule before it sends.
 - A follower asks for one playlist at a time, checks that the parts arrive in order with one id, hash and entry
   count, and takes the playlist only if the entries it decoded hash to the hash that was sent.
 - A changed manifest is sent only when nothing else is waiting to be sent to that follower, so a slow follower gets
@@ -333,6 +351,14 @@ disabled" need a machine put into that state on purpose (15.2, scenario 15).
 
 The follower follows one leader, chosen once from the discovered list (or typed). It stores that leader's id, name
 and last address. On WELCOME it checks its mirrors (8.4), then processes the manifest.
+
+A typed address may be an IPv4 address or a host name, either with `:port`. A name is looked up at every connect
+attempt with `GetAddrInfoExW` in its asynchronous form, whose event the network thread waits on beside its sockets;
+it is cancelled (and waited for) when the follower stops, and gives up after 10 s. That form exists from Windows 8;
+on Windows 7 a name gives a message to type the IP address (Jon, 2026-12-05: "Win 8+ only"). When the name cannot be
+looked up and the leader's id is known, the follower searches for it as before; a name the user typed is kept as the
+saved address even when the search connects by IP. When the search finds the leader on several addresses, the one
+saved before is preferred, so a leader on two networks does not rewrite the settings at every reconnect.
 
 ### 8.2 Processing a manifest
 
@@ -483,7 +509,10 @@ as a local copy". As built:
   putting it back is a new track added here). Without an own order the result is the leader's order without the kept-out tracks, each
   kept-out record taking the first occurrence after the first occurrence of the track it followed (the first
   occurrence if there is none), with each kept-in track after the first occurrence of the track it followed (at the
-  end if that one is gone). With an own order the
+  end if that one is gone). Where a track occurs several times, that rule can put a removal or an addition at another
+  copy of it than the one the user changed at the next leader edit (audit 2026-12-05, C2): the order of identical
+  tracks moves, no track is lost or added. A track added after one that the leader later removes stays at the end.
+  With an own order the
   follower's playlist stays as it is except that tracks the leader removed leave (the last occurrences) and tracks
   the leader added go right after the track they follow on the leader (Jon: "Next to its neighbours"); a reorder on
   the leader changes nothing (Jon: "Keep the follower's order").
@@ -500,7 +529,18 @@ A follower deletes a mirror (`on_playlists_removing` reads the tag before it is 
   that exists takes the id off the list again.
 - with "Deleted mirrors come back" ticked: nothing is remembered, and the next manifest pass recreates it.
 
+When the follower role stops (Off, another role, foobar2000 closing), the ids and names of its mirrors are stored with
+the leader's id. At the next start that record is read and cleared; mirrors of the same leader in it that no playlist
+holds any more are added to the "not wanted here" list, so a mirror deleted while the component was not following
+stays gone too (Jon, 2026-12-05: "Remember them"). A killed foobar2000 leaves no record, and such mirrors come back.
+
 ### 8.6 Clashes (same name, other tracks, first pairing)
+
+Where the leader and the follower each have several playlists of one name, a leader playlist is paired first with a
+follower playlist of that name that holds exactly its tracks; one without such a partner takes the first remaining
+playlist of that name that is not the exact partner of another leader playlist of the name, else the first
+remaining one. So identical playlists are adopted without a question whatever their order, and a playlist is
+never paired so that "Replace all mine" swaps two contents.
 
 Clashes are collected and shown in one window, once per connection when there are new ones, and reachable from the
 settings page while any are open ("3 playlists are waiting for your decision"). Per playlist:
@@ -571,10 +611,14 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
   The newest "before following" one is always kept (Jon, 2026-11-28: "Always keep it"), now within its own 30, and
   so is the oldest, which holds the playlists as they were before the component changed anything: it is not counted
   in the 30 (Jon, 2026-12-05: "Also keep the oldest"; each Off to Follower makes a new one). The
-  folder just written is never removed, even when the clock was set back and its name sorts first. Only `.fpl`
-  files are deleted; a folder that still holds anything else stays (`core/backup_names`).
+  folder just written is never removed, even when the clock was set back and its name sorts first; older ones are
+  ordered by the time in their names, so after the clock went back (or the autumn change to standard time) a
+  newer folder can be taken for an older one when more than 30 of one kind exist (audit 2026-12-05, C Q6). Only
+  files whose extension is exactly `.fpl` are deleted; a folder that still holds anything else stays
+  (`core/backup_names`).
 - The engine remembers which content it has saved, so a retry does not save it again; it trusts only the last 10
-  backups for that, since only 30 are kept on disk.
+  backups for that, since only 30 are kept on disk. A backup folder deleted by hand within that time is not noticed
+  (C Q7).
 - The settings page has **Open backups**, which creates the folder if needed and opens it in Explorer.
 
 ## 9. Autosave (foobar2000 1.x)
@@ -582,7 +626,9 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
 - Active when the running foobar2000 is older than 2.0 (`core_version_info_v2::test_version(2,0,0,0)` false) and the
   setting is on. On 2.x the controls are greyed with a note that foobar2000 saves by itself.
 - A playlist callback (content, order, created, renamed, removed, reordered; not selection, focus or tag updates)
-  sets a dirty flag. The first dirty event starts a one-shot timer of N minutes (default 5).
+  sets a dirty flag. The first dirty event starts a one-shot timer of N minutes (default 5). Content changes of an
+  autoplaylist or of a playlist named on the never-sync list do not set it (Jon, 2026-12-05: "Ignore them"): those
+  fill themselves as the user clicks around; the fallback still saves them.
 - On the timer: call `standard_commands::main_saveconfig()` on the main thread, clear the flag. If the call returns
   false, try again after 30 s.
 - Fallback: if no save of this kind happened for M minutes (default 60, 0 turns it off), save once. This catches
@@ -597,10 +643,18 @@ Stored as legacy `cfg_var` objects (target 80), one GUID each; seen to persist o
 them only at exit, so a kill loses them while it keeps the playlists (audit 2026-11-30, P1; rig `probe`
 2026-12-01: lost even 10 s after the write, kept after `main_saveconfig()`, which took 13 to 15 ms; 2.x's
 `configStore` lost a value killed within 300 ms). So whenever the follower changes its own state (the leader it
-learned, the "before following" record, the "not wanted here" list), and on Apply, the component asks foobar2000 to
-save the configuration on the next main-thread turn on 2.x. On 1.x it does nothing more: there the playlists wait
-for the same save, and autosave counts only playlist changes, as section 9 says. The "not wanted here" list stores names in hex, so names keep leading and trailing
-spaces and line breaks.
+learned, the "before following" record, the "not wanted here" list), the component asks foobar2000 to save the
+configuration on the next main-thread turn on 2.x. On 1.x it does nothing more there: the playlists wait for the
+same save, and autosave counts only playlist changes, as section 9 says. Apply on the settings page saves on both
+generations, after the role has restarted, so a new role, a new leader's id and the leader chosen survive a crash
+right after Apply (audit 2026-12-05, H10 and H13); on 1.x that is one save of configuration and playlists per Apply.
+The "not wanted here" list stores names in hex, so names keep leading and trailing spaces and line breaks.
+
+The page keeps what the follower learned while it was open: Apply writes the leader id, name and address the
+follower has stored unless the user changed the leader choice or the address on the page, so a page opened before
+the follower first connected does not write the empty id back (H4). A number box whose text is not the value that
+would be used (a port of 0 or above 65535, a delay of 0 or above 1440, a leading zero) counts as a change, and Apply
+shows the value used (H3). A change of the port alone does not restart a follower, which does not use it.
 
 | Setting | Default | Where |
 |---|---|---|
@@ -679,10 +733,10 @@ The step that replaces tracks reads the mirror once (20,000 paths), hashes it an
 | Firewall service stopped or disabled, or any socket call failing | Never a hang or a message box. If sockets work, the component works; if a call fails, the reason is shown and it retries every 30 s. |
 | Firewall on and the prompt unanswered or refused | The leader shows "listening" with no followers connected; followers keep retrying quietly. |
 | A track's file is missing on the follower | The entry stays in the playlist, as it would in foobar2000. |
-| Two playlists with one name on the leader | Both sync; ids keep them apart. First pairing by name takes them in order. |
+| Two playlists with one name on the leader | Both sync; ids keep them apart. First pairing by name takes exact partners by content first, then the rest in order (8.6). |
 | A playlist call is refused (modal loop elsewhere, shutdown) | Stop the pass, retry on the next tick; give up at shutdown. |
 | A malformed or oversized frame | Close the connection; never crash. Every length is checked against the frame and the limits. |
-| More than 16 followers | REFUSED 4. |
+| More than 16 followers | REFUSED 4. Followers not heard from within the ping interval and a sixth do not count (6.2). |
 
 ## 13. Repository layout
 
@@ -999,7 +1053,13 @@ Keyboard:
     format`, {0A40946C-5C1B-4d6c-8A6F-19FC5941FE32}, {6AD9F36A-0948-44e6-A9D7-772868AA08CC}), as files for Explorer
     (`FileGroupDescriptorW`, `FileContents`) and, for a single playlist, its name as text. Ctrl+X does the same and
     removes them. Ctrl+V inserts copied playlists before the focused one; with files on the clipboard it creates
-    "New Playlist (2)" (the next free number) holding them; with plain text it does nothing.
+    "New Playlist (2)" (the next free number) holding them; with plain text it does nothing. The panel differs in
+    one point: a pasted or dropped playlist keeps Unison's id or mirror mark only when no other playlist holds it
+    (after Cut, the playlist goes on being the mirror); a copy of a playlist that is still there gets none, so the
+    original stays the mirror, or on a leader keeps its id, and the copy is an ordinary playlist (audit 2026-12-05,
+    H9). A copy made by another component or by the built-in Playlist Manager carries the mark; when two
+    mirrors carry one mark, the one whose name and tracks match what was last applied keeps it, and on a tie the one
+    higher in the list.
 14. Renames, new and removed playlists, reorders and changed contents made anywhere else show at once.
 
 Still to measure, side by side with the panel: dragging playlists out to Explorer and to the playlist tabs; how the
@@ -1028,7 +1088,9 @@ Words only (Jon, 2026-12-05); there is no setting for the column's look.
 
 The tooltip over the cell is a sentence with the detail, for example "Mirror of ROBOT-PC: 2 removed here, own
 order"; the leader's "not shared" says why. Where two playlists of one's own share a name and only one is the
-subject of a decision, the one whose tracks the decision holds is marked. The roles count every change of their
+subject of a decision, the one the last pass paired with the leader's playlist is marked (by its position at that
+pass; a pass follows every change of the list at once, and reading the tracks to tell them apart would hash a whole
+playlist at every paint). The roles count every change of their
 state; the panel checks the count every 400 ms and redraws when it moved. Each state is worked out in `src/core` (the
 follower and leader engines answer it per playlist) and tested there.
 

@@ -3,6 +3,7 @@
 #include "net/client.h"
 #include "net/finder.h"
 #include "net/reactor.h"
+#include "net/resolver.h"
 #include "net/server.h"
 
 #include "core/messages.h"
@@ -153,7 +154,7 @@ struct RawFollower {
 	std::vector<unison::FollowerEvent> events;
 	bool closed_by_peer = false;
 
-	RawFollower(std::uint16_t port, const std::string& key = {}, const char* source = nullptr);
+	RawFollower(std::uint16_t port, const std::string& key = {}, const char* source = nullptr, std::optional<unison::Id> id = std::nullopt);
 	~RawFollower();
 	RawFollower(const RawFollower&) = delete;
 	RawFollower& operator=(const RawFollower&) = delete;

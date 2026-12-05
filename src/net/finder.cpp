@@ -20,9 +20,18 @@ std::vector<in_addr> broadcast_addresses() {
 	result.push_back(limited);
 	ULONG size = 0;
 	if (GetIpAddrTable(nullptr, &size, FALSE) != ERROR_INSUFFICIENT_BUFFER || size == 0) return result;
-	std::vector<std::uint8_t> buffer(size);
-	auto* table = reinterpret_cast<MIB_IPADDRTABLE*>(buffer.data());
-	if (GetIpAddrTable(table, &size, FALSE) != NO_ERROR) return result;
+	std::vector<std::uint8_t> buffer;
+	MIB_IPADDRTABLE* table = nullptr;
+	for (int attempt = 0; attempt < 4; ++attempt) {
+		buffer.assign(size + 4 * sizeof(MIB_IPADDRROW), 0);
+		size = static_cast<ULONG>(buffer.size());
+		table = reinterpret_cast<MIB_IPADDRTABLE*>(buffer.data());
+		const DWORD read = GetIpAddrTable(table, &size, FALSE);
+		if (read == NO_ERROR) break;
+		table = nullptr;
+		if (read != ERROR_INSUFFICIENT_BUFFER) break;
+	}
+	if (!table) return result;
 	for (DWORD i = 0; i < table->dwNumEntries; ++i) {
 		const DWORD address = table->table[i].dwAddr;
 		const DWORD mask = table->table[i].dwMask;
@@ -56,7 +65,7 @@ public:
 			finish(error);
 			return;
 		}
-		m_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		m_socket = make_socket(SOCK_DGRAM, IPPROTO_UDP);
 		if (m_socket == INVALID_SOCKET) {
 			finish("no socket: " + describe_error(WSAGetLastError()));
 			return;

@@ -5,8 +5,18 @@
 
 namespace unison::log {
 
+std::string printable(const std::string& text) {
+	std::string result;
+	result.reserve(text.size());
+	for (const char c : text) {
+		const unsigned char byte = static_cast<unsigned char>(c);
+		result += byte < 0x20 || byte == 0x7F ? ' ' : c;
+	}
+	return result;
+}
+
 void line(const std::string& text) {
-	console::print(("Unison: " + text).c_str());
+	console::print(("Unison: " + printable(text)).c_str());
 }
 
 bool detail_enabled() {

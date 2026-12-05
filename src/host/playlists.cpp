@@ -90,6 +90,29 @@ std::optional<MirrorTag> read_tag(std::size_t index) {
 	return decode_tag(ByteView(data.get_ptr(), data.get_size()));
 }
 
+void forget_copied_ids(std::size_t index) {
+	auto manager = playlist_manager_v2::get();
+	const std::size_t count = manager->get_playlist_count();
+	if (index >= count) return;
+	const std::optional<Id> main_id = read_main_id(index);
+	const std::optional<MirrorTag> tag = read_tag(index);
+	if (!main_id && !tag) return;
+	bool main_held = false;
+	bool tag_held = false;
+	for (std::size_t other = 0; other < count; ++other) {
+		if (other == index) continue;
+		if (main_id && read_main_id(other) == main_id) main_held = true;
+		if (!tag) continue;
+		const std::optional<MirrorTag> other_tag = read_tag(other);
+		if (other_tag && other_tag->playlist_id == tag->playlist_id) tag_held = true;
+	}
+	if (!main_held && !tag_held) return;
+	OwnChange guard;
+	if (main_held) manager->playlist_remove_property(index, guid_main_id);
+	if (tag_held) manager->playlist_remove_property(index, guid_mirror);
+	autosave::note_change();
+}
+
 std::size_t FollowerSide::count() {
 	return playlist_manager::get()->get_playlist_count();
 }

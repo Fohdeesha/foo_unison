@@ -32,6 +32,7 @@ Chosen chosen() {
 	Chosen value;
 	value.sync = settings::sync();
 	if (value.sync.role != settings::Role::follower) return value;
+	value.sync.port = 0;
 	const settings::Follow follow = settings::follow();
 	value.followed = follow.main_id;
 	value.address = follow.address;

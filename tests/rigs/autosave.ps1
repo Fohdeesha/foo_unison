@@ -152,6 +152,18 @@ try {
         Assert-Rig ($saved.Seconds -ge 57 -and $saved.Seconds -le 66) "the save came one minute after the change ($($saved.Seconds) s)"
         Assert-Rig (@($saved.Files | Where-Object { $_ -like 'playlists-v1.4\*' }).Count -gt 0) 'playlist files were written'
     }
+    Start-Sleep -Seconds 2
+    $before = Get-ProfileState $rig
+    New-TestPlaylist $rig 'Selection' 2
+    $created = Wait-ProfileChange $rig $before 100
+    Assert-Rig ($null -ne $created -and $created.Seconds -ge 57 -and $created.Seconds -le 66) "creating a playlist named on the never-sync list counts as a change ($(if ($created) { $created.Seconds }) s)"
+    Start-Sleep -Seconds 2
+    $before = Get-ProfileState $rig
+    $selection = Find-Playlist $rig 'Selection'
+    [void](Invoke-Driver $rig 'additems' @("$($selection.Index)", 'end', "0`tfile://D:\Music\Autosave Test\clicked 1.flac", "0`tfile://D:\Music\Autosave Test\clicked 2.flac"))
+    [void](Invoke-Driver $rig 'removeitems' @("$($selection.Index)", '0', '1'))
+    $quiet = Wait-ProfileChange $rig $before 80
+    Assert-Rig ($null -eq $quiet) "tracks added to and removed from Selection do not start the autosave delay (80 s)$(if ($quiet) { ': ' + ($quiet.Files -join ', ') })"
     Assert-Rig (Open-Page $rig) 'page opens again'
     Start-Sleep -Milliseconds 2500
     $page = Get-Page $rig
@@ -165,7 +177,7 @@ try {
 
     Assert-Rig (Open-Page $rig) 'page opens after the restart'
     $page = Get-Page $rig
-    Note "after a kill the page shows: checked $($page.Checked), '$($page.Delay)', '$($page.Fallback)'"
+    Assert-Rig ($page.Checked -eq 1 -and $page.Delay -eq '1' -and $page.Fallback -eq '0') "settings applied before the kill were kept (checked $($page.Checked), '$($page.Delay)', '$($page.Fallback)')"
     Assert-Rig (Set-Page $rig $false '1' '0') 'autosave switched off'
     Assert-Rig (Push-Apply $rig) 'Apply pressed'
     $page = Get-Page $rig
@@ -183,7 +195,7 @@ try {
 
     Assert-Rig (Open-Page $rig) 'page opens'
     $page = Get-Page $rig
-    Note "settings after the second kill (they were applied but never saved): checked $($page.Checked), '$($page.Delay)', '$($page.Fallback)'"
+    Assert-Rig ($page.Checked -eq 0 -and $page.Delay -eq '1' -and $page.Fallback -eq '0') "Apply saved the settings before the second kill (checked $($page.Checked), '$($page.Delay)', '$($page.Fallback)')"
     Assert-Rig (Set-Page $rig $true '1' '2') 'set to on, 1 minute, fallback 2 minutes'
     Assert-Rig (Push-Apply $rig) 'Apply pressed'
     Assert-Rig (Close-Page $rig) 'page closed'

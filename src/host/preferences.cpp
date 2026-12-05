@@ -28,6 +28,13 @@ struct Shown {
 	friend bool operator==(const Shown&, const Shown&) = default;
 };
 
+std::string trimmed_text(const std::string& text) {
+	const std::size_t first = text.find_first_not_of(" \t\r\n");
+	if (first == std::string::npos) return std::string();
+	const std::size_t last = text.find_last_not_of(" \t\r\n");
+	return text.substr(first, last - first + 1);
+}
+
 std::string without_default_port(const std::string& address) {
 	const std::string suffix = ":" + std::to_string(kDefaultPort);
 	if (address.size() > suffix.size() && address.compare(address.size() - suffix.size(), suffix.size(), suffix) == 0) return address.substr(0, address.size() - suffix.size());
@@ -131,7 +138,7 @@ public:
 
 	t_uint32 get_state() override {
 		t_uint32 result = preferences_state::resettable | preferences_state::dark_mode_supported;
-		if (m_window && !(shown() == stored())) result |= preferences_state::changed;
+		if (m_window && (!(shown() == stored()) || numbers_shown_differently())) result |= preferences_state::changed;
 		return result;
 	}
 
@@ -143,11 +150,11 @@ public:
 		if (!m_window) return;
 		const Shown value = shown();
 		settings::set_sync(value.sync);
-		settings::set_follow(value.follow);
+		settings::set_follow(follow_to_store(value.follow));
 		settings::set_autosave(value.autosave);
-		settings::keep_now();
 		autosave::settings_changed();
 		roles::settings_changed();
+		settings::keep_now_on_every_version();
 		m_search_note.clear();
 		show(stored());
 		show_status();
@@ -166,6 +173,23 @@ public:
 private:
 	static Shown stored() {
 		return Shown{settings::sync(), settings::follow(), settings::autosave()};
+	}
+
+	bool numbers_shown_differently() const {
+		const Shown value = shown();
+		return text_in(IDC_SYNC_PORT) != std::to_string(value.sync.port) || text_in(IDC_AUTOSAVE_DELAY) != std::to_string(value.autosave.delay_minutes) || text_in(IDC_AUTOSAVE_FALLBACK) != std::to_string(value.autosave.fallback_minutes);
+	}
+
+	settings::Follow follow_to_store(const settings::Follow& shown_follow) const {
+		const settings::Follow current = settings::follow();
+		if (!m_follow_touched) return current;
+		settings::Follow value = shown_follow;
+		if (value.main_id == m_follow_loaded.main_id && value.address == m_follow_loaded.address) {
+			value.main_id = current.main_id;
+			value.main_name = current.main_name;
+			value.address = current.address;
+		}
+		return value;
 	}
 
 	static INT_PTR CALLBACK dialog_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
@@ -320,7 +344,7 @@ private:
 			value.follow.main_id = choice.id;
 			if (!choice.id.is_zero()) value.follow.main_name = choice.name;
 		}
-		value.follow.address = text_in(IDC_FOLLOW_ADDRESS);
+		value.follow.address = trimmed_text(text_in(IDC_FOLLOW_ADDRESS));
 		value.follow.deleted_mirrors_return = IsDlgButtonChecked(m_window, IDC_FOLLOW_RETURN) == BST_CHECKED;
 		value.follow.read_tags = IsDlgButtonChecked(m_window, IDC_FOLLOW_TAGS) == BST_CHECKED;
 		value.follow.keep_order = m_rules.keep_order;

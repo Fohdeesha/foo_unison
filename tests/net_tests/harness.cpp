@@ -439,8 +439,8 @@ bool raw_closed_within(SOCKET socket, int timeout_ms, Bytes& received) {
 	return false;
 }
 
-RawFollower::RawFollower(std::uint16_t port, const std::string& key, const char* source)
-	: socket(raw_connect_from(port, source)), session(windows_platform(), Identity{random_id(windows_platform()), "Raw follower", key}, std::nullopt, now()) {}
+RawFollower::RawFollower(std::uint16_t port, const std::string& key, const char* source, std::optional<Id> id)
+	: socket(raw_connect_from(port, source)), session(windows_platform(), Identity{id ? *id : random_id(windows_platform()), "Raw follower", key}, std::nullopt, now()) {}
 
 RawFollower::~RawFollower() {
 	if (socket != INVALID_SOCKET) closesocket(socket);

@@ -11,6 +11,7 @@
 #include <SDK/ole_interaction.h>
 
 #include "host/log.h"
+#include "host/playlists.h"
 #include "host/sync_status.h"
 
 #include <algorithm>
@@ -355,6 +356,8 @@ private:
 	}
 
 	void OnDestroy() {
+		if (m_clipboard.is_valid() && OleIsCurrentClipboard(m_clipboard.get_ptr()) == S_OK) OleFlushClipboard();
+		m_clipboard.release();
 		m_keys.reset();
 		m_list.forget_drops();
 		KillTimer(kTotalsTimer);
@@ -369,7 +372,9 @@ private:
 		if (m_list.m_hWnd) m_list.SetFocus();
 	}
 
-	LRESULT OnRenameLater(UINT, WPARAM index, LPARAM) {
+	LRESULT OnRenameLater(UINT, WPARAM, LPARAM) {
+		const std::size_t index = m_renameIndex;
+		m_renameIndex = SIZE_MAX;
 		if (index >= playlist_manager::get()->get_playlist_count()) return 0;
 		m_list.SelectSingle(index);
 		m_list.EnsureItemVisible(index);
@@ -619,7 +624,8 @@ private:
 		manager->set_active_playlist(index);
 		m_list.SelectSingle(index);
 		m_list.EnsureItemVisible(index);
-		PostMessage(kMsgRename, index, 0);
+		m_renameIndex = index;
+		PostMessage(kMsgRename, 0, 0);
 	}
 
 	bool copy_selected() {
@@ -633,7 +639,9 @@ private:
 			desc.get_entry_name(0, name);
 			add_name_text(data.get_ptr(), name);
 		}
-		return SUCCEEDED(OleSetClipboard(data.get_ptr()));
+		if (FAILED(OleSetClipboard(data.get_ptr()))) return false;
+		m_clipboard = data;
+		return true;
 	}
 
 	bool clipboard_pasteable() {
@@ -681,6 +689,7 @@ private:
 			stream_reader_memblock_ref reader(side.get_ptr(), side.get_size());
 			const std::size_t made = manager->create_playlist_ex(name, SIZE_MAX, index, content, &reader, fb2k::noAbort);
 			if (made == SIZE_MAX) continue;
+			unison::playlists::forget_copied_ids(made);
 			if (first == SIZE_MAX) first = made;
 			index = made + 1;
 		}
@@ -779,7 +788,9 @@ private:
 				pfc::string8 name;
 				manager->recycler_get_name(i, name);
 				restore_names.emplace_back(name.get_ptr());
-				restore.AppendMenu(MF_STRING, IdRestoreBase + static_cast<UINT>(i), pfc::stringcvt::string_os_from_utf8(name).get_ptr());
+				std::string shown;
+				for (const char c : restore_names.back()) shown += c == '&' ? std::string("&&") : std::string(1, c == '\t' ? ' ' : c);
+				restore.AppendMenu(MF_STRING, IdRestoreBase + static_cast<UINT>(i), pfc::stringcvt::string_os_from_utf8(shown.c_str()).get_ptr());
 			}
 			menu.AppendMenu(MF_POPUP, reinterpret_cast<UINT_PTR>(restore.Detach()), L"Restore");
 		}
@@ -837,7 +848,10 @@ private:
 			if (chosen != SIZE_MAX) manager->set_active_playlist(chosen);
 			break;
 		case IdRename:
-			rename_focused();
+			if (chosen != SIZE_MAX) {
+				m_list.SelectSingle(chosen);
+				m_list.TableEdit_Start(chosen, 0);
+			}
 			break;
 		case IdRemove:
 			remove_selected();
@@ -868,28 +882,50 @@ private:
 	void on_items_added(t_size playlist, t_size, metadb_handle_list_cref, const bit_array&) override { changed(playlist); }
 	void on_items_removed(t_size playlist, const bit_array&, t_size, t_size) override { changed(playlist); }
 	void on_items_replaced(t_size playlist, const bit_array&, const pfc::list_base_const_t<t_on_items_replaced_entry>&) override { changed(playlist); }
-	void on_playlist_activate(t_size, t_size) override { m_list.UpdateItemsAll(); }
-	void on_playlist_renamed(t_size playlist, const char*, t_size) override { m_list.ReloadItem(playlist); }
-	void on_playlist_locked(t_size playlist, bool) override { m_list.ReloadItem(playlist); }
+	void on_playlist_activate(t_size, t_size) override {
+		if (m_list.m_hWnd) m_list.UpdateItemsAll();
+	}
+	void on_playlist_renamed(t_size playlist, const char*, t_size) override {
+		if (m_list.m_hWnd) m_list.ReloadItem(playlist);
+	}
+	void on_playlist_locked(t_size playlist, bool) override {
+		if (m_list.m_hWnd) m_list.ReloadItem(playlist);
+	}
 
 	void on_playlist_created(t_size playlist, const char*, t_size) override {
+		if (m_renameIndex != SIZE_MAX && playlist <= m_renameIndex) ++m_renameIndex;
 		if (playlist <= m_totals.size()) m_totals.insert(m_totals.begin() + static_cast<std::ptrdiff_t>(playlist), Totals());
-		m_list.OnItemsInserted(playlist, 1, false);
+		if (m_list.m_hWnd) m_list.OnItemsInserted(playlist, 1, false);
 	}
 
 	void on_playlists_reorder(const t_size* order, t_size count) override {
+		if (m_renameIndex != SIZE_MAX) {
+			std::size_t moved = SIZE_MAX;
+			for (std::size_t i = 0; i < count; ++i) {
+				if (order[i] == m_renameIndex) moved = i;
+			}
+			m_renameIndex = moved;
+		}
 		if (m_ownChange) return;
 		reload_totals_order(order, count);
-		m_list.OnItemsReordered(order, count);
+		if (m_list.m_hWnd) m_list.OnItemsReordered(order, count);
 	}
 
 	void on_playlists_removed(const bit_array& mask, t_size before, t_size) override {
-		if (!m_ownChange) {
-			std::vector<Totals> kept;
-			for (std::size_t i = 0; i < m_totals.size() && i < before; ++i) if (!mask[i]) kept.push_back(m_totals[i]);
-			m_totals = std::move(kept);
+		if (m_renameIndex != SIZE_MAX) {
+			if (m_renameIndex >= before || mask[m_renameIndex]) {
+				m_renameIndex = SIZE_MAX;
+			} else {
+				std::size_t below = 0;
+				for (std::size_t i = 0; i < m_renameIndex; ++i) if (mask[i]) ++below;
+				m_renameIndex -= below;
+			}
 		}
-		m_list.OnItemsRemoved(mask, before);
+		if (m_ownChange) return;
+		std::vector<Totals> kept;
+		for (std::size_t i = 0; i < m_totals.size() && i < before; ++i) if (!mask[i]) kept.push_back(m_totals[i]);
+		m_totals = std::move(kept);
+		if (m_list.m_hWnd) m_list.OnItemsRemoved(mask, before);
 	}
 
 	void on_changed_sorted(metadb_handle_list_cref, bool) override {
@@ -898,7 +934,7 @@ private:
 
 	void changed(std::size_t playlist) {
 		if (playlist < m_totals.size()) m_totals[playlist].valid = false;
-		m_list.ReloadItem(playlist);
+		if (m_list.m_hWnd) m_list.ReloadItem(playlist);
 	}
 
 	const ui_element_instance_callback_ptr m_callback;
@@ -909,6 +945,8 @@ private:
 	bool m_totalsStale = false;
 	bool m_ownChange = false;
 	unsigned m_statusRevision = 0;
+	std::size_t m_renameIndex = SIZE_MAX;
+	pfc::com_ptr_t<IDataObject> m_clipboard;
 	std::unique_ptr<KeyFilter> m_keys;
 	ManagerList m_list;
 

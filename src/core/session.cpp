@@ -208,8 +208,12 @@ void MainSession::ask_for_next() {
 }
 
 void MainSession::provide_playlist(const Id& id, std::vector<Entry> entries) {
+	provide_shared_playlist(id, std::make_shared<const std::vector<Entry>>(std::move(entries)));
+}
+
+void MainSession::provide_shared_playlist(const Id& id, std::shared_ptr<const std::vector<Entry>> entries) {
 	if (m_state != State::serving || !m_waiting_for_host || m_requests.empty() || m_requests.front() != id) return;
-	if (!can_send(entries)) {
+	if (!entries || !can_send(*entries)) {
 		playlist_missing(id);
 		return;
 	}
@@ -217,7 +221,7 @@ void MainSession::provide_playlist(const Id& id, std::vector<Entry> entries) {
 	m_requests.pop_front();
 	Transfer transfer;
 	transfer.id = id;
-	transfer.hash = content_hash(m_platform, entries);
+	transfer.hash = content_hash(m_platform, *entries);
 	transfer.entries = std::move(entries);
 	m_transfer = std::move(transfer);
 }
@@ -250,13 +254,14 @@ void MainSession::fill_output() {
 		PlaylistPart part;
 		part.id = transfer.id;
 		part.hash = transfer.hash;
-		part.total_entries = static_cast<std::uint32_t>(transfer.entries.size());
+		const std::vector<Entry>& entries = *transfer.entries;
+		part.total_entries = static_cast<std::uint32_t>(entries.size());
 		part.part_index = transfer.part_index++;
 		const std::size_t room = kMaxPartBytes - (3 * kMaxVarintBytes + kMaxPathBytes);
-		while (transfer.next_entry < transfer.entries.size() && part.data.size() <= room) {
-			transfer.encoder.append(transfer.entries[transfer.next_entry++], part.data);
+		while (transfer.next_entry < entries.size() && part.data.size() <= room) {
+			transfer.encoder.append(entries[transfer.next_entry++], part.data);
 		}
-		part.last = transfer.next_entry == transfer.entries.size();
+		part.last = transfer.next_entry == entries.size();
 		const bool finished = part.last;
 		send(part);
 		if (m_state == State::closed) return;
@@ -422,6 +427,10 @@ void FollowerSession::on_challenge(const Challenge& challenge, std::uint64_t) {
 	m_main_id = challenge.main_id;
 	m_main_nonce = challenge.nonce;
 	m_key_required = (challenge.flags & kFlagKeyRequired) != 0;
+	if (!m_identity.key.empty() && !m_key_required) {
+		close(CloseReason::main_failed_key_check);
+		return;
+	}
 	m_platform.random(m_nonce);
 	Hello hello;
 	hello.follower_id = m_identity.id;

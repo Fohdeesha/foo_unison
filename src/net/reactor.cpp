@@ -3,12 +3,14 @@
 #include <process.h>
 
 #include <algorithm>
+#include <string_view>
 
 namespace unison::net {
 
 namespace {
 
 constexpr std::size_t kMostWatched = WSA_MAXIMUM_WAIT_EVENTS - 1;
+constexpr DWORD kNoInherit = 0x80;
 
 }
 
@@ -56,6 +58,39 @@ bool parse_address(const std::string& text, std::uint16_t default_port, sockaddr
 	address.sin_family = AF_INET;
 	address.sin_port = htons(static_cast<u_short>(port));
 	return inet_pton(AF_INET, host.c_str(), &address.sin_addr) == 1;
+}
+
+void keep_private(SOCKET socket) {
+	if (socket != INVALID_SOCKET) SetHandleInformation(reinterpret_cast<HANDLE>(socket), HANDLE_FLAG_INHERIT, 0);
+}
+
+SOCKET make_socket(int type, int protocol) {
+	SOCKET made = WSASocketW(AF_INET, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED | kNoInherit);
+	if (made != INVALID_SOCKET) return made;
+	made = WSASocketW(AF_INET, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED);
+	keep_private(made);
+	return made;
+}
+
+bool split_host(const std::string& text, std::uint16_t default_port, std::string& host, std::uint16_t& port) {
+	const std::size_t colon = text.find(':');
+	if (colon != text.rfind(':')) return false;
+	host = colon == std::string::npos ? text : text.substr(0, colon);
+	unsigned long number = default_port;
+	if (colon != std::string::npos) {
+		const std::string digits = text.substr(colon + 1);
+		if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) return false;
+		number = std::stoul(digits);
+		if (number < 1 || number > 65535) return false;
+	}
+	if (host.empty() || host.size() > 253) return false;
+	for (const char c : host) {
+		const unsigned char byte = static_cast<unsigned char>(c);
+		if (byte <= 0x20 || byte == 0x7F || std::string_view("/\\@,;\"'<>[]{}|").find(c) != std::string_view::npos) return false;
+	}
+	if (host.front() == '.' || host.front() == '-' || host.back() == '-') return false;
+	port = static_cast<std::uint16_t>(number);
+	return true;
 }
 
 Reactor::Reactor(Poster post_to_main) : m_post(std::move(post_to_main)), m_wake(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
@@ -200,7 +235,7 @@ bool Reactor::attach(SOCKET socket, long events, Source* source, std::string& er
 		watched.source = source;
 		return true;
 	}
-	if (m_watched.size() >= kMostWatched) {
+	if (m_watched.size() + m_handles.size() >= kMostWatched) {
 		error = "too many sockets are open";
 		return false;
 	}
@@ -226,6 +261,24 @@ void Reactor::detach(SOCKET socket) {
 		m_watched.erase(watched);
 		return;
 	}
+}
+
+bool Reactor::watch_handle(HANDLE handle, Task signaled, std::string& error) {
+	for (auto& watched : m_handles) {
+		if (watched.first != handle) continue;
+		watched.second = std::move(signaled);
+		return true;
+	}
+	if (m_watched.size() + m_handles.size() >= kMostWatched) {
+		error = "too many sockets are open";
+		return false;
+	}
+	m_handles.emplace_back(handle, std::move(signaled));
+	return true;
+}
+
+void Reactor::unwatch_handle(HANDLE handle) {
+	m_handles.erase(std::remove_if(m_handles.begin(), m_handles.end(), [handle](const auto& watched) { return watched.first == handle; }), m_handles.end());
 }
 
 unsigned __stdcall Reactor::thread_entry(void* self) {
@@ -309,6 +362,11 @@ void Reactor::loop() {
 			events.push_back(watched.event);
 			sockets.push_back(watched.socket);
 		}
+		std::vector<HANDLE> handles;
+		for (const auto& watched : m_handles) {
+			events.push_back(watched.first);
+			handles.push_back(watched.first);
+		}
 		const DWORD result = WaitForMultipleObjects(static_cast<DWORD>(events.size()), events.data(), FALSE, wait_time(now_ms()));
 		if (result == WAIT_FAILED) {
 			Sleep(10);
@@ -316,6 +374,16 @@ void Reactor::loop() {
 		}
 		ResetEvent(m_wake);
 		if (result != WAIT_TIMEOUT) {
+			for (HANDLE handle : handles) {
+				if (WaitForSingleObject(handle, 0) != WAIT_OBJECT_0) continue;
+				const auto watched = std::find_if(m_handles.begin(), m_handles.end(), [handle](const auto& item) { return item.first == handle; });
+				if (watched == m_handles.end()) continue;
+				const Task signaled = watched->second;
+				try {
+					if (signaled) signaled();
+				} catch (...) {
+				}
+			}
 			for (SOCKET socket : sockets) {
 				const auto watched = std::find_if(m_watched.begin(), m_watched.end(), [socket](const Watched& item) { return item.socket == socket; });
 				if (watched == m_watched.end()) continue;
@@ -338,6 +406,7 @@ void Reactor::loop() {
 		WSACloseEvent(watched.event);
 	}
 	m_watched.clear();
+	m_handles.clear();
 }
 
 }

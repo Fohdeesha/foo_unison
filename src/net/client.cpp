@@ -32,7 +32,7 @@ public:
 			fail(CloseReason::none, startup);
 			return;
 		}
-		m_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		m_socket = make_socket(SOCK_STREAM, IPPROTO_TCP);
 		if (m_socket == INVALID_SOCKET) {
 			fail(CloseReason::none, "no socket: " + describe_error(WSAGetLastError()));
 			return;

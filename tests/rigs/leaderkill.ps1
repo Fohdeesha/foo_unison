@@ -114,9 +114,9 @@ function Test-All($main, $followers, [string]$what, [double]$timeout = 120) {
         Assert-Rig ($own.Count -eq 1 -and $own[0].Entries.Count -eq 2) "${what}: $($follower.Name) still has its own playlist Mine untouched"
         Assert-Rig (-not $follower.Process.HasExited) "${what}: $($follower.Name) is still running"
         $console = @((Invoke-Driver $follower 'console' @('clear') 20) | Where-Object { $_ -like '*Unison*' } | ForEach-Object { ($_ -split "`t", 2)[1] })
-        $changes = @($console | Where-Object { $_ -like '*changes from the leader*' -or $_ -like '*saved a backup*' -or $_ -like '*kept your changes*' -or $_ -like '*did not allow*' -or $_ -like '*decision*' })
+        $changes = @($console | Where-Object { $_ -like '*Unison: synced: *' -or $_ -like '*saved a backup*' -or $_ -like '*kept your changes*' -or $_ -like '*did not allow*' -or $_ -like '*decision*' })
         foreach ($line in $changes) { Note "${what}: $($follower.Name): $line" }
-        $deleted = @($console | Where-Object { $_ -like '*changes from the leader*' -and $_ -match '\d+ deleted' })
+        $deleted = @($console | Where-Object { $_ -like '*Unison: synced: *' -and $_ -match '\d+ deleted' })
         $saved = @($console | Where-Object { $_ -like '*before deleting mirrors*' })
         if ($deleted.Count -gt 0 -and $saved.Count -eq 0) { Note "${what}: $($follower.Name) deleted mirrors without a new backup (allowed only when the same content was saved before)" }
         $copies = @($console | Where-Object { $_ -like '*kept your changes*' })

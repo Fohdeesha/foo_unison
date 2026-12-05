@@ -26,16 +26,20 @@ Settings, at Preferences > Tools > Unison:
 
 - **Save configuration and playlists to disk after playlists change**: on by default.
 - **Minutes to wait after the first unsaved change**: 5 by default, 1 to 1440. The save happens this long after the
-  first change that has not been saved yet; further changes in that time do not push it back.
+  first change that has not been saved yet; further changes in that time do not push it back. Tracks added to,
+  removed from or moved in an autoplaylist or a playlist named on the never-sync list ("Selection" and "Library
+  Viewer Selection" at first) do not count as a change, since those playlists fill themselves as you click around;
+  they are saved with the next save or at the interval below.
 - **Also save every so many minutes, changed or not**: 60 by default, 0 turns it off. This catches settings changes
   that foobar2000 does not report to components.
 
 The page shows when the last save happened. While nothing changes, nothing is written, apart from that slow
-interval. A playlist changed less than the set number of minutes before a crash can still be lost.
+interval. A playlist changed less than the set number of minutes before a crash can still be lost. Pressing Apply on
+the page also saves once, so a role just chosen survives a crash.
 
 foobar2000 2.x saves changes by itself, so there the settings are greyed out and Unison does not save playlists.
-It only asks 2.x to write its configuration after Unison's own settings change, which 2.x would otherwise keep in
-memory until it closes.
+It only asks 2.x to write its configuration after Unison's own settings change or Apply is pressed, which 2.x would
+otherwise keep in memory until it closes.
 
 ## The leader
 
@@ -54,7 +58,11 @@ offline, so a long key is better than a short one. Without a key, a follower tru
 leader could also list tracks on a network share of its own, which the follower opens when it reads tags in the
 background.
   A PC that gives a wrong key is turned away for a second, then for twice as long after each further wrong key up
-  to a minute, and one address can hold at most 4 connections.
+  to a minute, and one address can hold at most 4 connections. A follower that has a key does not connect to a
+  leader without one.
+
+A leader serves up to 16 followers. A follower whose connection died without a word does not hold its place: when it
+connects again it replaces its old connection.
 - **Never sync playlists with these names**: one name per line, upper and lower case treated alike. It starts with
   "Selection" and "Library Viewer Selection", the playlists that foobar2000 and some components fill by themselves.
   Autoplaylists are never shared either.
@@ -98,9 +106,10 @@ Set **Role of this foobar2000** to **Follower** at Preferences > Tools > Unison.
 - **Leader to follow**: choosing Follower searches the local network by itself, and **Search** searches again.
   When exactly one leader answers and none was chosen before, it is picked for you; with more, pick one. The
   search takes about two seconds.
-- **Its address, if the search does not find it**: for a leader that the search cannot reach, type its address,
-  for example `192.168.1.20` or `192.168.1.20:47816`, and leave the list on "The address typed below". Computer
-  names are not looked up: type the IP address.
+- **Its address, if the search does not find it**: for a leader that the search cannot reach, type its IP address
+  or its name, for example `192.168.1.20`, `192.168.1.20:47816`, `studio-pc` or `studio-pc.lan:47816`, and leave the
+  list on "The address typed below". A name is looked up each time the follower connects, so it keeps working when
+  the leader's IP address changes. Looking up names needs Windows 8 or newer; on Windows 7 type the IP address.
 - **Network key**: the same key as on the leader, if it has one.
 - **A mirrored playlist deleted here comes back from the leader**: off by default, so a mirror you delete on this
   PC stays gone.
@@ -181,7 +190,10 @@ is unlocked. If something keeps changing a mirror right after it is put back, so
 minutes, that mirror is left alone; the page and the console say so, and **Sync now** or a restart tries again.
 
 A mirror you delete on a follower stays gone, unless the option above says otherwise. It is listed under
-**Decisions** and comes back with **Mirror again**.
+**Decisions** and comes back with **Mirror again**. This holds also for a mirror deleted while the PC was not
+following: Unison notes which mirrors there were when following stopped (the role set to Off, or foobar2000 closed),
+and ones missing at the next start stay gone the same way. After a crash there is no such note, and mirrors deleted
+since come back.
 
 ### Decisions
 
@@ -192,7 +204,9 @@ console say when one is waiting.
   you choose: keep yours as a "(local)" copy beside the mirror, replace yours with the leader's, or do not mirror
   that playlist on this PC. **Keep all mine as local copies**, **Replace all mine** and **Mirror none of them**
   answer every listed playlist at once; Replace all mine asks first, and each playlist it replaces is saved to a
-  backup. A playlist with the same name and the same tracks, or an empty one, simply becomes the mirror.
+  backup. A playlist with the same name and the same tracks, or an empty one, simply becomes the mirror. Where
+  several playlists share a name on both PCs, each of the leader's is matched first with one of yours that holds
+  the same tracks, whatever the order.
 - **The leader removed five or more playlists at once, or more than a quarter of them.** They are kept until
   you choose **Delete them** or **Keep them** ("it" when there is one); kept ones become ordinary playlists. Fewer
   deletions are carried out without asking. A deleted mirror is saved to a backup first (above), and also goes to
@@ -209,6 +223,8 @@ View > Unison Playlist Manager opens a copy of foobar2000's own Playlist Manager
 says what Unison does with each playlist. It can also be placed in a Default UI layout as an element of the same
 name. Its columns, menus, keys, renaming, moving playlists by dragging, dropping files onto it and the clipboard
 work as in the built-in one; the Sync column is switched on and off with the others by right-clicking the header.
+One difference: a copy of a playlist pasted or dropped into it is an ordinary playlist, so the original stays the
+mirror (or, on the leader, stays the playlist followers mirror). A playlist cut and pasted is still the same one.
 
 On a follower:
 

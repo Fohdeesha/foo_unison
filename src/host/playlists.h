@@ -24,6 +24,7 @@ std::optional<Id> read_main_id(std::size_t index);
 bool write_main_id(std::size_t index, const Id& id);
 
 std::optional<MirrorTag> read_tag(std::size_t index);
+void forget_copied_ids(std::size_t index);
 
 class MainSide : public MainHost {
 public:

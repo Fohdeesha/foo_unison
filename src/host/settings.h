@@ -45,6 +45,8 @@ Follow follow();
 void set_follow(const Follow& value);
 std::vector<NotWantedItem> not_wanted();
 void set_not_wanted(const std::vector<NotWantedItem>& value);
+std::vector<NotWantedItem> mirrors_at_stop();
+void set_mirrors_at_stop(const std::vector<NotWantedItem>& value);
 std::string backed_up_for();
 void set_backed_up_for(const std::string& value);
 
@@ -58,6 +60,7 @@ std::vector<std::string> ignore_names();
 
 Id instance_id();
 void keep_now();
+void keep_now_on_every_version();
 std::string computer_name();
 std::uint16_t discovery_port();
 bool verbose_log();

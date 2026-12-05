@@ -52,6 +52,7 @@ void enable_buttons(HWND window) {
 void refresh(HWND window) {
 	State& s = state();
 	s.revision = follower_role::decisions_revision();
+	const bool clash_chosen = selected(window, IDC_CLASH_LIST, s.clashes.size()) < s.clashes.size();
 	const std::size_t clash_before = selected(window, IDC_CLASH_LIST, s.clashes.size());
 	const std::size_t skipped_before = selected(window, IDC_SKIPPED_LIST, s.skipped.size());
 	s.clashes = follower_role::clashes();
@@ -60,7 +61,7 @@ void refresh(HWND window) {
 
 	SendDlgItemMessageW(window, IDC_CLASH_LIST, LB_RESETCONTENT, 0, 0);
 	for (const Clash& clash : s.clashes) add_line(window, IDC_CLASH_LIST, "\"" + clash.name + "\": " + tracks(clash.local_entries) + " here, " + tracks(clash.main_entries) + " on the leader");
-	if (!s.clashes.empty()) SendDlgItemMessageW(window, IDC_CLASH_LIST, LB_SETCURSEL, (std::min)(clash_before, s.clashes.size() - 1), 0);
+	if (clash_chosen && !s.clashes.empty()) SendDlgItemMessageW(window, IDC_CLASH_LIST, LB_SETCURSEL, (std::min)(clash_before, s.clashes.size() - 1), 0);
 
 	std::string question = "The leader removed no playlists that need a decision.";
 	if (!s.deletions.empty()) {
@@ -90,13 +91,13 @@ void decide_clash(HWND window, ClashChoice choice) {
 void decide_all_clashes(HWND window, ClashChoice choice) {
 	State& s = state();
 	if (s.clashes.empty()) return;
+	std::vector<Id> ids;
+	for (const Clash& clash : s.clashes) ids.push_back(clash.id);
 	if (choice == ClashChoice::replace_mine) {
-		const std::string question = "Replace " + std::string(s.clashes.size() == 1 ? "your playlist" : "all " + std::to_string(s.clashes.size()) + " of your playlists") + " listed here with the leader's? Each one is saved to a backup first.";
+		const std::string question = "Replace " + std::string(ids.size() == 1 ? "your playlist" : "all " + std::to_string(ids.size()) + " of your playlists") + " listed here with the leader's? Each one is saved to a backup first.";
 		const pfc::stringcvt::string_wide_from_utf8 wide(question.c_str());
 		if (MessageBoxW(window, wide.get_ptr(), L"Unison", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
 	}
-	std::vector<Id> ids;
-	for (const Clash& clash : s.clashes) ids.push_back(clash.id);
 	for (const Id& id : ids) follower_role::resolve_clash(id, choice);
 	refresh(window);
 }
