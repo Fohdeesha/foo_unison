@@ -790,6 +790,7 @@ try {
     Assert-Rig (Open-UnisonPage $one) "$($one.Name): the page opens"
     Assert-Rig ((Set-PageText $one $idKey $networkKey) -and (Push-RigApply $one)) "$($one.Name): the network key applied before the leader has it (it refuses that leader's proof until then; the leader logs no key refusal for it)"
     Assert-Rig (Close-UnisonPage $one) "$($one.Name): the page closes"
+    Assert-Rig ((Invoke-Driver $leader 'advconfig' @($verboseSetting, '1'))[0] -eq 'set') 'leader: the verbose log switch is on, which notes every refusal (the console line comes once a minute)'
     $leaderLines = (Get-Console $leader).Count
     $keyWatch = [Diagnostics.Stopwatch]::StartNew()
     [void](Set-LeaderText $leader $idKey $networkKey 'the network key' $port)

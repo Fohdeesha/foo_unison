@@ -174,6 +174,9 @@ function Test-MainRig($definition, [int]$port) {
     }
     $version = Invoke-Client @('abuse', '127.0.0.1', "$port", 'wrong-version')
     Assert-Rig ((Get-ClientValue $version 'closed_by_server') -eq '1' -and (Get-ClientValue $version 'frames_back') -eq '1,4:1') "another protocol version is refused with reason 1 ($($version -join ' ' -replace "`t", ' '))"
+    $paused = Invoke-Client @('abuse', '127.0.0.1', "$port", 'silent')
+    Assert-Rig ((Get-ClientValue $paused 'closed_by_server') -eq '1' -and [int](Get-ClientValue $paused 'after_ms') -lt 1000) "right after that refusal the address is turned away for a moment, as after a wrong key ($($paused -join ' ' -replace "`t", ' '))"
+    Start-Sleep -Seconds 3
     foreach ($kind in 'silent', 'half-hello') {
         $abuse = Invoke-Client @('abuse', '127.0.0.1', "$port", $kind)
         $after = [int](Get-ClientValue $abuse 'after_ms')

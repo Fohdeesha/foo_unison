@@ -288,15 +288,17 @@ void Role::on_left(const net::PeerLeft& left) {
 		log::detail("dropped " + left.address + (left.why.empty() ? std::string() : ": " + left.why));
 		return;
 	}
+	const std::string why = left.reason == CloseReason::refused_key ? std::string("it does not have the network key") : left.reason == CloseReason::refused_version ? left.why : std::to_string(kMaxFollowers) + " followers are connected already";
 	const std::string host = left.address.substr(0, left.address.rfind(':'));
 	const std::uint64_t now = now_ms();
 	const auto logged = m_refusals_logged.find(host);
-	if (logged != m_refusals_logged.end() && now - logged->second < kRefusalLogMs) return;
+	if (logged != m_refusals_logged.end() && now - logged->second < kRefusalLogMs) {
+		log::detail("refused " + left.address + ": " + why + " (noted in the console once a minute)");
+		return;
+	}
 	if (m_refusals_logged.size() >= kMostRefusalsLogged) m_refusals_logged.clear();
 	m_refusals_logged[host] = now;
-	if (left.reason == CloseReason::refused_key) log::line("refused " + left.address + ": it does not have the network key");
-	else if (left.reason == CloseReason::refused_version) log::line("refused " + left.address + ": " + left.why);
-	else log::line("refused " + left.address + ": " + std::to_string(kMaxFollowers) + " followers are connected already");
+	log::line("refused " + left.address + ": " + why);
 }
 
 ShareStatus Role::share_status(std::size_t index) {

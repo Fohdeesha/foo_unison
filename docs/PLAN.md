@@ -233,7 +233,8 @@ announce  "FUNI" | kind=2 | proto_major | nonce[8] (echo) | main_id[16] | tcp_po
   the console and does not serve. At most 16 followers at a time, and at most 4 connections from one address. A
   connection refused for a wrong key turns that address away for 1 s, then twice as long after each further wrong
   key up to 60 s, until a connection from it gets in (Jon, 2026-11-28: "Limits only"); a refusal for a wrong
-  version or for a full leader does the same, and the console notes a refusal once a minute per address. The key is
+  version or for a full leader does the same, and the console notes a refusal once a minute per address (the
+  verbose log notes every one). The key is
   checked only in the greeting; nothing afterwards is encrypted or signed, and the README says so.
 - Towards the 16 count only followers heard from within the last ping interval and a sixth, so a follower whose old
   connection died silently is not shut out by it; a follower id that connects again replaces its older session. When

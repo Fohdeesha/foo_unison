@@ -150,7 +150,7 @@ function Test-Follower([string]$label, [string]$installer, [string]$platform, $l
         Assert-Rig ($done -and (Push-RigApply $rig)) "$($rig.Name): Follower applied"
         Assert-Rig (Wait-Until { (Get-PageText $rig $idStatus) -like 'Connected to *' } 30) "$($rig.Name) follows: '$(Get-PageText $rig $idStatus)'"
         Assert-Rig (Close-UnisonPage $rig) "$($rig.Name): the page closes"
-        Assert-Rig (Wait-Until { (Get-Count $rig 'Big') -eq 2500 -and (Get-Count $rig 'Small') -eq 30 } 60) "$($rig.Name) mirrors Big and Small"
+        Assert-Rig (Wait-Until { (Get-Count $rig 'Big') -eq (Get-Count $leader 'Big') -and (Get-Count $rig 'Small') -eq (Get-Count $leader 'Small') } 60) "$($rig.Name) mirrors Big and Small with the leader's track counts"
         foreach ($wait in 20, 75) {
             Start-Sleep -Seconds $wait
             $before = Get-Tags $rig
