@@ -61,7 +61,7 @@ $cases = @(
         suite = 'net'
         name = 'the follower limit is decided when a connection opens, not at its greeting'
         file = 'src\net\server.cpp'
-        find = 'if (!peer.session->accepted()) peer.session->set_room(followers() < m_config.most_followers);'
+        find = 'if (!peer.session->accepted()) peer.session->set_room(followers_heard_lately() < m_config.most_followers);'
         replace = ''
         filter = 'net_connections_opened_before_the_main_filled_up_are_refused_at_the_greeting'
     },
@@ -71,7 +71,7 @@ $cases = @(
         file = 'src\net\server.cpp'
         find = 'if (++m_answers > kAnswersPerSecond) continue;'
         replace = ''
-        filter = 'net_discovery_ignores_junk_and_answers_at_a_limited_rate'
+        filter = 'net_discovery_answers_at_most_fifty_a_second_from_many_askers'
     },
     @{
         suite = 'net'
@@ -187,10 +187,10 @@ $cases = @(
     },
     @{
         suite = 'net'
-        name = 'a lookup that was replaced or dropped still reports'
+        name = 'a lookup that was replaced or dropped stays watched'
         file = 'src\net\resolver.cpp'
-        find = "	void stop() {`n		m_done = nullptr;"
-        replace = "	void stop() {`n"
+        find = "$tab${tab}m_reactor.unwatch_handle(m_pending->event);`n$tab${tab}api().cancel(&m_pending->cancel);"
+        replace = "$tab${tab}api().cancel(&m_pending->cancel);"
         filter = 'net_resolver_drops_a_lookup_when_destroyed_or_replaced'
     },
     @{
@@ -326,8 +326,8 @@ $cases = @(
         suite = 'net'
         name = 'a wrong key does not slow down the next try'
         file = 'src\net\server.cpp'
-        find = 'if (closed->reason == CloseReason::refused_key && m_config.pause_after_wrong_key) pause(peer.ip);'
-        replace = 'if (closed->reason == CloseReason::refused_key && m_config.pause_after_wrong_key && peer.ip == 1) pause(peer.ip);'
+        find = 'if (refused && m_config.pause_after_wrong_key) pause(peer.ip);'
+        replace = 'if (refused && m_config.pause_after_wrong_key && peer.ip == 1) pause(peer.ip);'
         filter = 'net_main_turns_an_address_away_for_a_while_after_a_wrong_key'
     },
     @{
@@ -463,7 +463,7 @@ $cases = @(
         name = 'mirrors are not kept when the leader gives its playlists new ids'
         file = 'src\core\follower_engine.cpp'
         find = 'if (const auto orphan = find_orphan(entry)) {'
-        replace = 'if (const auto orphan = find_candidate(std::string(), 1000000)) {'
+        replace = 'if (const auto orphan = find_mirror(Id())) {'
         filter = 'follower_a_main_that_lost_its_ids_keeps_every_mirror'
     },
     @{
@@ -527,7 +527,7 @@ $cases = @(
         name = 'a playlist changed while its backup was saved is taken over anyway'
         file = 'src\core\follower_engine.cpp'
         find = 'const auto index = find_by_content(item.name, item.local_hash, {});'
-        replace = 'const auto loose = find_candidate(item.name, 0); const auto index = loose ? std::optional<std::size_t>(loose->index) : std::nullopt;'
+        replace = 'const auto index = [&]() -> std::optional<std::size_t> { const std::size_t count = m_host.count(); for (std::size_t i = 0; i < count; ++i) { const LocalPlaylist info = m_host.describe(i); if (info.name == item.name && !mine(info)) return i; } return std::nullopt; }();'
         filter = 'follower_does_not_take_over_a_playlist_changed_while_its_backup_was_saved'
     },
     @{
@@ -638,8 +638,8 @@ $cases = @(
         suite = 'core'
         name = 'a follower mirrors a leader playlist named in its own ignore list'
         file = 'src\core\follower_engine.cpp'
-        find = 'if (ignored(entry.name) || not_wanted_contains(entry.id) || (entry.flags & kEntryHeld)) return true;'
-        replace = 'if (not_wanted_contains(entry.id) || (entry.flags & kEntryHeld)) return true;'
+        find = 'if (ignored(entry.name) || (entry.flags & kEntryHeld)) return true;'
+        replace = 'if (entry.flags & kEntryHeld) return true;'
         filter = 'follower_ignored_names_are_never_adopted_changed_or_deleted'
     },
     @{
@@ -686,8 +686,8 @@ $cases = @(
         suite = 'core'
         name = 'a playlist the leader cannot send is created empty on the follower'
         file = 'src\core\follower_engine.cpp'
-        find = 'if (ignored(entry.name) || not_wanted_contains(entry.id) || (entry.flags & kEntryHeld)) return true;'
-        replace = 'if (ignored(entry.name) || not_wanted_contains(entry.id)) return true;'
+        find = 'if (ignored(entry.name) || (entry.flags & kEntryHeld)) return true;'
+        replace = 'if (ignored(entry.name)) return true;'
         filter = 'follower_a_playlist_the_main_cannot_send_is_not_created_here'
     },
     @{
@@ -732,11 +732,11 @@ $cases = @(
     },
     @{
         suite = 'core'
-        name = 'a follower with a network key trusts a leader without it'
+        name = 'a follower with a network key trusts a leader whose proof is wrong'
         file = 'src\core\session.cpp'
         find = 'if (!equal_in_constant_time(expected, welcome.proof)) {'
         replace = 'if (m_main_id.is_zero() && !equal_in_constant_time(expected, welcome.proof)) {'
-        filter = 'session_follower_with_a_key_refuses_a_main_without_it'
+        filter = 'session_follower_with_a_key_refuses_a_main_whose_proof_is_wrong'
     },
     @{
         suite = 'core'
@@ -983,7 +983,7 @@ $cases = @(
         name = 'replace mine accepts a playlist that changed since the question'
         file = 'src\core\follower_engine.cpp'
         find = 'const auto candidate = find_by_content(clash.name, clash.local_hash, {});'
-        replace = 'const auto loose = find_candidate(clash.name, 0); const auto candidate = loose ? std::optional<std::size_t>(loose->index) : std::nullopt;'
+        replace = 'const auto candidate = [&]() -> std::optional<std::size_t> { const std::size_t count = m_host.count(); for (std::size_t i = 0; i < count; ++i) { const LocalPlaylist info = m_host.describe(i); if (info.name == clash.name && !mine(info)) return i; } return std::nullopt; }();'
         filter = 'follower_replace_mine_refuses_a_playlist_that_changed_since_the_question'
     },
     @{
@@ -1182,8 +1182,8 @@ $cases = @(
         suite = 'core'
         name = 'the status counts a stand-in as no change'
         file = 'src\core\local_changes.cpp'
-        find = 'if (item.merged) ++stand_ins;'
-        replace = 'if (item.merged) ++counts.removed;'
+        find = 'const auto partner = added_by_key.find(item.key);'
+        replace = 'const auto partner = added_by_key.end();'
         filter = 'status_counts_only_the_changes_a_person_made'
     },
     @{

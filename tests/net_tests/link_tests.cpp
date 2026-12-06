@@ -800,6 +800,49 @@ TEST(net_discovery_ignores_junk_and_answers_at_a_limited_rate) {
 	closesocket(asker);
 }
 
+TEST(net_discovery_answers_at_most_fifty_a_second_from_many_askers) {
+	LIMIT(60);
+	Bench bench;
+	Station station(bench.queue, bench.reactor, harness::server_config());
+	CHECK(station.open());
+	const sockaddr_in to = harness::loopback(station.udp_port);
+	std::vector<SOCKET> askers;
+	for (int i = 0; i < 30; ++i) {
+		const SOCKET one = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		CHECK(one != INVALID_SOCKET);
+		if (one == INVALID_SOCKET) continue;
+		sockaddr_in from = harness::loopback(0);
+		const std::string address = "127.0.0." + std::to_string(11 + i);
+		inet_pton(AF_INET, address.c_str(), &from.sin_addr);
+		CHECK(bind(one, reinterpret_cast<const sockaddr*>(&from), sizeof(from)) == 0);
+		askers.push_back(one);
+	}
+	DiscoveryQuery query;
+	windows_platform().random(query.nonce);
+	const Bytes datagram = encode_discovery(query);
+	const std::uint64_t next_second = (harness::now() / 1000 + 1) * 1000;
+	while (harness::now() < next_second) Sleep(1);
+	const std::uint64_t started = harness::now();
+	for (int round = 0; round < 4; ++round) {
+		for (const SOCKET one : askers) sendto(one, reinterpret_cast<const char*>(datagram.data()), static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+	}
+	const bool same_second = harness::now() / 1000 == started / 1000;
+	Sleep(500);
+	int answers = 0;
+	for (const SOCKET one : askers) {
+		for (;;) {
+			Bytes back;
+			if (harness::raw_read(one, back, 20) <= 0) break;
+			const auto announce = decode_discovery_announce(back);
+			if (announce && announce->nonce == query.nonce) ++answers;
+		}
+		closesocket(one);
+	}
+	harness::note("120 discovery questions from 30 addresses in one second got %d answers (the limit is 50 a second)", answers);
+	CHECK(answers >= 1);
+	if (same_second) CHECK(answers <= 50);
+}
+
 TEST(net_discovery_answers_another_asker_while_one_floods) {
 	LIMIT(60);
 	Bench bench;

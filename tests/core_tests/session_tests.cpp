@@ -333,6 +333,31 @@ TEST(session_follower_with_a_key_refuses_a_main_without_it) {
 	CHECK(pair.seen_by_main.empty());
 }
 
+TEST(session_follower_with_a_key_refuses_a_main_whose_proof_is_wrong) {
+	FollowerSession follower(windows_platform(), follower_identity("the right key"), std::nullopt, 0);
+	Challenge challenge;
+	challenge.main_id = main_identity().id;
+	challenge.nonce.fill(9);
+	challenge.flags = kFlagKeyRequired;
+	follower.receive(frame(challenge), 0);
+	const ByteView written = follower.output();
+	const Bytes hello_bytes(written.begin(), written.end());
+	follower.consumed(hello_bytes.size());
+	const auto messages = messages_in(hello_bytes);
+	CHECK_EQ(messages.size(), std::size_t{1});
+	if (messages.size() != 1) return;
+	const Hello& hello = std::get<Hello>(messages.at(0));
+	Welcome welcome;
+	welcome.proof = main_proof(windows_platform(), "another key", challenge.nonce, hello.nonce, hello.follower_id, challenge.main_id);
+	welcome.name = "Pretender";
+	follower.receive(frame(welcome), 0);
+	const auto events = follower.take_events();
+	CHECK(find_event<Established>(events) == nullptr);
+	const auto* closed = find_event<SessionClosed>(events);
+	CHECK(closed != nullptr && closed->reason == CloseReason::main_failed_key_check);
+	CHECK(follower.closed());
+}
+
 TEST(session_the_key_itself_never_travels) {
 	const std::string key = "a long and recognisable network key";
 	Pair pair(main_identity(key), follower_identity(key));
