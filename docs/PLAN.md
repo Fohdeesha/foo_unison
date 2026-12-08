@@ -491,7 +491,9 @@ as a local copy". As built:
   record. A track added that had been removed here cancels the removal: put back after the same track it was
   removed from (looking past tracks put back in the same edit and past neighbours that were removed too), or with
   no known position, it is an undo; anywhere else it is a move, which needs the moving option and gives the mirror
-  its own order. Neither needs the adding option. Otherwise, or with no record (a change made while the component was not running), the mirror is split as
+  its own order. Neither needs the adding option. A kept edit that leaves the mirror's tracks exactly the leader's,
+  in the leader's order (an undo of a move, say), clears the own order, so the mirror shows as synced again and
+  follows the leader's order. Otherwise, or with no record (a change made while the component was not running), the mirror is split as
   above, its local changes cleared; but a mirror whose tracks are then exactly the leader's is not split: its
   records are cleared and it is an exact copy again. The record of what a mirror holds is also taken for a playlist
   taken over as a mirror without a fetch, and, while a first backup is pending at start, for every mirror that

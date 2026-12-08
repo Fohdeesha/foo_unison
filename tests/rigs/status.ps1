@@ -301,6 +301,13 @@ try {
 
         [void](Invoke-Driver $follower 'probeunlock' @("$jazz"))
         [void](Test-Column $label 'after Jazz was unlocked' $panel @{ Jazz = 'synced'; Rock = 'edited' })
+
+        $blues = Find-Index $follower 'Blues'
+        [void](Invoke-Driver $follower 'undobackup' @("$blues"))
+        [void](Invoke-Driver $follower 'moveitem' @("$blues", '1', '0'))
+        [void](Test-Column $label 'after a track of Blues was moved' $panel @{ Blues = 'edited'; Rock = 'edited' })
+        [void](Invoke-Driver $follower 'undo' @("$blues"))
+        [void](Test-Column $label 'after the move was undone' $panel @{ Blues = 'synced'; Rock = 'edited' })
         Close-Panel $follower
     }
 

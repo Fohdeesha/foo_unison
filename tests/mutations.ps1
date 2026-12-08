@@ -115,6 +115,14 @@ $cases = @(
     },
     @{
         suite = 'core'
+        name = 'a mirror moved back into the leader''s order still counts as edited'
+        file = 'src\core\follower_engine.cpp'
+        find = "`tif (hash == kept.applied_hash) kept.local.own_order = false;`n"
+        replace = ''
+        filter = 'follower_shows_a_mirror_moved_back_into_the_leaders_order_as_synced'
+    },
+    @{
+        suite = 'core'
         name = 'a reorder is kept although its setting is off'
         file = 'src\core\local_changes.cpp'
         find = "`tif (edit.reordered && !rules.keep_order) return false;`n"

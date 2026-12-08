@@ -396,6 +396,7 @@ bool FollowerEngine::keep_local_edit(const Found& found, MirrorTag& tag, const s
 	if (!edit.any() || !allowed(edit, m_settings.rules)) return false;
 	MirrorTag kept = tag;
 	absorb(kept.local, edit, shown->second, now);
+	if (hash == kept.applied_hash) kept.local.own_order = false;
 	kept.shown_hash = hash;
 	if (kept.local.empty() && hash == kept.applied_hash) kept.shown_hash.reset();
 	if (!m_host.set_tag(found.index, &kept)) {

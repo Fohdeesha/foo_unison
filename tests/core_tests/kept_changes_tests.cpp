@@ -48,6 +48,12 @@ void check_clean(World& world) {
 	CHECK(world.follower_engine.settled());
 }
 
+MirrorStatus status_of(World& world, const std::string& name) {
+	const auto index = world.follower_side.index_of(name);
+	CHECK(index.has_value());
+	return index ? world.follower_engine.status_of(*index, world.follower_side.describe(*index)) : MirrorStatus::own;
+}
+
 }
 
 TEST(follower_keeps_its_own_order_in_a_mirror_and_still_takes_the_leaders_changes) {
@@ -177,6 +183,51 @@ TEST(follower_makes_no_copy_when_an_edit_brings_a_mirror_back_to_the_leaders_tra
 		CHECK(rock && rock->tag->local.kept_out.size() == 1);
 		check_clean(world);
 	}
+}
+
+TEST(follower_shows_a_mirror_moved_back_into_the_leaders_order_as_synced) {
+	World world;
+	keep_everything(world);
+	world.main_add("Rock", songs({"a", "b", "c", "d"}));
+	world.connect();
+	world.settle();
+	world.user_edit("Rock", songs({"d", "b", "c", "a"}));
+	world.settle();
+	CHECK(status_of(world, "Rock") == MirrorStatus::edited);
+	world.user_edit("Rock", songs({"b", "d", "c", "a"}));
+	world.settle();
+	CHECK(status_of(world, "Rock") == MirrorStatus::edited);
+	world.user_edit("Rock", songs({"a", "b", "c", "d"}));
+	world.settle();
+	LocalList* rock = mirror(world, "Rock");
+	CHECK(rock != nullptr);
+	if (!rock) return;
+	CHECK(rock->tag->local.empty());
+	CHECK(!rock->tag->shown_hash.has_value());
+	CHECK(status_of(world, "Rock") == MirrorStatus::synced);
+	leader_sets(world, "Rock", songs({"c", "a", "b", "d"}));
+	CHECK(mirror(world, "Rock")->entries == songs({"c", "a", "b", "d"}));
+	world.user_edit("Rock", songs({"a", "c", "b", "d"}));
+	world.settle();
+	leader_sets(world, "Rock", songs({"c", "a", "b", "d", "e"}));
+	CHECK(mirror(world, "Rock")->entries == songs({"a", "c", "b", "d", "e"}));
+	CHECK(status_of(world, "Rock") == MirrorStatus::edited);
+	world.user_edit("Rock", songs({"c", "a", "b", "d", "e"}));
+	world.settle();
+	CHECK(mirror(world, "Rock")->tag->local.empty());
+	CHECK(status_of(world, "Rock") == MirrorStatus::synced);
+	world.user_edit("Rock", songs({"c", "b", "d", "e"}));
+	world.settle();
+	world.user_edit("Rock", songs({"b", "c", "d", "e"}));
+	world.settle();
+	world.user_edit("Rock", songs({"c", "b", "d", "e"}));
+	world.settle();
+	CHECK(mirror(world, "Rock")->entries == songs({"c", "b", "d", "e"}));
+	CHECK_EQ(mirror(world, "Rock")->tag->local.kept_out.size(), std::size_t{1});
+	CHECK(status_of(world, "Rock") == MirrorStatus::edited);
+	CHECK_EQ(world.follower_side.copies, 0);
+	CHECK_EQ(world.counts.split, 0u);
+	check_clean(world);
 }
 
 TEST(follower_with_no_record_of_a_mirror_splits_an_edit_instead_of_guessing) {
