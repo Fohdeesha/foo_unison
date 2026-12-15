@@ -1066,14 +1066,29 @@ std::size_t FollowerEngine::use_leader_order() {
 	return changed;
 }
 
+bool FollowerEngine::revertible(const LocalPlaylist& playlist) const {
+	return mine(playlist) && !playlist.tag->local.empty() && !ignored(playlist.name);
+}
+
 std::size_t FollowerEngine::make_exact_copies() {
 	const std::size_t count = m_host.count();
 	for (std::size_t index = 0; index < count; ++index) {
 		const LocalPlaylist info = m_host.describe(index);
-		if (!mine(info) || info.tag->local.empty() || ignored(info.name)) continue;
-		add_once(m_resets, info.tag->playlist_id);
+		if (revertible(info)) add_once(m_resets, info.tag->playlist_id);
 	}
 	return m_resets.size();
+}
+
+std::size_t FollowerEngine::revert_to_leader(const std::vector<Id>& ids) {
+	std::vector<Id> queued;
+	const std::size_t count = m_host.count();
+	for (std::size_t index = 0; index < count; ++index) {
+		const LocalPlaylist info = m_host.describe(index);
+		if (!revertible(info) || !contains(ids, info.tag->playlist_id)) continue;
+		add_once(queued, info.tag->playlist_id);
+		add_once(m_resets, info.tag->playlist_id);
+	}
+	return queued.size();
 }
 
 void FollowerEngine::reset_step() {

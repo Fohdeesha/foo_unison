@@ -54,6 +54,25 @@ MirrorStatus status_of(World& world, const std::string& name) {
 	return index ? world.follower_engine.status_of(*index, world.follower_side.describe(*index)) : MirrorStatus::own;
 }
 
+LocalList own_list(const std::string& name, std::vector<Entry> entries) {
+	LocalList list;
+	list.name = name;
+	list.entries = std::move(entries);
+	return list;
+}
+
+Id id_of(World& world, const std::string& name) {
+	const LocalList* list = mirror(world, name);
+	CHECK(list != nullptr);
+	return list ? list->tag->playlist_id : Id();
+}
+
+bool revertible(World& world, const std::string& name) {
+	const auto index = world.follower_side.index_of(name);
+	CHECK(index.has_value());
+	return index && world.follower_engine.revertible(world.follower_side.describe(*index));
+}
+
 }
 
 TEST(follower_keeps_its_own_order_in_a_mirror_and_still_takes_the_leaders_changes) {
@@ -368,6 +387,160 @@ TEST(follower_does_not_make_exact_copies_when_their_backup_fails) {
 	CHECK(mirror(world, "Rock")->entries == songs({"c", "b"}));
 	CHECK(!mirror(world, "Rock")->tag->local.empty());
 	CHECK(std::any_of(world.log.begin(), world.log.end(), [](const std::string& line) { return line.find("not made an exact copy") != std::string::npos; }));
+	check_clean(world);
+}
+
+TEST(follower_reverts_only_the_chosen_mirror_to_the_leader_after_a_backup) {
+	World world;
+	keep_everything(world);
+	world.main_add("Rock", songs({"a", "b", "c", "d"}));
+	world.main_add("Jazz", songs({"e", "f", "g"}));
+	world.connect();
+	world.settle();
+	world.user_edit("Rock", songs({"d", "a", "mine", "c"}));
+	world.user_edit("Jazz", songs({"g", "e"}));
+	world.settle();
+	CHECK(status_of(world, "Rock") == MirrorStatus::edited);
+	CHECK(status_of(world, "Jazz") == MirrorStatus::edited);
+	world.follower_side.hold_backups = true;
+	CHECK_EQ(world.follower_engine.revert_to_leader({id_of(world, "Rock")}), std::size_t{1});
+	world.settle();
+	CHECK(mirror(world, "Rock")->entries == songs({"d", "a", "mine", "c"}));
+	CHECK(!world.follower_side.backups.empty());
+	if (!world.follower_side.backups.empty()) {
+		const fakes::Backup& saved = world.follower_side.backups.back();
+		CHECK(saved.reason == BackupReason::making_exact_copies);
+		CHECK_EQ(saved.playlists.size(), std::size_t{1});
+		if (saved.playlists.size() == 1) {
+			CHECK_EQ(saved.playlists.front().name, std::string("Rock"));
+			CHECK(saved.playlists.front().entries == songs({"d", "a", "mine", "c"}));
+		}
+	}
+	world.follower_side.hold_backups = false;
+	world.follower_side.finish_backups(true);
+	world.settle();
+	LocalList* rock = mirror(world, "Rock");
+	CHECK(rock->entries == songs({"a", "b", "c", "d"}));
+	CHECK(rock->tag->local.empty());
+	CHECK(!rock->tag->shown_hash.has_value());
+	CHECK(!rock->tag->refresh);
+	CHECK(status_of(world, "Rock") == MirrorStatus::synced);
+	CHECK(mirror(world, "Jazz")->entries == songs({"g", "e"}));
+	CHECK(!mirror(world, "Jazz")->tag->local.empty());
+	CHECK(status_of(world, "Jazz") == MirrorStatus::edited);
+	leader_sets(world, "Rock", songs({"a", "b", "c", "d", "h"}));
+	CHECK(mirror(world, "Rock")->entries == songs({"a", "b", "c", "d", "h"}));
+	CHECK(mirror(world, "Jazz")->entries == songs({"g", "e"}));
+	world.user_edit("Rock", songs({"a", "c", "d", "h"}));
+	world.settle();
+	CHECK(status_of(world, "Rock") == MirrorStatus::edited);
+	CHECK_EQ(world.follower_engine.revert_to_leader({id_of(world, "Rock")}), std::size_t{1});
+	world.settle();
+	CHECK(mirror(world, "Rock")->entries == songs({"a", "b", "c", "d", "h"}));
+	CHECK(status_of(world, "Rock") == MirrorStatus::synced);
+	CHECK_EQ(world.follower_side.backups_of(BackupReason::making_exact_copies), std::size_t{2});
+	CHECK_EQ(world.follower_side.copies, 0);
+	check_clean(world);
+}
+
+TEST(follower_reverts_the_chosen_mirrors_with_changes_and_leaves_the_rest) {
+	World world;
+	keep_everything(world);
+	world.follower_side.playlists.push_back(own_list("Mine", songs({"m1", "m2"})));
+	world.main_add("Rock", songs({"a", "b", "c"}));
+	world.main_add("Jazz", songs({"d", "e", "f"}));
+	world.main_add("Pop", songs({"g", "h"}));
+	world.main_add("Soul", songs({"i", "j"}));
+	world.connect();
+	world.settle();
+	world.user_edit("Rock", songs({"c", "b", "a"}));
+	world.user_edit("Jazz", songs({"d", "f"}));
+	world.user_edit("Soul", songs({"i", "j", "mine"}));
+	world.settle();
+	const Id rock = id_of(world, "Rock");
+	const Id pop = id_of(world, "Pop");
+	const std::size_t before = world.follower_side.backups.size();
+	CHECK_EQ(world.follower_engine.revert_to_leader({rock, id_of(world, "Jazz"), pop, support::id_of(0x77)}), std::size_t{2});
+	world.settle();
+	CHECK_EQ(world.follower_side.backups.size(), before + 1);
+	if (world.follower_side.backups.size() == before + 1) {
+		const fakes::Backup& saved = world.follower_side.backups.back();
+		CHECK(saved.reason == BackupReason::making_exact_copies);
+		std::vector<std::string> names;
+		for (const LocalList& list : saved.playlists) names.push_back(list.name);
+		std::sort(names.begin(), names.end());
+		CHECK(names == (std::vector<std::string>{"Jazz", "Rock"}));
+	}
+	CHECK(mirror(world, "Rock")->entries == songs({"a", "b", "c"}));
+	CHECK(mirror(world, "Jazz")->entries == songs({"d", "e", "f"}));
+	CHECK(mirror(world, "Pop")->entries == songs({"g", "h"}));
+	CHECK(mirror(world, "Soul")->entries == songs({"i", "j", "mine"}));
+	CHECK(status_of(world, "Soul") == MirrorStatus::edited);
+	const LocalList* mine = world.follower_side.find("Mine");
+	CHECK(mine != nullptr && mine->entries == songs({"m1", "m2"}) && !mine->tag);
+	CHECK_EQ(world.follower_engine.revert_to_leader({rock, pop}), std::size_t{0});
+	world.settle();
+	CHECK_EQ(world.follower_side.backups.size(), before + 1);
+	CHECK_EQ(world.follower_side.copies, 0);
+	check_clean(world);
+}
+
+TEST(follower_offers_a_revert_only_for_its_mirrors_with_changes_of_its_own) {
+	World world;
+	keep_everything(world);
+	world.follower_side.playlists.push_back(own_list("Mine", songs({"m1"})));
+	world.main_add("Rock", songs({"a", "b", "c"}));
+	world.main_add("Jazz", songs({"d", "e"}));
+	world.main_add("Private", songs({"f", "g"}));
+	world.connect();
+	world.settle();
+	world.user_edit("Rock", songs({"a", "c"}));
+	world.user_edit("Private", songs({"g", "f"}));
+	world.settle();
+	CHECK(revertible(world, "Rock"));
+	CHECK(revertible(world, "Private"));
+	CHECK(!revertible(world, "Jazz"));
+	CHECK(!revertible(world, "Mine"));
+	LocalPlaylist other = world.follower_side.describe(*world.follower_side.index_of("Rock"));
+	other.tag->main_id = support::id_of(0xEE);
+	CHECK(!world.follower_engine.revertible(other));
+	world.disconnect();
+	world.settle();
+	CHECK(status_of(world, "Rock") == MirrorStatus::offline);
+	CHECK(revertible(world, "Rock"));
+	world.connect();
+	world.settle();
+	world.settings.ignore_names.push_back("Private");
+	world.reconfigure();
+	CHECK(!revertible(world, "Private"));
+	CHECK(revertible(world, "Rock"));
+	CHECK_EQ(world.follower_engine.revert_to_leader({id_of(world, "Private")}), std::size_t{0});
+	world.settle();
+	CHECK(mirror(world, "Private")->entries == songs({"g", "f"}));
+	CHECK(mirror(world, "Rock")->entries == songs({"a", "c"}));
+	check_clean(world);
+}
+
+TEST(follower_reverts_a_mirror_while_the_leader_is_away_once_it_is_back) {
+	World world;
+	keep_everything(world);
+	world.main_add("Rock", songs({"a", "b", "c"}));
+	world.connect();
+	world.settle();
+	world.user_edit("Rock", songs({"c", "a", "mine"}));
+	world.settle();
+	world.disconnect();
+	world.settle();
+	CHECK_EQ(world.follower_engine.revert_to_leader({id_of(world, "Rock")}), std::size_t{1});
+	world.settle();
+	CHECK_EQ(world.follower_side.backups_of(BackupReason::making_exact_copies), std::size_t{1});
+	CHECK(mirror(world, "Rock")->entries == songs({"c", "a", "mine"}));
+	CHECK(mirror(world, "Rock")->tag->local.empty());
+	world.connect();
+	world.settle();
+	CHECK(mirror(world, "Rock")->entries == songs({"a", "b", "c"}));
+	CHECK(status_of(world, "Rock") == MirrorStatus::synced);
+	CHECK_EQ(world.follower_side.copies, 0);
 	check_clean(world);
 }
 

@@ -524,6 +524,11 @@ as a local copy". As built:
   exact copies"), then clears their records and asks for the leader's content again; a mirror whose tracks changed
   while that backup was being saved is saved again first. It asks for confirmation first, as it removes tracks the
   user added.
+- **Revert to leader** (Jon, 2026-12-14, section 20.4) does the same for the playlists chosen in the Unison Playlist
+  Manager only: the mirrors among them with changes of their own (not on the never-sync list) go into the same queue,
+  so they are saved to one backup ("before making exact copies") and then made exact copies; other mirrors keep
+  their changes. No question is asked (Jon: "No question, just do it"). While the leader cannot be reached the
+  backup is saved and the records cleared at once, and the leader's content is applied at the next connect.
 
 A follower deletes a mirror (`on_playlists_removing` reads the tag before it is gone):
 
@@ -1132,3 +1137,23 @@ follower and leader engines answer it per playlist) and tested there.
   `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR`); the SDK's own libPPUI project builds with `/MT`.
 - Tests: rig `manager` runs every item of 20.1 against the built-in Playlist Manager and against the Unison one in the
   same foobar2000 and compares what each did; 1.6.20, 2.26.3 x86 and x64.
+
+### 20.4 Revert to leader
+
+Jon, 2026-12-14: "Is there a simple way on a follower to revert an edited playlist back to leader? like right
+clicking on it in playlist viewer and pressing revert to leader, it undoes any changes follower has made and goes back
+to the exact contents of the leader and continues following the leader entirely". Question prompt, same day
+(verbatim): name "Revert to leader (Recommended)"; "No question, just do it" (the backup is the safety net); "Unison
+Playlist Manager only (Recommended)"; "Greyed unless edited, all selected (Recommended)".
+
+- The one item the panel adds to the built-in menu of 20.1 item 7: on a follower only (absent while Off or Leader),
+  after Create new and a line. It is greyed unless the selection holds a mirror of the followed leader with changes
+  of its own that is not on the never-sync list (`FollowerEngine::revertible`), whatever its word in the Sync column
+  ("edited", or "offline" or "held" with changes). Own playlists and "(local)" copies never qualify.
+- Choosing it reads the selection again and hands the mirrors that qualify to the engine (8.5); the console says
+  `reverting "Rock", "Jazz" to the leader's playlists, after a backup`. A mirror left alone (locked, or given up
+  after 3 copies) is reverted once it is taken up again.
+- Tests: core tests `follower_reverts_*` and `follower_offers_a_revert_*`; rig `revert` (a 1.6.20 leader, followers
+  on 1.6.20, 2.26.3 x86 and x64): the item's place and state on each kind of row and on empty space, one and three
+  selected, backups, the console line, the mirrors following the leader afterwards, a revert while the leader is
+  closed, and the item gone while Off or Leader.

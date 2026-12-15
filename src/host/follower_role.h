@@ -22,6 +22,8 @@ std::string status_text();
 void sync_now();
 std::size_t use_leader_order();
 std::size_t make_exact_copies();
+bool can_revert(std::size_t index);
+std::size_t revert_to_leader(const std::vector<std::size_t>& indices);
 std::vector<Clash> clashes();
 std::vector<PendingDeletion> pending_deletions();
 std::vector<NotWanted> not_wanted();

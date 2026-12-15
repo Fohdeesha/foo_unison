@@ -179,6 +179,46 @@ $cases = @(
     },
     @{
         suite = 'core'
+        name = 'revert to leader reverts every mirror with changes, not only the chosen ones'
+        file = 'src\core\follower_engine.cpp'
+        find = 'if (!revertible(info) || !contains(ids, info.tag->playlist_id)) continue;'
+        replace = 'if (!revertible(info) || ids.empty()) continue;'
+        filter = 'follower_reverts_only_the_chosen_mirror_to_the_leader_after_a_backup'
+    },
+    @{
+        suite = 'core'
+        name = 'revert to leader counts the playlists it was given, not the ones it reverts'
+        file = 'src\core\follower_engine.cpp'
+        find = 'return queued.size();'
+        replace = 'return ids.size();'
+        filter = 'follower_reverts_the_chosen_mirrors_with_changes_and_leaves_the_rest'
+    },
+    @{
+        suite = 'core'
+        name = 'revert to leader is offered for a mirror without changes of its own'
+        file = 'src\core\follower_engine.cpp'
+        find = 'return mine(playlist) && !playlist.tag->local.empty() && !ignored(playlist.name);'
+        replace = 'return mine(playlist) && !ignored(playlist.name);'
+        filter = 'follower_offers_a_revert_only_for_its_mirrors_with_changes_of_its_own'
+    },
+    @{
+        suite = 'core'
+        name = 'revert to leader is offered for a mirror on the never-sync list'
+        file = 'src\core\follower_engine.cpp'
+        find = 'return mine(playlist) && !playlist.tag->local.empty() && !ignored(playlist.name);'
+        replace = 'return mine(playlist) && !playlist.tag->local.empty();'
+        filter = 'follower_offers_a_revert_only_for_its_mirrors_with_changes_of_its_own'
+    },
+    @{
+        suite = 'core'
+        name = 'revert to leader is offered for a mirror of another leader'
+        file = 'src\core\follower_engine.cpp'
+        find = 'return mine(playlist) && !playlist.tag->local.empty() && !ignored(playlist.name);'
+        replace = 'return playlist.tag && !playlist.tag->local.empty() && !ignored(playlist.name);'
+        filter = 'follower_offers_a_revert_only_for_its_mirrors_with_changes_of_its_own'
+    },
+    @{
+        suite = 'core'
         name = 'an edit that brings a mirror back to the leader''s tracks is split off as a copy'
         file = 'src\core\follower_engine.cpp'
         find = "`t`tif (hash == tag.applied_hash) {"

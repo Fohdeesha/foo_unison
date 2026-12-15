@@ -22,6 +22,8 @@ left alone. If Windows Firewall asks about foobar2000 on the leader, allow it.
 - **Editing a synced playlist on a follower** is fine. Tracks you move, remove or add stay that way, and the
   leader's changes still come in. Anything else, like a rename, gets saved as a "(local)" copy instead. **Mirror
   options** changes this.
+- **Changed your mind?** Right-click it in the Unison Playlist Manager and pick **Revert to leader**. It goes back
+  to exactly the leader's copy and keeps following. A backup is saved first.
 - **Deleting one on a follower** keeps it gone. Bring it back from **Decisions**.
 - **Decisions** is where it asks you instead of guessing, like when you already have a playlist with the same name
   but different tracks.

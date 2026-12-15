@@ -51,6 +51,8 @@ public:
 	void after_decision();
 	unsigned revision() const { return m_revision; }
 	Look look(std::size_t index);
+	bool revertible(std::size_t index);
+	std::size_t revert_to_leader(const std::vector<std::size_t>& indices);
 
 private:
 	enum class Stage { idle, searching, resolving, connecting, connected, waiting };
@@ -528,6 +530,28 @@ Look Role::look(std::size_t index) {
 	return result;
 }
 
+bool Role::revertible(std::size_t index) {
+	if (index >= m_side.count()) return false;
+	return m_engine.revertible(m_side.describe(index));
+}
+
+std::size_t Role::revert_to_leader(const std::vector<std::size_t>& indices) {
+	std::vector<Id> ids;
+	std::string names;
+	const std::size_t count = m_side.count();
+	for (const std::size_t index : indices) {
+		if (index >= count) continue;
+		const LocalPlaylist info = m_side.describe(index);
+		if (!m_engine.revertible(info)) continue;
+		ids.push_back(info.tag->playlist_id);
+		names += (names.empty() ? "\"" : ", \"") + info.name + "\"";
+	}
+	const std::size_t queued = m_engine.revert_to_leader(ids);
+	if (queued > 0) log::line("reverting " + names + " to the leader's " + (queued == 1 ? "playlist" : "playlists") + ", after a backup");
+	after_decision();
+	return queued;
+}
+
 void Role::save_not_wanted() {
 	std::vector<settings::NotWantedItem> items;
 	for (const NotWanted& item : m_engine.not_wanted()) items.push_back(settings::NotWantedItem{item.id, item.name, item.main_id});
@@ -689,6 +713,14 @@ std::size_t make_exact_copies() {
 	if (queued > 0) log::line("making " + std::to_string(queued) + (queued == 1 ? " mirror an exact copy" : " mirrors exact copies") + " of the leader's playlists again, after a backup");
 	g_role->after_decision();
 	return queued;
+}
+
+bool can_revert(std::size_t index) {
+	return g_role && g_role->revertible(index);
+}
+
+std::size_t revert_to_leader(const std::vector<std::size_t>& indices) {
+	return g_role ? g_role->revert_to_leader(indices) : 0;
 }
 
 void mirror_again(const Id& id) {

@@ -10,6 +10,7 @@
 #include <SDK/metadb_callbacks.h>
 #include <SDK/ole_interaction.h>
 
+#include "host/follower_role.h"
 #include "host/log.h"
 #include "host/playlists.h"
 #include "host/sync_status.h"
@@ -336,6 +337,7 @@ private:
 		IdCut,
 		IdCopy,
 		IdPaste,
+		IdRevert,
 		IdColumnBase = 100,
 		IdRestoreBase = 200,
 		IdRestoreLast = 999,
@@ -617,6 +619,14 @@ private:
 		playlist_manager::get()->remove_playlists(mask);
 	}
 
+	void revert_selected() {
+		const std::size_t count = playlist_manager::get()->get_playlist_count();
+		const auto mask = m_list.GetSelectionMask();
+		std::vector<std::size_t> chosen;
+		for (std::size_t i = mask.find_first(true, 0, count); i < count; i = mask.find_next(true, i, count)) chosen.push_back(i);
+		unison::follower_role::revert_to_leader(chosen);
+	}
+
 	void create_new() {
 		auto manager = playlist_manager::get();
 		const std::size_t index = manager->create_playlist_autoname(SIZE_MAX);
@@ -762,6 +772,9 @@ private:
 		const bool any = selected > 0;
 		const bool pasteable = clipboard_pasteable();
 		const bool autoplaylist = single != SIZE_MAX && autoplaylist_manager::get()->is_client_present(single);
+		const bool follower = unison::follower_role::running();
+		bool revertible = false;
+		for (std::size_t i = mask.find_first(true, 0, count); follower && !revertible && i < count; i = mask.find_next(true, i, count)) revertible = unison::follower_role::can_revert(i);
 
 		CMenu menu;
 		WIN32_OP_D(menu.CreatePopupMenu());
@@ -770,6 +783,10 @@ private:
 		menu.AppendMenu(MF_STRING | (single != SIZE_MAX ? 0 : kOff), IdRename, L"Rename\tF2");
 		menu.AppendMenu(MF_STRING | (any ? 0 : kOff), IdRemove, L"Remove\tDel");
 		menu.AppendMenu(MF_STRING, IdCreate, L"Create new\tCtrl+N");
+		if (follower) {
+			menu.AppendMenu(MF_SEPARATOR);
+			menu.AppendMenu(MF_STRING | (revertible ? 0 : kOff), IdRevert, L"Revert to leader");
+		}
 		if (autoplaylist) {
 			menu.AppendMenu(MF_SEPARATOR);
 			menu.AppendMenu(MF_STRING, IdAutoplaylist, L"Autoplaylist ...");
@@ -873,6 +890,9 @@ private:
 			break;
 		case IdPaste:
 			paste(paste_target());
+			break;
+		case IdRevert:
+			revert_selected();
 			break;
 		default:
 			break;

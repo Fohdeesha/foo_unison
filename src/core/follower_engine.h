@@ -95,6 +95,8 @@ public:
 	void verify_all();
 	std::size_t use_leader_order();
 	std::size_t make_exact_copies();
+	std::size_t revert_to_leader(const std::vector<Id>& ids);
+	bool revertible(const LocalPlaylist& playlist) const;
 
 	bool step();
 	void clock(std::uint64_t now_ms) { m_now = now_ms; }
