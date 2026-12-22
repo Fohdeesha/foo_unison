@@ -529,6 +529,10 @@ as a local copy". As built:
   so they are saved to one backup ("before making exact copies") and then made exact copies; other mirrors keep
   their changes. No question is asked (Jon: "No question, just do it"). While the leader cannot be reached the
   backup is saved and the records cleared at once, and the leader's content is applied at the next connect.
+- A move made with the mouse in the Default UI playlist view is kept like any other, in a synced mirror, in one
+  already edited by a removal, an addition or a move, and in an own playlist (rig `drag`, real mouse, 1.6.20 and
+  2.26.3 x86 and x64; 2026-12-22, after Jon's report from robot-pc). foobar2000 moves only selected tracks: a press on
+  a track that is not selected followed by a drag selects a range and moves nothing, in any playlist.
 
 A follower deletes a mirror (`on_playlists_removing` reads the tag before it is gone):
 
