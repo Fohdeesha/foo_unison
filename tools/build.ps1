@@ -4,7 +4,8 @@ param(
     [switch]$Package,
     [switch]$SkipTests,
     [string[]]$Only = @(),
-    [string]$TestFilter = ''
+    [string]$TestFilter = '',
+    [switch]$MemoryCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,17 @@ $sdkDefine = '/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR'
 $sizeLimit = 2MB
 $Only = @($Only | ForEach-Object { $_ -split '[,+]' } | Where-Object { $_ })
 $Platforms = @($Platforms | ForEach-Object { $_ -split '[,+]' } | Where-Object { $_ })
+$ownBuild = $build
+$ownOptions = @('/t:Rebuild')
+$logSuffix = ''
+if ($MemoryCheck) {
+    if ($Package) { throw 'a build for the memory check is never packaged: leave out -Package or -MemoryCheck' }
+    $Platforms = @('x64')
+    if ($Only.Count -eq 0) { $Only = @('unison_core', 'unison_net', 'core_tests', 'net_tests') }
+    $ownBuild = Join-Path $build 'memory'
+    $ownOptions += @('/p:EnableASAN=true', '/p:WholeProgramOptimization=false')
+    $logSuffix = '-memory'
+}
 $allowedImports = @(
     '^shared\.dll$', '^kernel32\.dll$', '^user32\.dll$', '^gdi32\.dll$', '^advapi32\.dll$', '^ole32\.dll$',
     '^oleaut32\.dll$', '^shell32\.dll$', '^shlwapi\.dll$', '^comctl32\.dll$', '^ws2_32\.dll$', '^bcrypt\.dll$',
@@ -40,7 +52,7 @@ function Find-VsTool($pattern) {
 }
 
 function Invoke-MSBuild($project, $platform, $logName, $extra) {
-    $log = Join-Path $logs "$logName-$platform.log"
+    $log = Join-Path $logs "$logName-$platform$logSuffix.log"
     $arguments = @($project, '/nologo', '/m', '/v:q', '/p:Configuration=Release', "/p:Platform=$platform", "/flp:logfile=$log;verbosity=normal;encoding=utf-8") + $extra
     & $script:msbuild @arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "msbuild failed for $logName ($platform), see $log" }
@@ -111,7 +123,7 @@ function Build-Own($platform) {
     foreach ($project in $projects) {
         if ($Only.Count -gt 0 -and $Only -notcontains $project.name) { continue }
         Write-Step "$($project.name) $platform"
-        $warnings = Invoke-MSBuild (Join-Path $root $project.path) $platform $project.name @("/p:UnisonBuildDir=$build/", '/t:Rebuild')
+        $warnings = Invoke-MSBuild (Join-Path $root $project.path) $platform $project.name (@("/p:UnisonBuildDir=$ownBuild/") + $ownOptions)
         $script:report += "$($project.name) $platform warnings $warnings"
         if ($warnings -ne 0) { throw "$($project.name) ($platform) built with $warnings warning(s)" }
     }
@@ -140,16 +152,23 @@ function Test-Binary($platform) {
 
 function Invoke-Tests($platform, $name) {
     if ($Only.Count -gt 0 -and $Only -notcontains $name) { return }
-    $exe = Join-Path $build "bin\$platform\$name.exe"
-    $log = Join-Path $logs "$name-$platform.txt"
+    $exe = Join-Path $ownBuild "bin\$platform\$name.exe"
+    $log = Join-Path $logs "$name-$platform$logSuffix.txt"
     Write-Step "$name $platform"
     $started = Get-Date
-    if ($TestFilter) { $output = @(& $exe $TestFilter) } else { $output = @(& $exe) }
+    & cmd.exe /d /c """$exe"" $TestFilter > ""$log"" 2>&1"
     $code = $LASTEXITCODE
-    Set-Content -Path $log -Value $output -Encoding utf8
+    $output = @(Get-Content $log -Encoding UTF8)
     $output | Where-Object { $_ -notmatch '^ok ' } | Out-Host
-    if ($code -ne 0) { throw "$name failed for $platform (exit $code), see $log" }
-    $script:report += "$name $platform " + ($output | Select-Object -Last 1) + (' in {0:N0} s' -f ((Get-Date) - $started).TotalSeconds)
+    $reports = @($output | Where-Object { $_ -match 'ERROR: AddressSanitizer' }).Count
+    if ($code -ne 0 -or $reports -gt 0) {
+        $problem = "$name failed for $platform (exit $code$(if ($MemoryCheck) { ", $reports report(s) of the memory checker" })), see $log"
+        if (-not $MemoryCheck) { throw $problem }
+        $script:problems += $problem
+    }
+    $last = $output | Where-Object { $_ -match '^\d+ tests, ' } | Select-Object -Last 1
+    if (-not $last) { $last = $output | Select-Object -Last 1 }
+    $script:report += "$name $platform $last" + (' in {0:N0} s' -f ((Get-Date) - $started).TotalSeconds)
 }
 
 function Get-VersionText {
@@ -211,19 +230,28 @@ function New-Package {
     foreach ($name in $entries.Keys) {
         $lines += "$name sha256 $((Get-FileHash $entries[$name] -Algorithm SHA256).Hash) size $((Get-Item $entries[$name]).Length)"
     }
+    $treeId = Join-Path $root 'tree-id.txt'
+    if (Test-Path $treeId) { $lines += "tree $((Get-Content $treeId -Raw).Trim())" }
     Set-Content -Path (Join-Path $folder 'manifest.txt') -Value $lines -Encoding utf8
     $script:report += "package $file version $version"
 }
 
 $report = @()
+$problems = @()
 try {
     New-Item -ItemType Directory -Force $logs | Out-Null
     $msbuild = Find-VsTool 'MSBuild\**\Bin\MSBuild.exe'
     $dumpbin = Find-VsTool 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe'
     Write-Step "msbuild $msbuild"
-    $stamp = Get-SdkStamp
+    if ($MemoryCheck) {
+        $env:PATH = "$(Split-Path -Parent $dumpbin);$env:PATH"
+        $env:UNISON_SLOWER = '8'
+        $env:ASAN_OPTIONS = 'continue_on_error=1'
+    } else {
+        $stamp = Get-SdkStamp
+    }
     foreach ($platform in $Platforms) {
-        Build-Sdk $platform $stamp
+        if (-not $MemoryCheck) { Build-Sdk $platform $stamp }
         Build-Own $platform
         if ($Only.Count -eq 0 -or $Only -contains 'foo_unison') { Test-Binary $platform }
         if (-not $SkipTests) {
@@ -231,6 +259,7 @@ try {
             Invoke-Tests $platform 'net_tests'
         }
     }
+    if ($problems.Count -gt 0) { throw ($problems -join '; ') }
     if ($Package) { New-Package }
     Set-Content -Path (Join-Path $build 'report.txt') -Value $report -Encoding utf8
     Write-Step 'build finished'
