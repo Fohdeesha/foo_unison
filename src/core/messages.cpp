@@ -11,6 +11,8 @@ constexpr std::uint8_t kDiscoveryMagic[4] = {'F', 'U', 'N', 'I'};
 constexpr std::uint8_t kDiscoveryQueryKind = 1;
 constexpr std::uint8_t kDiscoveryAnnounceKind = 2;
 constexpr std::size_t kCompactThreshold = 65536;
+constexpr std::size_t kManifestHeadBytes = 12;
+constexpr std::size_t kManifestEntryBytes = 55;
 
 bool put_name(ByteWriter& writer, std::string_view name) {
 	if (name.size() > kMaxNameBytes) return false;
@@ -128,8 +130,14 @@ std::optional<Message> decode_welcome(ByteReader& reader) {
 
 std::optional<Message> decode_refused(ByteReader& reader) {
 	std::uint8_t reason = 0;
-	if (!reader.u8(reason) || reason < 1 || reason > 4) return std::nullopt;
-	return Refused{static_cast<RefusedReason>(reason)};
+	if (!reader.u8(reason)) return std::nullopt;
+	switch (static_cast<RefusedReason>(reason)) {
+	case RefusedReason::version:
+	case RefusedReason::key:
+	case RefusedReason::full:
+	case RefusedReason::same_identity: return Refused{static_cast<RefusedReason>(reason)};
+	}
+	return std::nullopt;
 }
 
 std::optional<Message> decode_manifest(ByteReader& reader) {
@@ -174,13 +182,16 @@ std::optional<Message> decode_token_message(ByteReader& reader) {
 
 }
 
-bool encode_frame(const Message& message, Bytes& out) {
+namespace {
+
+template <typename Write>
+bool framed(Bytes& out, Write write) {
 	const std::size_t start = out.size();
 	ByteWriter writer(out);
 	writer.u32(0);
 	writer.u8(0);
 	Encoder encoder{writer};
-	std::visit(encoder, message);
+	write(encoder);
 	const std::size_t payload = out.size() - start - kFrameHeaderBytes;
 	if (!encoder.valid || payload > kMaxFramePayload) {
 		out.resize(start);
@@ -189,6 +200,26 @@ bool encode_frame(const Message& message, Bytes& out) {
 	for (int i = 0; i < 4; ++i) out[start + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(payload >> (8 * i));
 	out[start + 4] = static_cast<std::uint8_t>(encoder.type);
 	return true;
+}
+
+}
+
+bool encode_frame(const Message& message, Bytes& out) {
+	return framed(out, [&message](Encoder& encoder) { std::visit(encoder, message); });
+}
+
+bool encode_frame(const Manifest& manifest, Bytes& out) {
+	return framed(out, [&manifest](Encoder& encoder) { encoder(manifest); });
+}
+
+bool fits_in_a_frame(const Manifest& manifest) {
+	if (manifest.entries.size() > kMaxManifestEntries) return false;
+	std::size_t payload = kManifestHeadBytes;
+	for (const ManifestEntry& entry : manifest.entries) {
+		if (entry.name.size() > kMaxNameBytes) return false;
+		payload += kManifestEntryBytes + entry.name.size();
+	}
+	return payload <= kMaxFramePayload;
 }
 
 std::optional<Message> decode_message(std::uint8_t type, ByteView payload) {

@@ -15,22 +15,29 @@ music at the same paths (a shared network drive, say).
    leader's IP or PC name (names need Windows 8 or newer).
 
 That's it. Followers get a copy of every leader playlist and keep it updated within seconds. Your own playlists are
-left alone. If Windows Firewall asks about foobar2000 on the leader, allow it.
+left alone. Set the role to **Off** any time, the playlists stay.
+
+If Windows Firewall asks about foobar2000 on the leader, allow it. Clicked it away and followers can't connect? Allow
+foobar2000 under "Allow an app through Windows Firewall".
 
 ## Good to know
 
 - **Editing a synced playlist on a follower** is fine. Tracks you move, remove or add stay that way, and the
-  leader's changes still come in. Anything else, like a rename, gets saved as a "(local)" copy instead. **Mirror
-  options** changes this.
+  leader's changes still come in. **Mirror options** changes this.
+- **Renaming one on a follower** gives you both: yours under the new name, and the leader's.
 - **Changed your mind?** Right-click it in the Unison Playlist Manager and pick **Revert to leader**. It goes back
   to exactly the leader's copy and keeps following. A backup is saved first.
+- **Want to keep it as your own?** Same menu, **Detach from leader**. It stays as it is and stops updating.
+- **Deleting one on the leader** deletes it on the followers too. If it's a lot at once they ask first. A backup is
+  saved either way.
 - **Deleting one on a follower** keeps it gone. Bring it back from **Decisions**.
 - **Decisions** is where it asks you instead of guessing, like when you already have a playlist with the same name
   but different tracks.
 - **Backups**: followers save playlists to `unison-backups` in the foobar2000 profile folder before changing anything
-  big. They're normal `.fpl` files, so File > Load playlist brings one back.
-- **Never sync** on the leader skips playlists by name. The Selection ones are on it already, and autoplaylists are
-  never shared.
+  big. **Restore backup** puts them all back beside what you have. They're normal `.fpl` files, so File > Load playlist
+  works too.
+- **Never sync** on the leader skips playlists by name. Followers keep the copy they have, it just stops updating. The
+  Selection ones are on the list already, and autoplaylists are never shared.
 - **Network key** is optional. Followers need the same key to connect. It's a lock on the door, not encryption.
 - **View > Unison Playlist Manager** is the normal playlist manager with a Sync column showing where each playlist
   stands.

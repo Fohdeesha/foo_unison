@@ -28,6 +28,9 @@ bool digit(char c) {
 	return c >= '0' && c <= '9';
 }
 
+constexpr std::string_view kEscaped = "\\\t\r\n";
+constexpr std::string_view kEscapes = "\\trn";
+
 }
 
 const char* backup_reason_words(BackupReason reason) {
@@ -76,7 +79,58 @@ std::string BackupFileNames::next(std::string_view playlist_name) {
 	std::string candidate = clean;
 	for (int number = 2; std::find(m_taken.begin(), m_taken.end(), m_platform.fold_case(candidate)) != m_taken.end(); ++number) candidate = clean + " (" + std::to_string(number) + ")";
 	m_taken.push_back(m_platform.fold_case(candidate));
-	return candidate + ".fpl";
+	return candidate + std::string(kBackupPlaylistSuffix);
+}
+
+std::string encode_backup_names(const std::vector<SavedPlaylist>& playlists) {
+	std::string text;
+	for (const SavedPlaylist& playlist : playlists) {
+		text += playlist.file + "\t";
+		for (const char c : playlist.name) {
+			const std::size_t which = kEscaped.find(c);
+			if (which == std::string_view::npos) text += c;
+			else text += {'\\', kEscapes[which]};
+		}
+		text += "\r\n";
+	}
+	return text;
+}
+
+std::vector<SavedPlaylist> decode_backup_names(std::string_view text) {
+	std::vector<SavedPlaylist> playlists;
+	while (!text.empty()) {
+		const std::size_t end = (std::min)(text.find('\n'), text.size());
+		std::string_view line = text.substr(0, end);
+		text.remove_prefix((std::min)(end + 1, text.size()));
+		if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+		const std::size_t tab = line.find('\t');
+		if (tab == 0 || tab == std::string_view::npos) continue;
+		SavedPlaylist playlist{std::string(line.substr(0, tab)), std::string()};
+		const std::string_view written = line.substr(tab + 1);
+		for (std::size_t i = 0; i < written.size(); ++i) {
+			const std::size_t which = written[i] == '\\' && i + 1 < written.size() ? kEscapes.find(written[i + 1]) : std::string_view::npos;
+			playlist.name += which == std::string_view::npos ? written[i] : kEscaped[which];
+			if (which != std::string_view::npos) ++i;
+		}
+		playlists.push_back(std::move(playlist));
+	}
+	return playlists;
+}
+
+std::vector<SavedPlaylist> playlists_in_backup(std::string_view names_text, std::vector<std::string> files) {
+	std::vector<SavedPlaylist> playlists;
+	for (SavedPlaylist& listed : decode_backup_names(names_text)) {
+		const auto file = std::find(files.begin(), files.end(), listed.file);
+		if (file == files.end()) continue;
+		files.erase(file);
+		playlists.push_back(std::move(listed));
+	}
+	std::sort(files.begin(), files.end());
+	for (const std::string& file : files) {
+		const std::size_t stem = file.size() > kBackupPlaylistSuffix.size() ? file.size() - kBackupPlaylistSuffix.size() : file.size();
+		playlists.push_back(SavedPlaylist{file, file.substr(0, stem)});
+	}
+	return playlists;
 }
 
 BackupFolders sort_backup_folders(const std::vector<std::string>& names) {

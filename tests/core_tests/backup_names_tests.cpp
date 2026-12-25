@@ -206,3 +206,19 @@ TEST(each_kind_of_backup_keeps_its_own_thirty) {
 	CHECK_EQ(backup_folder_kind("2026-10-04 09-00-00 before following"), std::string("before following"));
 	CHECK_EQ(backup_folder_kind("2026-10-04 09-00-00 something (x)"), std::string("something (x)"));
 }
+
+TEST(backup_playlists_keep_their_real_names_whatever_is_in_them) {
+	const std::vector<SavedPlaylist> playlists = {{"AC_DC.fpl", "AC/DC"}, {"a_b.fpl", "a\tb\\t\r\nc\\"}, {"Playlist.fpl", ""}, {"\xC3\x84rger.fpl", "\xC3\x84rger"}};
+	CHECK(decode_backup_names(encode_backup_names(playlists)) == playlists);
+	CHECK(decode_backup_names("").empty());
+	CHECK(decode_backup_names("no tab here\r\n\tno file\r\n").empty());
+	CHECK((decode_backup_names("Rock.fpl\tRock") == std::vector<SavedPlaylist>{{"Rock.fpl", "Rock"}}));
+	CHECK((decode_backup_names("Rock.fpl\tRo\\xck\\") == std::vector<SavedPlaylist>{{"Rock.fpl", "Ro\\xck\\"}}));
+}
+
+TEST(backup_playlists_are_listed_in_their_order_and_files_without_a_name_after_them) {
+	const std::string text = encode_backup_names({{"b.fpl", "Second/b"}, {"gone.fpl", "Gone"}, {"a.fpl", "First/a"}});
+	const std::vector<SavedPlaylist> found = playlists_in_backup(text, {"a.fpl", "z.fpl", "b.fpl", "c.fpl"});
+	CHECK((found == std::vector<SavedPlaylist>{{"b.fpl", "Second/b"}, {"a.fpl", "First/a"}, {"c.fpl", "c"}, {"z.fpl", "z"}}));
+	CHECK((playlists_in_backup("", {"Rock (2).fpl", "Rock.fpl"}) == std::vector<SavedPlaylist>{{"Rock (2).fpl", "Rock (2)"}, {"Rock.fpl", "Rock"}}));
+}

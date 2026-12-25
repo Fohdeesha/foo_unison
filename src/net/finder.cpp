@@ -13,37 +13,54 @@ namespace {
 constexpr int kDatagramsPerEvent = 64;
 constexpr std::size_t kMostFound = 64;
 
-std::vector<in_addr> broadcast_addresses() {
-	std::vector<in_addr> result;
-	in_addr limited;
-	limited.s_addr = htonl(INADDR_BROADCAST);
-	result.push_back(limited);
+struct LocalAddress {
+	DWORD address = 0;
+	DWORD mask = 0;
+};
+
+std::vector<LocalAddress> address_table() {
+	std::vector<LocalAddress> found;
 	ULONG size = 0;
-	if (GetIpAddrTable(nullptr, &size, FALSE) != ERROR_INSUFFICIENT_BUFFER || size == 0) return result;
+	if (GetIpAddrTable(nullptr, &size, FALSE) != ERROR_INSUFFICIENT_BUFFER || size == 0) return found;
 	std::vector<std::uint8_t> buffer;
-	MIB_IPADDRTABLE* table = nullptr;
 	for (int attempt = 0; attempt < 4; ++attempt) {
 		buffer.assign(size + 4 * sizeof(MIB_IPADDRROW), 0);
 		size = static_cast<ULONG>(buffer.size());
-		table = reinterpret_cast<MIB_IPADDRTABLE*>(buffer.data());
-		const DWORD read = GetIpAddrTable(table, &size, FALSE);
-		if (read == NO_ERROR) break;
-		table = nullptr;
-		if (read != ERROR_INSUFFICIENT_BUFFER) break;
+		const auto* const table = reinterpret_cast<const MIB_IPADDRTABLE*>(buffer.data());
+		const DWORD read = GetIpAddrTable(reinterpret_cast<MIB_IPADDRTABLE*>(buffer.data()), &size, FALSE);
+		if (read == ERROR_INSUFFICIENT_BUFFER) continue;
+		for (DWORD i = 0; read == NO_ERROR && i < table->dwNumEntries; ++i) {
+			const LocalAddress entry{table->table[i].dwAddr, table->table[i].dwMask};
+			if (entry.address != 0 && entry.mask != 0 && entry.mask != 0xFFFFFFFF && entry.address != htonl(INADDR_LOOPBACK)) found.push_back(entry);
+		}
+		return found;
 	}
-	if (!table) return result;
-	for (DWORD i = 0; i < table->dwNumEntries; ++i) {
-		const DWORD address = table->table[i].dwAddr;
-		const DWORD mask = table->table[i].dwMask;
-		if (address == 0 || mask == 0 || mask == 0xFFFFFFFF || address == htonl(INADDR_LOOPBACK)) continue;
-		in_addr directed;
-		directed.s_addr = address | ~mask;
-		const bool known = std::any_of(result.begin(), result.end(), [&directed](const in_addr& other) { return other.s_addr == directed.s_addr; });
-		if (!known) result.push_back(directed);
+	return found;
+}
+
+std::vector<in_addr> broadcast_addresses() {
+	std::vector<in_addr> result;
+	in_addr target;
+	target.s_addr = htonl(INADDR_BROADCAST);
+	result.push_back(target);
+	for (const LocalAddress& entry : address_table()) {
+		target.s_addr = entry.address | ~entry.mask;
+		const bool known = std::any_of(result.begin(), result.end(), [&target](const in_addr& other) { return other.s_addr == target.s_addr; });
+		if (!known) result.push_back(target);
 	}
 	return result;
 }
 
+}
+
+std::vector<std::string> local_addresses() {
+	std::vector<std::string> result;
+	for (const LocalAddress& entry : address_table()) {
+		const auto* const bytes = reinterpret_cast<const std::uint8_t*>(&entry.address);
+		if (bytes[0] == 127 || (bytes[0] == 169 && bytes[1] == 254)) continue;
+		result.push_back(std::to_string(bytes[0]) + "." + std::to_string(bytes[1]) + "." + std::to_string(bytes[2]) + "." + std::to_string(bytes[3]));
+	}
+	return result;
 }
 
 class Finder::Core : public Source {

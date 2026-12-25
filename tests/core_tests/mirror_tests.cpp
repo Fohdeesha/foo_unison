@@ -4,6 +4,8 @@
 #include "host/platform_win.h"
 #include "support.h"
 
+#include <algorithm>
+
 using namespace unison;
 
 namespace {
@@ -23,11 +25,22 @@ std::vector<Entry> letters(std::string_view text) {
 	return entries;
 }
 
+TrackChange planned(const std::vector<Entry>& current, const std::vector<Entry>& wanted) {
+	return plan_change(current, entry_keys(current), wanted, entry_keys(wanted));
+}
+
 std::vector<Entry> patched(std::vector<Entry> current, const std::vector<Entry>& wanted) {
-	const ContentDifference d = difference(current, wanted);
-	current.erase(current.begin() + static_cast<std::ptrdiff_t>(d.first), current.begin() + static_cast<std::ptrdiff_t>(d.first + d.removed));
-	current.insert(current.begin() + static_cast<std::ptrdiff_t>(d.first), wanted.begin() + static_cast<std::ptrdiff_t>(d.first), wanted.begin() + static_cast<std::ptrdiff_t>(d.first + d.inserted));
-	return current;
+	const TrackChange change = planned(current, wanted);
+	const std::size_t rows = current.size();
+	for (std::size_t i = change.removed.size(); i > 0; --i) current.erase(current.begin() + static_cast<std::ptrdiff_t>(change.removed[i - 1]));
+	std::size_t next = 0;
+	for (const TrackRun& run : inserted_runs(change, rows)) {
+		for (std::size_t i = 0; i < run.count; ++i) current.insert(current.begin() + static_cast<std::ptrdiff_t>(run.at + i), wanted[change.inserted[next++]]);
+	}
+	if (change.order.empty()) return current;
+	std::vector<Entry> ordered;
+	for (const std::size_t row : change.order) ordered.push_back(current.at(row));
+	return ordered;
 }
 
 }
@@ -39,6 +52,9 @@ TEST(mirror_tag_round_trip_in_every_state) {
 	CHECK(decode_tag(encode_tag(tag)) == std::optional<MirrorTag>(tag));
 	tag.split_hash = support::hash_of(9);
 	CHECK(decode_tag(encode_tag(tag)) == std::optional<MirrorTag>(tag));
+	tag.reset = true;
+	CHECK(decode_tag(encode_tag(tag)) == std::optional<MirrorTag>(tag));
+	tag.reset = false;
 	tag.needs_content = false;
 	tag.applied_name.clear();
 	CHECK(decode_tag(encode_tag(tag)) == std::optional<MirrorTag>(tag));
@@ -108,45 +124,73 @@ TEST(local_copy_names_count_up) {
 	CHECK_EQ(local_copy_name("", {}), std::string(" (local)"));
 }
 
-TEST(difference_keeps_the_common_head_and_tail) {
-	const auto check = [](std::string_view from, std::string_view to, std::size_t first, std::size_t removed, std::size_t inserted) {
+TEST(change_touches_only_what_differs) {
+	const auto check = [](std::string_view from, std::string_view to, std::vector<std::size_t> removed, std::vector<std::size_t> inserted, bool ordered) {
 		const auto current = letters(from);
 		const auto wanted = letters(to);
-		const ContentDifference d = difference(current, wanted);
-		CHECK_EQ(d.first, first);
-		CHECK_EQ(d.removed, removed);
-		CHECK_EQ(d.inserted, inserted);
+		const TrackChange change = planned(current, wanted);
+		CHECK(change.removed == removed);
+		CHECK(change.inserted == inserted);
+		CHECK_EQ(!change.order.empty(), ordered);
+		CHECK_EQ(change.none(), from == to);
 		CHECK(patched(current, wanted) == wanted);
 	};
-	check("", "", 0, 0, 0);
-	check("abc", "abc", 3, 0, 0);
-	check("", "abc", 0, 0, 3);
-	check("abc", "", 0, 3, 0);
-	check("abc", "abcde", 3, 0, 2);
-	check("abc", "xabc", 0, 0, 1);
-	check("abcd", "abxd", 2, 1, 1);
-	check("abcd", "ad", 1, 2, 0);
-	check("abcd", "dcba", 0, 4, 4);
-	check("aaaa", "aa", 2, 2, 0);
-	check("aa", "aaaa", 2, 0, 2);
-	check("abab", "ab", 2, 2, 0);
-	check("abcabc", "abc", 3, 3, 0);
+	check("", "", {}, {}, false);
+	check("abc", "abc", {}, {}, false);
+	check("", "abc", {}, {0, 1, 2}, false);
+	check("abc", "", {0, 1, 2}, {}, false);
+	check("abc", "abcde", {}, {3, 4}, false);
+	check("abc", "xabc", {}, {0}, false);
+	check("abcd", "abxd", {2}, {2}, false);
+	check("abcd", "ad", {1, 2}, {}, false);
+	check("abcd", "dcba", {}, {}, true);
+	check("abcd", "bcda", {}, {}, true);
+	check("aaaa", "aa", {2, 3}, {}, false);
+	check("aa", "aaaa", {}, {2, 3}, false);
+	check("abcdef", "xbcdey", {0, 5}, {0, 5}, false);
+	check("abcdef", "abxcdeyf", {}, {2, 6}, false);
+	check("abcdef", "facxe", {1, 3}, {3}, true);
 }
 
-TEST(difference_always_patches_to_the_wanted_list) {
+TEST(change_keeps_every_row_that_stays) {
 	support::Random random(17);
-	for (int round = 0; round < 3000; ++round) {
+	int ordered = 0;
+	int many_runs = 0;
+	for (int round = 0; round < 6000; ++round) {
 		std::string from;
 		std::string to;
-		for (std::uint32_t i = random.below(12); i > 0; --i) from += static_cast<char>('a' + random.below(3));
-		for (std::uint32_t i = random.below(12); i > 0; --i) to += static_cast<char>('a' + random.below(3));
+		const std::uint32_t letters_used = 2 + random.below(24);
+		for (std::uint32_t i = random.below(40); i > 0; --i) from += static_cast<char>('a' + random.below(letters_used));
+		for (std::uint32_t i = random.below(40); i > 0; --i) to += static_cast<char>('a' + random.below(letters_used));
 		const auto current = letters(from);
 		const auto wanted = letters(to);
-		const ContentDifference d = difference(current, wanted);
-		CHECK(d.first + d.removed <= current.size());
-		CHECK(d.first + d.inserted <= wanted.size());
+		const TrackChange change = planned(current, wanted);
 		CHECK(patched(current, wanted) == wanted);
+		std::size_t common = 0;
+		for (char letter = 'a'; letter <= 'z'; ++letter) common += static_cast<std::size_t>((std::min)(std::count(from.begin(), from.end(), letter), std::count(to.begin(), to.end(), letter)));
+		CHECK_EQ(change.removed.size(), current.size() - common);
+		CHECK_EQ(change.inserted.size(), wanted.size() - common);
+		if (!change.order.empty()) ++ordered;
+		if (change.order.empty() && inserted_runs(change, current.size()).size() > 1) ++many_runs;
 	}
+	CHECK(ordered > 1000);
+	CHECK(many_runs > 20);
+}
+
+TEST(change_puts_many_scattered_tracks_in_with_one_insertion) {
+	std::vector<Entry> current;
+	std::vector<Entry> wanted;
+	for (int i = 0; i < 200; ++i) {
+		const Entry entry{"file://kept " + std::to_string(i), 0};
+		current.push_back(entry);
+		wanted.push_back(entry);
+		if (i % 10 == 0) wanted.push_back(Entry{"file://new " + std::to_string(i), 0});
+	}
+	const TrackChange change = planned(current, wanted);
+	CHECK(change.removed.empty());
+	CHECK_EQ(change.inserted.size(), std::size_t{20});
+	CHECK_EQ(inserted_runs(change, current.size()).size(), std::size_t{1});
+	CHECK(patched(current, wanted) == wanted);
 }
 
 TEST(deletion_question_at_its_edges) {

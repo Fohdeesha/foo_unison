@@ -2,6 +2,7 @@
 
 #include "host/platform_win.h"
 #include "support.h"
+#include "test.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -55,9 +56,10 @@ std::vector<Entry> FollowerSide::entries(std::size_t index) {
 	return result;
 }
 
-void FollowerSide::check_owned(std::size_t index, const char* what) {
+void FollowerSide::check_owned(std::size_t index, const char* what, bool may_be_released_now) {
 	const LocalList& list = playlists.at(index);
-	if (list.made_by_user && !list.ever_tagged && !allow_user_playlist_changes) violations.push_back(std::string(what) + " on the user's own playlist \"" + list.name + "\"");
+	if (list.tag || allow_user_playlist_changes || (may_be_released_now && list.released_in == step)) return;
+	if (list.made_by_user || list.ever_tagged) violations.push_back(std::string(what) + " on the user's own playlist \"" + list.name + "\"");
 }
 
 void FollowerSide::check_first_backup(const char* what) {
@@ -96,9 +98,16 @@ bool FollowerSide::saved(const LocalList& list) const {
 	for (const Backup& backup : backups) {
 		if (backup.progress != BackupProgress::written) continue;
 		for (const LocalList& copy : backup.playlists) {
-			if (list.last_tag && copy.tag && copy.tag->playlist_id == list.last_tag->playlist_id) return true;
-			if (!list.last_tag && copy.name == list.name && copy.entries == list.entries) return true;
+			if (copy.entries != list.entries) continue;
+			if (copy.name == list.name || (list.mirrored && copy.mirrored == list.mirrored)) return true;
 		}
+	}
+	return false;
+}
+
+bool FollowerSide::held_elsewhere(std::size_t index) const {
+	for (std::size_t other = 0; other < playlists.size(); ++other) {
+		if (other != index && !playlists[other].tag && playlists[other].entries == playlists[index].entries) return true;
 	}
 	return false;
 }
@@ -142,9 +151,9 @@ bool FollowerSide::rename(std::size_t index, std::string_view name) {
 
 bool FollowerSide::remove(std::size_t index) {
 	check_first_backup("remove");
-	check_owned(index, "remove");
+	check_owned(index, "remove", true);
 	if (refuse_remove || playlists.at(index).locked) return false;
-	if (playlists.at(index).ever_tagged && !saved(playlists.at(index))) violations.push_back("removed the mirror \"" + playlists.at(index).name + "\" without a saved backup");
+	if (playlists.at(index).ever_tagged && !playlists.at(index).entries.empty() && !saved(playlists.at(index)) && !held_elsewhere(index)) violations.push_back("removed the mirror \"" + playlists.at(index).name + "\" without a saved backup");
 	recycler.push_back(Removed{playlists.at(index), index});
 	playlists.erase(playlists.begin() + static_cast<std::ptrdiff_t>(index));
 	if (active_index) {
@@ -155,36 +164,55 @@ bool FollowerSide::remove(std::size_t index) {
 	return true;
 }
 
-bool FollowerSide::prepare(std::span<const Entry> entries) {
-	if (refuse_prepare) return false;
+void FollowerSide::prepare(std::span<const Entry> entries) {
 	if (!throw_on_path.empty() && std::any_of(entries.begin(), entries.end(), [this](const Entry& entry) { return entry.path == throw_on_path; })) throw std::runtime_error("prepare failed");
 	largest_prepare = (std::max)(largest_prepare, entries.size());
 	prepared.insert(prepared.end(), entries.begin(), entries.end());
 	++prepares;
-	return true;
 }
 
-ReplaceResult FollowerSide::replace_range(std::size_t index, std::size_t first, std::size_t removed) {
-	check_first_backup("replace");
-	check_owned(index, "replace");
+ReplaceResult FollowerSide::change_tracks(std::size_t index, const TrackChange& change) {
+	check_first_backup("change");
+	check_owned(index, "change");
 	LocalList& list = playlists.at(index);
-	if (refuse_replace || list.locked) {
-		prepared.clear();
-		return ReplaceResult::refused_unchanged;
-	}
-	if (first + removed > list.entries.size()) {
-		violations.push_back("replace outside the playlist \"" + list.name + "\"");
-		prepared.clear();
-		return ReplaceResult::refused_unchanged;
-	}
-	const std::size_t inserted = prepared.size();
-	list.entries.insert(list.entries.begin() + static_cast<std::ptrdiff_t>(first + removed), prepared.begin(), prepared.end());
+	const std::vector<Entry> added = std::move(prepared);
 	prepared.clear();
-	if (break_replace && removed > 0) return inserted > 0 ? ReplaceResult::failed_changed : ReplaceResult::refused_unchanged;
-	list.entries.erase(list.entries.begin() + static_cast<std::ptrdiff_t>(first), list.entries.begin() + static_cast<std::ptrdiff_t>(first + removed));
-	last_first = first;
-	last_removed = removed;
-	last_inserted = inserted;
+	if (refuse_replace || list.locked) return ReplaceResult::refused_unchanged;
+	if (list.paired_by_name) violations.push_back("changed the mirror \"" + list.name + "\", which took over another playlist of its name, without a saved backup");
+	list.paired_by_name = false;
+	const std::size_t rows = list.entries.size();
+	if (added.size() != change.inserted.size() || !std::is_sorted(change.removed.begin(), change.removed.end()) || (!change.removed.empty() && change.removed.back() >= rows)) {
+		violations.push_back("a change that does not fit the playlist \"" + list.name + "\"");
+		return ReplaceResult::refused_unchanged;
+	}
+	for (std::size_t i = change.removed.size(); i > 0; --i) list.entries.erase(list.entries.begin() + static_cast<std::ptrdiff_t>(change.removed[i - 1]));
+	if (break_replace) return change.removed.empty() ? ReplaceResult::refused_unchanged : ReplaceResult::failed_changed;
+	std::size_t next = 0;
+	for (const TrackRun& run : inserted_runs(change, rows)) {
+		if (run.at > list.entries.size()) {
+			violations.push_back("tracks put outside the playlist \"" + list.name + "\"");
+			return ReplaceResult::failed_changed;
+		}
+		list.entries.insert(list.entries.begin() + static_cast<std::ptrdiff_t>(run.at), added.begin() + static_cast<std::ptrdiff_t>(next), added.begin() + static_cast<std::ptrdiff_t>(next + run.count));
+		next += run.count;
+	}
+	if (!change.order.empty()) {
+		std::vector<std::size_t> sorted = change.order;
+		std::sort(sorted.begin(), sorted.end());
+		bool each_once = sorted.size() == list.entries.size();
+		for (std::size_t i = 0; each_once && i < sorted.size(); ++i) each_once = sorted[i] == i;
+		if (!each_once) {
+			violations.push_back("an order that does not name every track of \"" + list.name + "\" once");
+			return ReplaceResult::failed_changed;
+		}
+		std::vector<Entry> ordered;
+		for (const std::size_t row : change.order) ordered.push_back(list.entries[row]);
+		list.entries = std::move(ordered);
+		++reorders;
+	}
+	last_first = (std::min)(change.removed.empty() ? rows : change.removed.front(), change.inserted.empty() ? rows : change.inserted.front());
+	last_removed = change.removed.size();
+	last_inserted = change.inserted.size();
 	++replaces;
 	return ReplaceResult::done;
 }
@@ -197,11 +225,17 @@ bool FollowerSide::set_tag(std::size_t index, const MirrorTag* tag) {
 	if (tag) {
 		const auto round_trip = decode_tag(encode_tag(*tag));
 		if (!round_trip || !(*round_trip == *tag)) violations.push_back("a tag that does not survive storage on \"" + list.name + "\"");
-		if (list.made_by_user && !list.ever_tagged && !saved(list)) violations.push_back("took over the playlist \"" + list.name + "\" without a saved backup");
+		if (list.made_by_user && !list.tag && !list.entries.empty() && !saved(list)) violations.push_back("took over the playlist \"" + list.name + "\" without a saved backup");
+		if (list.tag && list.tag->playlist_id != tag->playlist_id) {
+			const auto leaders = on_leader.find(tag->playlist_id);
+			const bool same = leaders != on_leader.end() && leaders->second == content_hash(windows_platform(), list.entries);
+			list.paired_by_name = !same && !saved(list);
+		}
 		list.tag = *tag;
-		list.last_tag = *tag;
 		list.ever_tagged = true;
+		list.mirrored = tag->playlist_id;
 	} else {
+		if (list.tag) list.released_in = step;
 		list.tag.reset();
 	}
 	return true;
@@ -245,7 +279,7 @@ void World::reconfigure() {
 }
 
 void World::connect() {
-	main_session = std::make_unique<MainSession>(platform, Identity{main_id, "Main", ""}, MainSession::Admission::welcome, now);
+	main_session = std::make_unique<MainSession>(platform, Identity{main_id, "Main", ""}, MainSession::Admit(), now);
 	follower_session = std::make_unique<FollowerSession>(platform, Identity{support::id_of(0xF1), "Follower", ""}, settings.main_id, now);
 }
 
@@ -284,8 +318,7 @@ bool World::turn() {
 		for (auto& event : main_session->take_events()) {
 			moved = true;
 			if (const auto* wanted = std::get_if<PlaylistWanted>(&event)) {
-				auto entries = main_engine.read(wanted->id);
-				if (entries) main_session->provide_playlist(wanted->id, std::move(*entries));
+				if (auto content = main_engine.read(wanted->id)) main_session->provide_playlist(wanted->id, std::move(content));
 				else main_session->playlist_missing(wanted->id);
 			} else if (std::holds_alternative<FollowerAccepted>(event)) {
 				if (main_engine.manifest()) main_session->offer_manifest(main_engine.manifest());
@@ -296,11 +329,14 @@ bool World::turn() {
 			if (std::holds_alternative<Established>(event)) {
 				follower_engine.connected();
 			} else if (auto* manifest = std::get_if<ManifestReceived>(&event)) {
+				follower_side.on_leader.clear();
+				for (const ManifestEntry& entry : manifest->manifest.entries) follower_side.on_leader[entry.id] = entry.hash;
 				follower_engine.manifest_received(std::move(manifest->manifest));
 			} else if (auto* playlist = std::get_if<PlaylistReceived>(&event)) {
 				follower_engine.playlist_received(playlist->id, playlist->hash, std::move(playlist->entries));
 			} else if (const auto* gone = std::get_if<PlaylistGone>(&event)) {
 				follower_engine.playlist_gone(gone->id);
+				++playlists_gone;
 			} else if (std::holds_alternative<SessionClosed>(event)) {
 				follower_engine.disconnected();
 			}
@@ -317,6 +353,7 @@ bool World::turn() {
 		const int before = follower_side.prepares;
 		engine_clock += engine_clock_step;
 		follower_engine.clock(engine_clock);
+		++follower_side.step;
 		try {
 			follower_engine.step();
 		} catch (...) {
@@ -346,8 +383,8 @@ bool World::turn() {
 
 void World::run() {
 	for (int guard = 0; turn(); ++guard) {
-		if (guard < 2000000) continue;
-		follower_side.violations.push_back("the engines were still busy after 2,000,000 turns");
+		if (guard < 200000) continue;
+		follower_side.violations.push_back("the engines were still busy after 200,000 turns");
 		return;
 	}
 }
@@ -376,26 +413,38 @@ void World::main_structure_changed() {
 	main_engine.rescan();
 }
 
+void World::user_puts(const std::string& name, std::vector<Entry> entries, EditBy by, bool can_redo) {
+	const auto index = follower_side.index_of(name);
+	if (!index) return;
+	follower_side.playlists[*index].entries = std::move(entries);
+	follower_side.playlists[*index].can_redo = can_redo;
+	follower_engine.playlist_edited(*index, by);
+}
+
 void World::user_edit(const std::string& name, std::vector<Entry> entries) {
-	LocalList* list = follower_side.find(name);
-	if (!list) return;
-	list->entries = std::move(entries);
-	if (list->tag && list->tag->main_id == settings.main_id) follower_engine.mirror_touched(list->tag->playlist_id);
+	user_puts(name, std::move(entries), EditBy::hand, false);
+}
+
+void World::user_undo(const std::string& name, std::vector<Entry> entries) {
+	user_puts(name, std::move(entries), EditBy::undo_or_redo, true);
+}
+
+void World::user_redo(const std::string& name, std::vector<Entry> entries) {
+	user_puts(name, std::move(entries), EditBy::undo_or_redo, false);
 }
 
 void World::user_rename(const std::string& name, const std::string& new_name) {
-	LocalList* list = follower_side.find(name);
-	if (!list) return;
-	list->name = new_name;
-	if (list->tag && list->tag->main_id == settings.main_id) follower_engine.mirror_touched(list->tag->playlist_id);
+	const auto index = follower_side.index_of(name);
+	if (!index) return;
+	follower_side.playlists[*index].name = new_name;
+	follower_engine.playlist_renamed(*index);
 }
 
 void World::user_remove(const std::string& name) {
 	const auto index = follower_side.index_of(name);
 	if (!index) return;
-	const LocalList list = follower_side.playlists[*index];
-	if (list.tag) follower_engine.mirror_removed_by_user(*list.tag);
-	follower_side.recycler.push_back(Removed{list, *index});
+	follower_engine.playlists_removing({*index});
+	follower_side.recycler.push_back(Removed{follower_side.playlists[*index], *index});
 	follower_side.playlists.erase(follower_side.playlists.begin() + static_cast<std::ptrdiff_t>(*index));
 	if (follower_side.active_index) {
 		if (*follower_side.active_index == *index) follower_side.active_index.reset();
@@ -410,6 +459,14 @@ void World::user_restore() {
 	follower_side.recycler.pop_back();
 	const std::size_t index = (std::min)(removed.index, follower_side.playlists.size());
 	follower_side.playlists.insert(follower_side.playlists.begin() + static_cast<std::ptrdiff_t>(index), removed.playlist);
+	follower_engine.playlists_changed();
+	follower_engine.playlist_edited(index);
+}
+
+void World::user_move(std::size_t from, std::size_t to) {
+	const LocalList moved = follower_side.playlists.at(from);
+	follower_side.playlists.erase(follower_side.playlists.begin() + static_cast<std::ptrdiff_t>(from));
+	follower_side.playlists.insert(follower_side.playlists.begin() + static_cast<std::ptrdiff_t>(to), moved);
 	follower_engine.playlists_changed();
 }
 
@@ -456,6 +513,53 @@ std::string World::mirrors_differ() {
 		}
 	}
 	return {};
+}
+
+Entry song(const std::string& name) {
+	return Entry{"file://D:\\Music\\Songs\\" + name + ".flac", 0};
+}
+
+std::vector<Entry> songs(std::initializer_list<const char*> names) {
+	std::vector<Entry> result;
+	for (const char* name : names) result.push_back(song(name));
+	return result;
+}
+
+LocalList own_list(const std::string& name, std::vector<Entry> entries) {
+	LocalList list;
+	list.name = name;
+	list.entries = std::move(entries);
+	return list;
+}
+
+LocalList* mirror(World& world, const std::string& name) {
+	const MainList* source = world.main_side.find(name);
+	if (!source || !source->id) return nullptr;
+	for (LocalList& local : world.follower_side.playlists) {
+		if (local.tag && local.tag->main_id == world.settings.main_id && local.tag->playlist_id == *source->id) return &local;
+	}
+	return nullptr;
+}
+
+MirrorStatus status_of(World& world, const std::string& name) {
+	const auto index = world.follower_side.index_of(name);
+	CHECK(index.has_value());
+	return index ? world.follower_engine.status_of(*index, world.follower_side.describe(*index)) : MirrorStatus::own;
+}
+
+void set_rules(World& world, bool order, bool removed, bool added) {
+	world.settings.rules = LocalRules{order, removed, added};
+	world.reconfigure();
+}
+
+void add_others(World& world) {
+	for (const char* name : {"Jazz", "Pop", "Folk", "Soul", "Funk"}) world.main_add(name, songs({name}));
+}
+
+void leader_sets(World& world, const std::string& name, std::vector<Entry> entries) {
+	world.main_side.find(name)->entries = std::move(entries);
+	world.main_changed(name);
+	world.settle();
 }
 
 }

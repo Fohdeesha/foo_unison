@@ -26,7 +26,6 @@ public:
 		close_quietly();
 		m_attempt = attempt;
 		m_expected = expected;
-		m_address = describe_address(address);
 		std::string startup;
 		if (!m_reactor.ensure_sockets(startup)) {
 			fail(CloseReason::none, startup);
@@ -76,6 +75,7 @@ public:
 				return;
 			}
 			m_connecting = false;
+			m_was_reached = true;
 			m_blocked = false;
 			m_session = std::make_unique<FollowerSession>(m_platform, m_config.identity, m_expected, now_ms(), m_config.timings);
 		}
@@ -125,6 +125,7 @@ private:
 		m_wanted.clear();
 		m_connecting = false;
 		m_blocked = false;
+		m_was_reached = false;
 		m_was_established = false;
 	}
 
@@ -132,6 +133,7 @@ private:
 		ClientEnded ended;
 		ended.reason = reason;
 		ended.why = why;
+		ended.was_reached = m_was_reached;
 		ended.was_established = m_was_established;
 		post([events = m_events, ended] {
 			if (events.ended) events.ended(ended);
@@ -185,8 +187,8 @@ private:
 		for (auto& event : m_session->take_events()) {
 			if (const auto* established = std::get_if<Established>(&event)) {
 				m_was_established = true;
-				post([events = m_events, id = established->main_id, name = established->main_name, key = established->key_required, address = m_address] {
-					if (events.established) events.established(id, name, key, address);
+				post([events = m_events, id = established->main_id, name = established->main_name] {
+					if (events.established) events.established(id, name);
 				});
 			} else if (auto* manifest = std::get_if<ManifestReceived>(&event)) {
 				auto shared = std::make_shared<Manifest>(std::move(manifest->manifest));
@@ -235,11 +237,11 @@ private:
 	std::unique_ptr<FollowerSession> m_session;
 	std::deque<Id> m_wanted;
 	std::optional<Id> m_expected;
-	std::string m_address;
 	std::uint64_t m_attempt = 0;
 	std::uint64_t m_connect_started = 0;
 	bool m_connecting = false;
 	bool m_blocked = false;
+	bool m_was_reached = false;
 	bool m_was_established = false;
 };
 

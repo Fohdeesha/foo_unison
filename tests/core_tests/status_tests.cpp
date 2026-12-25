@@ -5,19 +5,13 @@
 
 using namespace unison;
 using fakes::LocalList;
+using fakes::own_list;
 using fakes::World;
 
 namespace {
 
 std::vector<Entry> tracks(std::size_t count, std::uint64_t seed) {
 	return support::sample_entries(count, seed);
-}
-
-LocalList own(const std::string& name, std::vector<Entry> entries) {
-	LocalList list;
-	list.name = name;
-	list.entries = std::move(entries);
-	return list;
 }
 
 MirrorStatus status_at(World& world, std::size_t index) {
@@ -75,7 +69,7 @@ TEST(status_counts_only_the_changes_a_person_made) {
 
 TEST(status_follows_a_mirror_through_its_states) {
 	World world;
-	world.follower_side.playlists.push_back(own("Mine", tracks(5, 50)));
+	world.follower_side.playlists.push_back(own_list("Mine", tracks(5, 50)));
 	world.main_add("Rock", tracks(30, 1));
 	world.main_add("Jazz", tracks(5, 2));
 	world.connect();
@@ -108,9 +102,9 @@ TEST(status_follows_a_mirror_through_its_states) {
 
 TEST(status_marks_only_the_playlist_a_decision_is_about) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", tracks(10, 77)));
-	world.follower_side.playlists.push_back(own("Rock", tracks(11, 78)));
-	world.follower_side.playlists.push_back(own("Jazz", tracks(4, 79)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(10, 77)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(11, 78)));
+	world.follower_side.playlists.push_back(own_list("Jazz", tracks(4, 79)));
 	world.main_add("Rock", tracks(30, 1));
 	world.connect();
 	world.settle();
@@ -143,7 +137,8 @@ TEST(status_shows_mirrors_waiting_to_be_deleted) {
 	CHECK(status(world, "List 4") == MirrorStatus::deleted_on_leader);
 	CHECK(status(world, "List 7") == MirrorStatus::synced);
 	world.disconnect();
-	CHECK(status(world, "List 0") == MirrorStatus::offline);
+	CHECK(status(world, "List 0") == MirrorStatus::deleted_on_leader);
+	CHECK(status(world, "List 7") == MirrorStatus::offline);
 }
 
 TEST(status_shows_a_mirror_left_alone_after_repeated_copies) {

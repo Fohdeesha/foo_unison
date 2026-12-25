@@ -54,6 +54,7 @@ struct State {
 	std::unique_ptr<ChangeWatcher> watcher;
 	bool saved_once = false;
 	bool last_save_failed = false;
+	bool save_pending = false;
 	SYSTEMTIME last_save = {};
 };
 
@@ -106,6 +107,16 @@ bool save_now() {
 	return false;
 }
 
+void note_saved(bool saved) {
+	State& s = state();
+	if (!s.running) return;
+	s.policy.note_save(saved, now_ms());
+	s.last_save_failed = !saved;
+	if (!saved) return;
+	s.saved_once = true;
+	GetLocalTime(&s.last_save);
+}
+
 void on_timer() {
 	State& s = state();
 	if (!s.running || core_api::is_shutting_down()) return;
@@ -113,16 +124,9 @@ void on_timer() {
 		const bool had_change = s.policy.has_unsaved_change();
 		const std::uint64_t started = now_ms();
 		const bool saved = save_now();
-		const std::uint64_t finished = now_ms();
-		s.policy.note_save(saved, finished);
-		s.last_save_failed = !saved;
-		if (saved) {
-			s.saved_once = true;
-			GetLocalTime(&s.last_save);
-			log::detail(std::string("saved configuration and playlists ") + (had_change ? "after a playlist change" : "on the fallback interval") + " in " + std::to_string(finished - started) + " ms");
-		} else {
-			log::line("foobar2000 did not save its configuration; trying again in 30 seconds");
-		}
+		note_saved(saved);
+		if (saved) log::detail(std::string("saved configuration and playlists ") + (had_change ? "after a change" : "on the fallback interval") + " in " + std::to_string(now_ms() - started) + " ms");
+		else log::line("foobar2000 did not save its configuration; trying again in 30 seconds");
 	}
 	arm();
 }
@@ -169,6 +173,26 @@ void note_change() {
 	if (!was_waiting) arm();
 }
 
+void save_soon() {
+	State& s = state();
+	if (s.save_pending) return;
+	s.save_pending = true;
+	fb2k::inMainThread([] {
+		try {
+			state().save_pending = false;
+			if (core_api::is_shutting_down() || core_api::is_quiet_mode_enabled()) return;
+			note_saved(save_now());
+			arm();
+		} catch (...) {
+		}
+	});
+}
+
+void keep_settings() {
+	if (core_version_info_v2::get()->test_version(2, 0, 0, 0)) save_soon();
+	else note_change();
+}
+
 std::string status_text() {
 	const State& s = state();
 	if (!s.applies) {
@@ -191,7 +215,7 @@ std::string status_text() {
 		const auto wait = s.policy.wait_ms(now_ms());
 		if (wait) {
 			const std::uint64_t seconds = (*wait + 999) / 1000;
-			text += " Unsaved playlist changes will be saved in ";
+			text += " Unsaved changes will be saved in ";
 			text += seconds >= 120 ? std::to_string((seconds + 59) / 60) + " minutes." : std::to_string(seconds) + " seconds.";
 		}
 	}

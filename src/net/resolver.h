@@ -12,6 +12,13 @@ namespace unison::net {
 
 inline constexpr std::uint32_t kLookupTimeoutMs = 10000;
 
+struct Target {
+	std::string host;
+	std::uint16_t port = 0;
+	std::optional<sockaddr_in> address;
+};
+
+std::optional<Target> read_target(const std::string& text, std::uint16_t default_port);
 bool names_supported();
 
 class Resolver {

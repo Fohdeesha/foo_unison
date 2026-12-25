@@ -27,8 +27,8 @@ enum class MessageType : std::uint8_t {
 enum class RefusedReason : std::uint8_t {
 	version = 1,
 	key = 2,
-	not_serving = 3,
 	full = 4,
+	same_identity = 5,
 };
 
 inline constexpr std::uint8_t kFlagKeyRequired = 1;
@@ -101,6 +101,8 @@ struct Bye {
 using Message = std::variant<Challenge, Hello, Welcome, Refused, Manifest, Get, PlaylistPart, Gone, Ping, Pong, Bye>;
 
 bool encode_frame(const Message& message, Bytes& out);
+bool encode_frame(const Manifest& manifest, Bytes& out);
+bool fits_in_a_frame(const Manifest& manifest);
 std::optional<Message> decode_message(std::uint8_t type, ByteView payload);
 
 class FrameReader {

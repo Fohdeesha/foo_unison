@@ -14,8 +14,10 @@ namespace unison {
 
 inline constexpr std::size_t kPrepareChunk = 4000;
 inline constexpr std::uint64_t kTrustedBackups = 10;
+inline constexpr std::size_t kSavedRemembered = 500;
 inline constexpr std::size_t kSplitsBeforeLeftAlone = 3;
 inline constexpr std::uint64_t kSplitWindowMs = 600000;
+inline constexpr std::size_t kStatesRemembered = 32;
 
 struct NotWanted {
 	Id id;
@@ -34,18 +36,31 @@ std::vector<NotWanted> gone_while_away(const MirrorsAtStop& record, PlaylistHost
 
 enum class ClashChoice { keep_mine, replace_mine, do_not_mirror };
 
+enum class EditBy { hand, undo_or_redo };
+
 struct Clash {
 	Id id;
 	std::string name;
 	std::uint32_t main_entries = 0;
 	std::size_t local_entries = 0;
+	ContentHash main_hash;
 	ContentHash local_hash;
-	std::size_t local_index = 0;
+	bool compared = false;
+	std::size_t only_here = 0;
+	std::size_t only_on_leader = 0;
 };
 
 struct PendingDeletion {
 	Id id;
 	std::string name;
+	friend bool operator==(const PendingDeletion&, const PendingDeletion&) = default;
+};
+
+struct Answer {
+	Id id;
+	std::string name;
+	std::optional<ContentHash> replaces;
+	friend bool operator==(const Answer&, const Answer&) = default;
 };
 
 struct SyncCounts {
@@ -61,7 +76,7 @@ struct SyncCounts {
 	bool any() const { return created + updated + renamed + deleted + adopted + split + repaired + kept > 0; }
 };
 
-enum class MirrorStatus { own, synced, edited, offline, locked, left_alone, leader_holds, never_sync, clash, deleted_on_leader };
+enum class MirrorStatus { own, synced, edited, updating, offline, locked, left_alone, leader_holds, never_sync, update_failed, clash, deleted_on_leader };
 
 struct FollowerSettings {
 	Id main_id;
@@ -83,19 +98,30 @@ public:
 	void playlist_received(const Id& id, const ContentHash& hash, std::vector<Entry> entries);
 	void playlist_gone(const Id& id);
 
-	void mirror_touched(const Id& playlist_id);
-	void mirror_removed_by_user(const MirrorTag& tag);
 	void playlists_changed();
+	void playlist_edited(std::size_t index, EditBy by = EditBy::hand);
+	void playlist_renamed(std::size_t index);
+	void playlists_removing(const std::vector<std::size_t>& indices);
 	void edit_timer_fired();
 	void retry_timer_fired();
+	void keep_waiting_edits();
 
-	bool resolve_clash(const Id& id, ClashChoice choice);
+	bool resolve_clash(Id id, ClashChoice choice);
+	void compare_waiting(bool wanted) { m_compare_wanted = wanted; }
+	bool comparing() const { return m_compare_wanted; }
+	std::optional<std::size_t> row_of_waiting(const Id& id);
+	void open_question(std::vector<PendingDeletion> waiting);
+	void open_answers(const std::vector<Answer>& given);
 	void resolve_deletions(bool delete_them, const std::vector<Id>& shown);
-	void mirror_again(const Id& id);
+	void mirror_again(Id id);
 	void verify_all();
+	std::size_t own_orders();
 	std::size_t use_leader_order();
 	std::size_t make_exact_copies();
 	std::size_t revert_to_leader(const std::vector<Id>& ids);
+	std::size_t detach(const std::vector<Id>& ids);
+	bool is_mirror(const LocalPlaylist& playlist) const;
+	bool changeable(const LocalPlaylist& playlist) const;
 	bool revertible(const LocalPlaylist& playlist) const;
 
 	bool step();
@@ -103,31 +129,35 @@ public:
 	std::vector<std::string> left_alone() const;
 	bool has_work() const;
 	bool settled() const;
+	bool quiet() const { return m_quiet && settled(); }
 	std::optional<Id> take_fetch();
 	bool take_edit_timer_wanted();
 	bool take_retry_wanted();
 	bool take_not_wanted_changed();
+	bool take_question_changed();
 	bool take_first_backup_written();
 	SyncCounts take_counts();
 	std::vector<std::string> take_log();
 
-	bool saving_backup() const { return m_backup.has_value(); }
 	bool waiting_for_first_backup() const { return m_first_backup != FirstBackup::not_needed; }
 	bool backup_failing() const { return m_backup_failing; }
 
 	const std::vector<Clash>& clashes() const { return m_clashes; }
 	const std::vector<PendingDeletion>& pending_deletions() const { return m_pending_deletions; }
 	const std::vector<NotWanted>& not_wanted() const { return m_not_wanted; }
+	std::vector<NotWanted> not_wanted_now() const;
+	std::size_t answers_waiting() const;
+	std::vector<Answer> answers() const;
 	std::size_t mirror_count();
 	MirrorStatus status_of(std::size_t index, const LocalPlaylist& playlist);
-	bool is_connected() const { return m_connected; }
 	const char* last_step() const { return m_last_step; }
 
 private:
-	enum class Phase { idle, normalize, entries, deletions };
+	enum class Phase { idle, normalize, pairings, entries, deletions };
 	enum class SplitResult { clean, split, failed, deferred };
+	enum class Way { by_hand, back, forward };
 	enum class FirstBackup { not_needed, needed, failed };
-	enum class BackupFor { everything, takeovers, deletions, resets };
+	enum class BackupFor { everything, takeovers, pairings, deletions, resets };
 
 	struct SavedContent {
 		Id id;
@@ -151,7 +181,52 @@ private:
 		bool fetch = false;
 		bool counted = false;
 		bool saved = false;
-		bool dropped = false;
+	};
+
+	struct Row {
+		std::size_t index = 0;
+		bool right_name = false;
+	};
+
+	struct State {
+		ContentHash shown;
+		ContentHash applied;
+		LocalChanges local;
+	};
+
+	struct Past {
+		std::deque<State> states;
+		std::size_t now = 0;
+	};
+
+	struct OwnContent {
+		ContentHash hash;
+		std::size_t entries = 0;
+	};
+
+	struct Candidate {
+		std::size_t index = 0;
+		OwnContent content;
+	};
+
+	struct Claim {
+		std::string name;
+		ContentHash hash;
+	};
+
+	struct Orphan {
+		Id id;
+		std::string name;
+		ContentHash hash;
+		bool complete = false;
+		bool waiting = false;
+	};
+
+	struct Compared {
+		ContentHash main_hash;
+		ContentHash local_hash;
+		std::size_t only_here = 0;
+		std::size_t only_on_leader = 0;
 	};
 
 	struct Found {
@@ -165,7 +240,7 @@ private:
 		std::vector<Entry> entries;
 		bool stored_otherwise = false;
 		bool prepared = false;
-		ContentDifference planned;
+		TrackChange planned;
 		std::size_t prepared_count = 0;
 		bool exact = true;
 		std::vector<Entry> target;
@@ -176,16 +251,38 @@ private:
 		const std::vector<Entry>& wanted() const { return exact ? entries : target; }
 	};
 
-	bool mine(const LocalPlaylist& playlist) const;
 	bool ignored(std::string_view name) const;
 	bool not_wanted_contains(const Id& id) const;
+	bool free_for(const LocalPlaylist& playlist, std::string_view name) const;
+	void forget_list();
+	void forget_rows();
+	void read_rows();
+	void forget_mirror(const Id& id);
+	OwnContent own_content(std::size_t index);
+	bool read_tracks(const Found& found, std::vector<Entry>& entries);
 	std::optional<Found> find_mirror(const Id& id);
-	std::optional<Found> find_candidate(const ManifestEntry& entry);
-	std::optional<std::size_t> find_by_content(const std::string& name, const ContentHash& hash, const std::vector<std::size_t>& taken);
-	std::optional<Found> find_orphan(const ManifestEntry& entry);
+	std::optional<Candidate> find_candidate(const ManifestEntry& entry);
+	std::optional<std::size_t> find_by_content(const std::string& name, const ContentHash& hash);
+	std::optional<std::size_t> row_of(const Clash& clash);
+	std::vector<Orphan> orphans();
+	std::vector<Orphan>::iterator find_orphan(std::vector<Orphan>& orphans, const ManifestEntry& entry) const;
+	bool partner_of_another(const ManifestEntry& entry, const ContentHash& hash) const;
 	bool takeover_pending(const Id& id) const;
+	bool takeovers_ready() const;
+	bool waiting_for_an_answer(const Id& id) const;
 	bool waiting_as_clash(std::size_t index, const LocalPlaylist& playlist);
-	bool listed(const Id& id) const;
+	bool waits_under(const std::string& name) const;
+	const ManifestEntry* listed(const Id& id) const;
+	bool behind(const MirrorTag& tag, const ManifestEntry& entry) const;
+	bool failed_before(const ManifestEntry& entry) const;
+	void set_question(std::vector<PendingDeletion> waiting);
+	void mirror_touched(const Id& playlist_id);
+	static State state_of(const MirrorTag& tag);
+	Past& past_up_to(const MirrorTag& tag);
+	Way way_of_edit(const Found& found);
+	void remember_edit(const MirrorTag& before, const MirrorTag& after, Way way);
+	void nothing_edited(const Found& found, const MirrorTag& tag);
+	static std::optional<std::size_t> state_showing(const Past& past, const ContentHash& hash, Way way);
 	std::vector<std::string> all_names();
 	void request_pass();
 	void want_fetch(const Id& id);
@@ -199,16 +296,24 @@ private:
 	void note_locked(const Found& found);
 	bool leave_alone(const Found& found);
 	void count_split(const MirrorTag& tag);
+	void mark_reset(const Found& found, bool wanted);
+	void give_up_resets();
 	void reset_step();
+	void prepare_more(Arrived& arrived);
 	void apply_step();
+	void drop_arrival();
 	void drop_failed_arrival();
 	void skip_failed_pass_step();
+	void look_at_edit(const Id& id);
 	void split_step();
 	void verify_step();
 	void pass_step();
 	void normalize();
+	bool pairings_saved();
 	bool entry_step(const ManifestEntry& entry);
+	bool release(const Found& found);
 	void plan_deletions();
+	void note_skipped();
 	void delete_step();
 	void clear_delete_queue();
 	void save_deletions();
@@ -217,11 +322,14 @@ private:
 	bool record_step();
 	void first_backup_step();
 	void start_backup(const std::vector<std::size_t>& indices, BackupReason reason, BackupFor purpose, std::vector<Id> ids, std::vector<ContentHash> hashes);
+	void compare(const Id& id, const ContentHash& hash, const std::vector<Entry>& leaders);
+	void fill_in(Clash& clash) const;
 	bool already_saved(const SavedContent& content) const;
 	void remember_saved(SavedContent content);
+	void await_takeover(const Id& id, const std::string& name, const ContentHash& local_hash);
 	bool backup_finished();
 	void backup_written(const PendingBackup& backup);
-	void backup_failed(BackupFor purpose, std::size_t count);
+	void backup_failed(const PendingBackup& backup);
 
 	Platform& m_platform;
 	PlaylistHost& m_host;
@@ -232,19 +340,39 @@ private:
 
 	bool m_connected = false;
 	std::optional<Manifest> m_manifest;
+	std::map<Id, std::size_t> m_listed;
+	std::map<Id, Row> m_rows;
+	bool m_rows_known = false;
+	std::map<std::size_t, OwnContent> m_own_content;
 	bool m_pass_requested = false;
 	Phase m_phase = Phase::idle;
 	std::size_t m_cursor = 0;
-	std::vector<std::size_t> m_claimed;
+	std::vector<Claim> m_claimed;
+	std::map<Id, Id> m_pairs;
+	std::vector<Id> m_unsaved_pairings;
 	std::vector<Clash> m_new_clashes;
 	std::vector<Clash> m_clashes;
+	bool m_say_skipped = false;
+
+	bool m_compare_wanted = false;
+	bool m_comparing = false;
+	std::map<Id, Compared> m_compared;
+	std::map<Id, ContentHash> m_compare_tried;
 
 	std::vector<Id> m_unverified;
+	std::vector<Id> m_touched;
 	std::vector<Id> m_edited;
 	std::vector<Id> m_split_later;
 	bool m_edit_due = false;
 	bool m_edit_timer_wanted = false;
+	bool m_quiet = true;
+	bool m_own_edited = false;
 	bool m_retry_wanted = false;
+	bool m_waiting_to_retry = false;
+	std::vector<Id> m_undone_or_redone;
+	std::map<Id, Past> m_past;
+	std::vector<std::string> m_unreadable;
+	std::map<Id, ContentHash> m_failed_updates;
 
 	std::deque<Id> m_fetch_queue;
 	std::vector<Id> m_fresh;
@@ -256,9 +384,12 @@ private:
 	std::vector<PendingDeletion> m_pending_deletions;
 	std::vector<Id> m_approved_deletions;
 	bool m_hold = false;
+	bool m_question_changed = false;
 
 	std::vector<Takeover> m_takeovers;
 	std::vector<Id> m_resets;
+	std::vector<Id> m_wanted_again;
+	std::vector<SavedContent> m_saved_resets;
 	std::vector<Id> m_kept_before_deleting;
 	std::vector<Id> m_locked_noted;
 	std::map<Id, ContentHash> m_copied;

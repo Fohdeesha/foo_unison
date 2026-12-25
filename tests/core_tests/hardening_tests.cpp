@@ -9,19 +9,12 @@
 
 using namespace unison;
 using fakes::LocalList;
+using fakes::mirror;
+using fakes::song;
+using fakes::songs;
 using fakes::World;
 
 namespace {
-
-Entry song(const std::string& name) {
-	return Entry{"file://D:\\Music\\Hard\\" + name + ".flac", 0};
-}
-
-std::vector<Entry> songs(std::initializer_list<const char*> names) {
-	std::vector<Entry> result;
-	for (const char* name : names) result.push_back(song(name));
-	return result;
-}
 
 std::vector<Entry> many(const std::string& prefix, int count) {
 	std::vector<Entry> result;
@@ -37,15 +30,6 @@ void split_everything(World& world) {
 void keep_everything(World& world) {
 	world.settings.rules = LocalRules{true, true, true};
 	world.reconfigure();
-}
-
-LocalList* mirror(World& world, const std::string& name) {
-	const auto* source = world.main_side.find(name);
-	if (!source || !source->id) return nullptr;
-	for (LocalList& local : world.follower_side.playlists) {
-		if (local.tag && local.tag->playlist_id == *source->id) return &local;
-	}
-	return nullptr;
 }
 
 void check_clean(World& world) {
@@ -112,7 +96,7 @@ TEST(follower_splits_off_an_edit_made_while_a_change_is_half_done) {
 	world.main_changed("Rock");
 	world.settle();
 	CHECK(mirror(world, "Rock") && mirror(world, "Rock")->tag->needs_content);
-	CHECK(mirror(world, "Rock") && mirror(world, "Rock")->entries == songs({"a", "b", "c", "x", "c", "d"}));
+	CHECK(mirror(world, "Rock") && mirror(world, "Rock")->entries == songs({"a", "c"}));
 	world.follower_side.break_replace = false;
 	world.user_edit("Rock", songs({"b", "c"}));
 	world.settle();

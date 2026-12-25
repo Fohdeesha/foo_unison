@@ -90,19 +90,11 @@ public:
 		}
 	}
 
-	void provide(std::uint32_t id, const Id& playlist, std::shared_ptr<const std::vector<Entry>> entries) {
+	void provide(std::uint32_t id, const Id& playlist, std::shared_ptr<const PlaylistContent> content) {
 		const auto found = m_peers.find(id);
 		if (found == m_peers.end()) return;
 		found->second.session->tick(now_ms());
-		found->second.session->provide_shared_playlist(playlist, std::move(entries));
-		service(id);
-	}
-
-	void missing(std::uint32_t id, const Id& playlist) {
-		const auto found = m_peers.find(id);
-		if (found == m_peers.end()) return;
-		found->second.session->tick(now_ms());
-		found->second.session->playlist_missing(playlist);
+		found->second.session->provide_playlist(playlist, std::move(content));
 		service(id);
 	}
 
@@ -269,17 +261,22 @@ private:
 		return true;
 	}
 
-	std::size_t followers() const {
-		return static_cast<std::size_t>(std::count_if(m_peers.begin(), m_peers.end(), [](const auto& item) { return item.second.session->accepted(); }));
-	}
-
-	std::size_t followers_heard_lately() const {
+	MainSession::Verdict admit(std::uint32_t asking, const Id& follower) {
 		const std::uint64_t now = now_ms();
 		const std::uint64_t lately = m_config.timings.ping_after_ms + m_config.timings.ping_after_ms / 6;
-		return static_cast<std::size_t>(std::count_if(m_peers.begin(), m_peers.end(), [now, lately](const auto& item) {
+		std::size_t others = 0;
+		std::optional<std::uint32_t> twin;
+		for (const auto& item : m_peers) {
 			const MainSession& session = *item.second.session;
-			return session.accepted() && now - session.last_received() <= lately;
-		}));
+			if (item.first == asking || !session.accepted() || now - session.last_received() > lately) continue;
+			if (session.follower_id() == follower) twin = item.first;
+			else ++others;
+		}
+		if (twin && !m_peers.at(*twin).session->probe_says_gone(now)) {
+			service(*twin);
+			if (m_peers.count(*twin) > 0) return MainSession::Verdict::same_identity;
+		}
+		return others >= m_config.most_followers ? MainSession::Verdict::full : MainSession::Verdict::welcome;
 	}
 
 	void accept_some() {
@@ -309,8 +306,7 @@ private:
 			peer.ip = from.sin_addr.s_addr;
 			peer.address = describe_address(from);
 			peer.connected_at = now_ms();
-			const auto admission = followers_heard_lately() >= m_config.most_followers ? MainSession::Admission::full : MainSession::Admission::welcome;
-			peer.session = std::make_unique<MainSession>(m_platform, m_config.identity, admission, now_ms(), m_config.timings);
+			peer.session = std::make_unique<MainSession>(m_platform, m_config.identity, [this, id](const Id& follower) { return admit(id, follower); }, now_ms(), m_config.timings);
 			m_peers.emplace(id, std::move(peer));
 			service(id);
 		}
@@ -353,7 +349,6 @@ private:
 	}
 
 	bool receive_some(Peer& peer, bool to_the_end) {
-		if (!peer.session->accepted()) peer.session->set_room(followers_heard_lately() < m_config.most_followers);
 		for (std::size_t round = 0; to_the_end || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {
 			const int received = recv(peer.socket, m_buffer.data(), static_cast<int>(m_buffer.size()), 0);
 			if (received > 0) {
@@ -392,41 +387,47 @@ private:
 		return true;
 	}
 
+	void handle(std::uint32_t id, Peer& peer, const MainEvent& event) {
+		if (const auto* wanted = std::get_if<PlaylistWanted>(&event)) {
+			post([events = m_events, id, playlist = wanted->id] {
+				if (events.playlist_wanted) events.playlist_wanted(id, playlist);
+			});
+		} else if (const auto* accepted = std::get_if<FollowerAccepted>(&event)) {
+			m_pauses.erase(peer.ip);
+			peer.joined = true;
+			peer.name = accepted->name;
+			std::vector<std::uint32_t> older;
+			for (const auto& other : m_peers) {
+				if (other.first != id && other.second.session->accepted() && other.second.session->follower_id() == accepted->follower_id) older.push_back(other.first);
+			}
+			for (const std::uint32_t old : older) drop(old, "the same follower connected again");
+			post([events = m_events, id, name = peer.name, address = peer.address] {
+				if (events.follower_joined) events.follower_joined(id, name, address);
+			});
+			if (m_manifest) peer.session->offer_manifest(m_manifest);
+		} else if (const auto* closed = std::get_if<SessionClosed>(&event)) {
+			peer.closing_since = now_ms();
+			peer.reason = closed->reason;
+			peer.detail = closed->detail;
+			const bool refused = closed->reason == CloseReason::refused_key || closed->reason == CloseReason::refused_version || closed->reason == CloseReason::refused_full;
+			if (refused && m_config.pause_after_wrong_key) pause(peer.ip);
+		}
+	}
+
 	void service(std::uint32_t id) {
 		const auto found = m_peers.find(id);
 		if (found == m_peers.end()) return;
 		Peer& peer = found->second;
 		peer.session->tick(now_ms());
-		for (auto& event : peer.session->take_events()) {
-			if (const auto* wanted = std::get_if<PlaylistWanted>(&event)) {
-				post([events = m_events, id, playlist = wanted->id] {
-					if (events.playlist_wanted) events.playlist_wanted(id, playlist);
-				});
-			} else if (const auto* accepted = std::get_if<FollowerAccepted>(&event)) {
-				m_pauses.erase(peer.ip);
-				peer.joined = true;
-				peer.name = accepted->name;
-				std::vector<std::uint32_t> older;
-				for (const auto& other : m_peers) {
-					if (other.first != id && other.second.session->accepted() && other.second.session->follower_id() == peer.session->follower_id()) older.push_back(other.first);
-				}
-				for (const std::uint32_t old : older) drop(old, "the same follower connected again");
-				post([events = m_events, id, name = peer.name, address = peer.address] {
-					if (events.follower_joined) events.follower_joined(id, name, address);
-				});
-				if (m_manifest) peer.session->offer_manifest(m_manifest);
-			} else if (const auto* closed = std::get_if<SessionClosed>(&event)) {
-				peer.closing_since = now_ms();
-				peer.reason = closed->reason;
-				peer.detail = closed->detail;
-				const bool refused = closed->reason == CloseReason::refused_key || closed->reason == CloseReason::refused_version || closed->reason == CloseReason::refused_full;
-				if (refused && m_config.pause_after_wrong_key) pause(peer.ip);
+		std::vector<MainEvent> events = peer.session->take_events();
+		do {
+			for (const MainEvent& event : events) handle(id, peer, event);
+			if (!send_some(peer)) {
+				drop(id, peer.failure);
+				return;
 			}
-		}
-		if (!send_some(peer)) {
-			drop(id, peer.failure);
-			return;
-		}
+			events = peer.session->take_events();
+		} while (!events.empty());
 		if (peer.session->closed() && (!peer.session->has_output() || reads_nothing_more(peer.reason))) drop(id, std::string());
 	}
 
@@ -488,16 +489,8 @@ void Server::offer_manifest(std::shared_ptr<const Manifest> manifest) {
 	m_reactor.run([core = m_core, manifest = std::move(manifest)] { core->offer_manifest(manifest); });
 }
 
-void Server::provide(std::uint32_t peer, const Id& playlist, std::vector<Entry> entries) {
-	provide_shared(peer, playlist, std::make_shared<const std::vector<Entry>>(std::move(entries)));
-}
-
-void Server::provide_shared(std::uint32_t peer, const Id& playlist, std::shared_ptr<const std::vector<Entry>> entries) {
-	m_reactor.run([core = m_core, peer, playlist, entries = std::move(entries)] { core->provide(peer, playlist, entries); });
-}
-
-void Server::missing(std::uint32_t peer, const Id& playlist) {
-	m_reactor.run([core = m_core, peer, playlist] { core->missing(peer, playlist); });
+void Server::provide(std::uint32_t peer, const Id& playlist, std::shared_ptr<const PlaylistContent> content) {
+	m_reactor.run([core = m_core, peer, playlist, content = std::move(content)] { core->provide(peer, playlist, content); });
 }
 
 }

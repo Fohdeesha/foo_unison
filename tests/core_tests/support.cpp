@@ -1,5 +1,8 @@
 #include "support.h"
 
+#include "core/platform.h"
+#include "host/platform_win.h"
+
 #include <stdexcept>
 
 namespace support {
@@ -44,6 +47,17 @@ std::vector<unison::Entry> sample_entries(std::size_t count, std::uint64_t seed)
 	}
 	entries.resize(count);
 	return entries;
+}
+
+std::shared_ptr<const unison::PlaylistContent> content_of(std::vector<unison::Entry> entries) {
+	auto content = std::make_shared<unison::PlaylistContent>();
+	content->hash = unison::content_hash(unison::windows_platform(), entries);
+	content->entries = std::move(entries);
+	return content;
+}
+
+std::vector<unison::Entry> merged(const std::vector<unison::Entry>& current, const std::vector<unison::Entry>& leader, unison::LocalChanges& local) {
+	return unison::merge_with_leader(current, unison::entry_keys(current), leader, unison::entry_keys(leader), local, nullptr);
 }
 
 }

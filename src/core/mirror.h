@@ -23,6 +23,7 @@ struct MirrorTag {
 	LocalChanges local;
 	std::optional<ContentHash> shown_hash;
 	bool refresh = false;
+	bool reset = false;
 
 	ContentHash shown() const { return shown_hash ? *shown_hash : applied_hash; }
 	friend bool operator==(const MirrorTag&, const MirrorTag&) = default;
@@ -40,6 +41,15 @@ struct LocalPlaylist {
 
 enum class ReplaceResult { done, refused_unchanged, failed_changed };
 
+struct TrackChange {
+	std::vector<std::size_t> removed;
+	std::vector<std::size_t> inserted;
+	std::vector<std::size_t> order;
+
+	bool none() const { return removed.empty() && inserted.empty() && order.empty(); }
+	friend bool operator==(const TrackChange&, const TrackChange&) = default;
+};
+
 enum class BackupReason { started_following, deleting_mirrors, taking_over, making_exact_copies };
 enum class BackupProgress { writing, written, failed };
 
@@ -49,13 +59,14 @@ public:
 	virtual std::size_t count() = 0;
 	virtual LocalPlaylist describe(std::size_t index) = 0;
 	virtual std::vector<Entry> entries(std::size_t index) = 0;
+	virtual bool redo_available(std::size_t index) = 0;
 	virtual std::optional<std::size_t> create(std::string_view name, std::size_t position) = 0;
 	virtual std::optional<std::size_t> create_copy(std::size_t source, std::string_view name, std::size_t position) = 0;
 	virtual bool rename(std::size_t index, std::string_view name) = 0;
 	virtual bool remove(std::size_t index) = 0;
-	virtual bool prepare(std::span<const Entry> entries) = 0;
+	virtual void prepare(std::span<const Entry> entries) = 0;
 	virtual void discard_prepared() = 0;
-	virtual ReplaceResult replace_range(std::size_t index, std::size_t first, std::size_t removed) = 0;
+	virtual ReplaceResult change_tracks(std::size_t index, const TrackChange& change) = 0;
 	virtual bool set_tag(std::size_t index, const MirrorTag* tag) = 0;
 	virtual std::optional<std::size_t> active() = 0;
 	virtual void activate(std::size_t index) = 0;
@@ -78,13 +89,15 @@ private:
 std::vector<std::string> split_lines(std::string_view text);
 std::string local_copy_name(std::string_view base, const std::vector<std::string>& taken);
 
-struct ContentDifference {
-	std::size_t first = 0;
-	std::size_t removed = 0;
-	std::size_t inserted = 0;
+struct TrackRun {
+	std::size_t at = 0;
+	std::size_t count = 0;
 };
 
-ContentDifference difference(std::span<const Entry> current, std::span<const Entry> wanted);
+inline constexpr std::size_t kMostInsertedRuns = 8;
+
+TrackChange plan_change(std::span<const Entry> current, std::span<const std::uint64_t> current_keys, std::span<const Entry> wanted, std::span<const std::uint64_t> wanted_keys);
+std::vector<TrackRun> inserted_runs(const TrackChange& change, std::size_t rows_before);
 
 bool deletions_need_a_question(std::size_t missing, std::size_t mirrors);
 

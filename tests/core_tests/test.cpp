@@ -1,6 +1,8 @@
 #include "test.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <vector>
@@ -20,6 +22,7 @@ std::vector<Case>& cases() {
 }
 
 int g_failures_in_case = 0;
+unsigned g_effort = 1;
 
 }
 
@@ -32,13 +35,18 @@ void fail(const char* file, int line, const std::string& what) {
 	if (g_failures_in_case <= 20) std::printf("    FAILED %s(%d): %s\n", file, line, what.c_str());
 }
 
+unsigned effort() {
+	return g_effort;
+}
+
 int run_all(int argc, char** argv) {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	const char* filter = argc > 1 ? argv[1] : nullptr;
+	if (argc > 2) g_effort = static_cast<unsigned>((std::max)(1, std::atoi(argv[2])));
 	int ran = 0;
 	int failed = 0;
 	for (const Case& entry : cases()) {
-		if (filter && !std::strstr(entry.name, filter)) continue;
+		if (filter && *filter == '-' ? std::strstr(entry.name, filter + 1) != nullptr : filter && !std::strstr(entry.name, filter)) continue;
 		g_failures_in_case = 0;
 		try {
 			entry.function();

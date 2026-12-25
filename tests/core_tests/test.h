@@ -34,6 +34,7 @@ void check_equal(const A& a, const B& b, const char* a_text, const char* b_text,
 }
 
 int run_all(int argc, char** argv);
+unsigned effort();
 
 }
 

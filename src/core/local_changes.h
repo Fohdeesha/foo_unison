@@ -36,6 +36,7 @@ struct LocalChanges {
 
 struct LocalEdit {
 	bool reordered = false;
+	bool returned_elsewhere = false;
 	std::vector<std::uint64_t> removed;
 	std::vector<std::uint64_t> added;
 	std::vector<std::size_t> removed_at;
@@ -43,6 +44,7 @@ struct LocalEdit {
 	std::size_t cancels = 0;
 
 	bool any() const { return reordered || !removed.empty() || !added.empty(); }
+	bool moves() const { return reordered || returned_elsewhere; }
 };
 
 struct ChangeCounts {
@@ -66,9 +68,9 @@ std::vector<std::uint64_t> entry_keys(std::span<const Entry> entries);
 
 LocalEdit compare_with_shown(std::span<const std::uint64_t> shown, std::span<const std::uint64_t> now);
 LocalEdit compare_with_shown(std::span<const std::uint64_t> shown, std::span<const std::uint64_t> now, const LocalChanges& local);
+bool follows_leader(std::span<const std::uint64_t> current, std::span<const std::uint64_t> leader, const LocalChanges& local);
 bool allowed(const LocalEdit& edit, const LocalRules& rules);
 void absorb(LocalChanges& local, const LocalEdit& edit, std::span<const std::uint64_t> shown, std::span<const std::uint64_t> now);
-std::vector<Entry> merge_with_leader(std::span<const Entry> current, std::span<const Entry> leader, LocalChanges& local);
 std::vector<Entry> merge_with_leader(std::span<const Entry> current, std::span<const std::uint64_t> current_keys, std::span<const Entry> leader, std::span<const std::uint64_t> leader_keys, LocalChanges& local, std::vector<std::uint64_t>* result_keys);
 
 }

@@ -186,7 +186,7 @@ TEST(messages_limits_on_decode) {
 	total.u8(1);
 	CHECK(!decode_message(7, total.bytes()).has_value());
 
-	for (int reason : {0, 5, 255}) {
+	for (int reason : {0, 3, 6, 255}) {
 		const Bytes refused = {static_cast<std::uint8_t>(reason)};
 		CHECK(!decode_message(4, refused).has_value());
 	}

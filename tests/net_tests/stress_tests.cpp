@@ -13,15 +13,16 @@ using harness::Bench;
 using harness::Follower;
 using harness::Got;
 using harness::Station;
+using harness::stretched;
 
 namespace {
 
 SessionTimings brisk_timings() {
 	SessionTimings timings;
-	timings.handshake_ms = 1500;
-	timings.ping_after_ms = 200;
-	timings.silence_ms = 2500;
-	timings.stall_ms = 2000;
+	timings.handshake_ms = stretched(1500);
+	timings.ping_after_ms = stretched(200);
+	timings.silence_ms = stretched(2500);
+	timings.stall_ms = stretched(2000);
 	return timings;
 }
 
@@ -191,9 +192,9 @@ void chaos(std::uint64_t seed, std::uint64_t run_ms, Tally& tally) {
 	const std::uint64_t before = harness::now();
 	last.destroy();
 	station.close();
-	CHECK(bench.reactor.stop(3000));
+	CHECK(bench.reactor.stop(stretched(3000)));
 	const std::uint64_t stop_took = harness::now() - before;
-	CHECK(stop_took < 1500);
+	CHECK(stop_took < stretched(1500));
 	tally.slowest_close = (std::max)(tally.slowest_close, stop_took);
 }
 
@@ -210,6 +211,7 @@ TEST(net_survives_random_followers_restarts_and_abuse) {
 	} else {
 		seeds.push_back(GetTickCount64() ^ (static_cast<std::uint64_t>(GetCurrentProcessId()) << 20));
 	}
+	harness::warm_up();
 	const DWORD handles_before = harness::handle_count();
 	for (std::uint64_t seed : seeds) {
 		Tally tally;
@@ -220,7 +222,7 @@ TEST(net_survives_random_followers_restarts_and_abuse) {
 		CHECK_EQ(tally.disorder, 0);
 		CHECK_EQ(tally.restart_failures, 0);
 		CHECK(tally.fetched > 0);
-		CHECK(tally.slowest_close < 1500);
+		CHECK(tally.slowest_close < stretched(1500));
 		harness::note("seed %llu: %d connections, %d playlists asked for, %d arrived intact, %d list changes, %d main restarts, %d abusive connections, slowest close %llu ms", seed, tally.connects, tally.asked, tally.fetched, tally.publishes, tally.restarts, tally.abusers, tally.slowest_close);
 	}
 	const DWORD handles_after = harness::handle_count();

@@ -8,6 +8,7 @@ using namespace unison;
 using namespace unison::net;
 using harness::Bench;
 using harness::MainQueue;
+using harness::stretched;
 
 namespace {
 
@@ -47,7 +48,7 @@ TEST(reactor_runs_commands_in_order_on_its_own_thread) {
 			*thread = GetCurrentThreadId();
 		});
 	}
-	CHECK(bench.reactor.run_and_wait([] {}, 5000));
+	CHECK(bench.reactor.run_and_wait([] {}, stretched(5000)));
 	CHECK_EQ(seen->size(), std::size_t{2000});
 	bool ordered = true;
 	for (std::size_t i = 0; i < seen->size(); ++i) ordered = ordered && (*seen)[i] == static_cast<int>(i);
@@ -56,9 +57,9 @@ TEST(reactor_runs_commands_in_order_on_its_own_thread) {
 	CHECK(*thread != GetCurrentThreadId());
 	CHECK(bench.reactor.on_thread() == false);
 	bool inside = false;
-	CHECK(bench.reactor.run_and_wait([&] { inside = bench.reactor.on_thread(); }, 5000));
+	CHECK(bench.reactor.run_and_wait([&] { inside = bench.reactor.on_thread(); }, stretched(5000)));
 	CHECK(inside);
-	CHECK(bench.reactor.stop(3000));
+	CHECK(bench.reactor.stop(stretched(3000)));
 	CHECK(!bench.reactor.running());
 }
 
@@ -68,16 +69,16 @@ TEST(reactor_drops_a_command_given_while_it_is_stopped) {
 	Reactor reactor(queue.poster());
 	std::string error;
 	CHECK(reactor.start(error));
-	CHECK(reactor.stop(3000));
+	CHECK(reactor.stop(stretched(3000)));
 	const auto held = std::make_shared<int>(0);
 	reactor.run([held] { ++*held; });
 	CHECK(held.use_count() == 1);
 	CHECK(reactor.start(error));
 	bool reached = false;
-	CHECK(reactor.run_and_wait([&reached] { reached = true; }, 3000));
+	CHECK(reactor.run_and_wait([&reached] { reached = true; }, stretched(3000)));
 	CHECK(reached);
 	CHECK_EQ(*held, 0);
-	CHECK(reactor.stop(3000));
+	CHECK(reactor.stop(stretched(3000)));
 	CHECK(held.use_count() == 1);
 }
 
@@ -98,7 +99,7 @@ TEST(reactor_starts_and_stops_many_times) {
 		reactor.set_timer(2, static_cast<std::uint64_t>(cycle % 3), [&fired] { ++fired; });
 		if (cycle % 4 == 0) queue.pump_for(3);
 		const std::uint64_t before = harness::now();
-		CHECK(reactor.stop(3000));
+		CHECK(reactor.stop(stretched(3000)));
 		slowest = (std::max)(slowest, harness::now() - before);
 		CHECK(!reactor.running());
 	}
@@ -107,7 +108,7 @@ TEST(reactor_starts_and_stops_many_times) {
 	queue.pump_for(60);
 	CHECK_EQ(fired, fired_before);
 	CHECK_EQ(ran, ran_before);
-	CHECK(slowest < 500);
+	CHECK(slowest < stretched(500));
 	const DWORD handles_after = harness::handle_count();
 	CHECK(handles_after <= handles_before + 4);
 	harness::note("300 starts and stops, slowest stop %llu ms, handles %lu before and %lu after", slowest, handles_before, handles_after);
@@ -133,7 +134,7 @@ TEST(reactor_timers_fire_once_on_the_main_thread_and_not_early) {
 		if (fired[i].size() != 1) continue;
 		CHECK(fired[i][0].on_main);
 		CHECK(fired[i][0].at >= delays[i]);
-		CHECK(fired[i][0].at <= delays[i] + 250);
+		CHECK(fired[i][0].at <= delays[i] + stretched(250));
 		latest = (std::max)(latest, fired[i][0].at - delays[i]);
 	}
 	harness::note("the latest of five timers fired %llu ms after its time", latest);
@@ -192,7 +193,7 @@ TEST(reactor_hands_nothing_to_the_main_thread_after_stop) {
 		for (std::uint64_t i = 0; i < 10; ++i) reactor.set_timer(i, 0, [&ran] { ++ran; });
 		for (int i = 0; i < 10; ++i) reactor.run([&reactor, &ran] { reactor.to_main([&ran] { ++ran; }); });
 		if (round % 2 == 1) Sleep(static_cast<DWORD>(round % 5));
-		CHECK(reactor.stop(3000));
+		CHECK(reactor.stop(stretched(3000)));
 		queue.pump_for(4);
 		CHECK_EQ(ran, 0);
 	}
@@ -220,12 +221,12 @@ TEST(reactor_takes_commands_from_many_threads_without_losing_one) {
 		});
 	}
 	for (std::thread& thread : threads) thread.join();
-	CHECK(bench.reactor.run_and_wait([] {}, 10000));
+	CHECK(bench.reactor.run_and_wait([] {}, stretched(10000)));
 	CHECK(bench.queue.pump_until([&on_main] { return on_main == 40000; }, 10000));
 	CHECK_EQ(*on_worker, 40000ll);
 	CHECK_EQ(on_main, 40000ll);
 	CHECK_EQ(wrong_thread.load(), 0);
-	CHECK(bench.reactor.stop(3000));
+	CHECK(bench.reactor.stop(stretched(3000)));
 }
 
 TEST(reactor_stops_cleanly_while_other_threads_keep_posting) {
@@ -251,7 +252,7 @@ TEST(reactor_stops_cleanly_while_other_threads_keep_posting) {
 		CHECK(reactor.start(error));
 		Sleep(static_cast<DWORD>(cycle % 4));
 		const std::uint64_t before = harness::now();
-		CHECK(reactor.stop(3000));
+		CHECK(reactor.stop(stretched(3000)));
 		slowest = (std::max)(slowest, harness::now() - before);
 		queue.pump();
 	}
@@ -259,7 +260,7 @@ TEST(reactor_stops_cleanly_while_other_threads_keep_posting) {
 	for (std::thread& thread : threads) thread.join();
 	CHECK(ran.load() <= posted.load());
 	CHECK(ran.load() > 0);
-	CHECK(slowest < 500);
+	CHECK(slowest < stretched(500));
 	harness::note("150 stops under fire: %lld commands posted from 4 threads, %lld ran, slowest stop %llu ms", posted.load(), ran.load(), slowest);
 }
 
@@ -273,16 +274,16 @@ TEST(reactor_reports_a_worker_that_does_not_stop_in_time) {
 	CHECK(!bench.reactor.stop(200));
 	const std::uint64_t took = harness::now() - before;
 	CHECK(took >= 180);
-	CHECK(took < 700);
+	CHECK(took < stretched(700));
 	CHECK(bench.reactor.running());
 	std::string error;
 	CHECK(!bench.reactor.start(error));
 	CHECK(!error.empty());
-	CHECK(bench.reactor.stop(5000));
+	CHECK(bench.reactor.stop(stretched(5000)));
 	CHECK(!bench.reactor.running());
 	CHECK(bench.reactor.start(error));
 	bool ran = false;
-	CHECK(bench.reactor.run_and_wait([&ran] { ran = true; }, 3000));
+	CHECK(bench.reactor.run_and_wait([&ran] { ran = true; }, stretched(3000)));
 	CHECK(ran);
 }
 
@@ -291,13 +292,13 @@ TEST(reactor_survives_a_command_that_throws) {
 	Bench bench;
 	bench.reactor.run([] { throw std::runtime_error("thrown inside a command"); });
 	bool ran = false;
-	CHECK(bench.reactor.run_and_wait([&ran] { ran = true; }, 3000));
+	CHECK(bench.reactor.run_and_wait([&ran] { ran = true; }, stretched(3000)));
 	CHECK(ran);
 	const std::uint64_t before = harness::now();
-	CHECK(bench.reactor.run_and_wait([] { throw 7; }, 3000));
-	CHECK(harness::now() - before < 1000);
+	CHECK(bench.reactor.run_and_wait([] { throw 7; }, stretched(3000)));
+	CHECK(harness::now() - before < stretched(1000));
 	ran = false;
-	CHECK(bench.reactor.run_and_wait([&ran] { ran = true; }, 3000));
+	CHECK(bench.reactor.run_and_wait([&ran] { ran = true; }, stretched(3000)));
 	CHECK(ran);
 }
 
@@ -319,7 +320,7 @@ TEST(reactor_refuses_more_sockets_than_one_thread_can_watch) {
 			else refusal = error;
 		}
 		watched = bench.reactor.attached();
-	}, 5000));
+	}, stretched(5000)));
 	CHECK_EQ(attached, 63);
 	CHECK_EQ(watched, std::size_t{63});
 	CHECK(refusal == "too many sockets are open");
@@ -329,7 +330,7 @@ TEST(reactor_refuses_more_sockets_than_one_thread_can_watch) {
 			closesocket(made);
 		}
 		watched = bench.reactor.attached();
-	}, 5000));
+	}, stretched(5000)));
 	CHECK_EQ(watched, std::size_t{0});
 }
 
@@ -346,7 +347,7 @@ TEST(reactor_wakes_for_a_deadline_of_something_it_watches) {
 		if (!bench.reactor.ensure_sockets(error)) return;
 		made = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 		attached = bench.reactor.attach(made, FD_READ, &alarm, error);
-	}, 5000));
+	}, stretched(5000)));
 	CHECK(attached);
 	Sleep(500);
 	int rings = 0;
@@ -358,17 +359,17 @@ TEST(reactor_wakes_for_a_deadline_of_something_it_watches) {
 		rang_on = alarm.rang_on;
 		bench.reactor.detach(made);
 		closesocket(made);
-	}, 5000));
+	}, stretched(5000)));
 	CHECK_EQ(rings, 1);
 	CHECK(rang_at >= start + 120);
-	CHECK(rang_at <= start + 120 + 250);
+	CHECK(rang_at <= start + 120 + stretched(250));
 	CHECK(rang_on != GetCurrentThreadId());
 }
 
 TEST(reactor_is_idle_when_nothing_is_due) {
 	LIMIT(30);
 	Bench bench;
-	CHECK(bench.reactor.run_and_wait([] {}, 3000));
+	CHECK(bench.reactor.run_and_wait([] {}, stretched(3000)));
 	FILETIME created;
 	FILETIME exited;
 	FILETIME kernel_before;
@@ -381,7 +382,7 @@ TEST(reactor_is_idle_when_nothing_is_due) {
 	GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel_after, &user_after);
 	const auto ticks = [](const FILETIME& time) { return (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime; };
 	const std::uint64_t used = (ticks(kernel_after) - ticks(kernel_before)) + (ticks(user_after) - ticks(user_before));
-	CHECK(used < 500000);
+	CHECK(used < stretched(500000));
 	harness::note("two idle seconds with a far timer cost %llu microseconds of processor time", used / 10);
 }
 

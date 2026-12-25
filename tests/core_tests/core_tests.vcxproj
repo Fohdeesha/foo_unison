@@ -32,9 +32,12 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="test.cpp" />
+    <ClCompile Include="undo_tests.cpp" />
     <ClCompile Include="support.cpp" />
     <ClCompile Include="..\..\src\host\platform_win.cpp" />
     <ClCompile Include="audit_tests.cpp" />
+    <ClCompile Include="repairs_tests.cpp" />
+    <ClCompile Include="random_history_tests.cpp" />
     <ClCompile Include="autosave_policy_tests.cpp" />
     <ClCompile Include="backup_names_tests.cpp" />
     <ClCompile Include="hardening_tests.cpp" />
@@ -42,6 +45,7 @@
     <ClCompile Include="local_changes_tests.cpp" />
     <ClCompile Include="local_changes_reference_tests.cpp" />
     <ClCompile Include="bytes_tests.cpp" />
+    <ClCompile Include="decisions_tests.cpp" />
     <ClCompile Include="entry_codec_tests.cpp" />
     <ClCompile Include="fakes.cpp" />
     <ClCompile Include="follower_engine_tests.cpp" />

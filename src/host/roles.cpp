@@ -1,11 +1,13 @@
 #include "host/pch.h"
 
+#include "host/decisions.h"
 #include "host/follower_role.h"
 #include "host/log.h"
 #include "host/main_role.h"
 #include "host/roles.h"
 #include "host/runtime.h"
 #include "host/settings.h"
+#include "host/sync_status.h"
 
 namespace unison::roles {
 
@@ -13,6 +15,7 @@ namespace {
 
 struct Chosen {
 	settings::Sync sync;
+	std::uint16_t discovery_port = 0;
 	Id followed;
 	std::string address;
 	bool deleted_mirrors_return = false;
@@ -31,6 +34,7 @@ std::string g_failure;
 Chosen chosen() {
 	Chosen value;
 	value.sync = settings::sync();
+	if (value.sync.role == settings::Role::main) value.discovery_port = settings::discovery_port();
 	if (value.sync.role != settings::Role::follower) return value;
 	value.sync.port = 0;
 	const settings::Follow follow = settings::follow();
@@ -52,10 +56,7 @@ void stop_roles() {
 void run() {
 	g_failure.clear();
 	const settings::Role role = settings::sync().role;
-	if (role != settings::Role::follower && !settings::backed_up_for().empty()) {
-		settings::set_backed_up_for(std::string());
-		settings::keep_now();
-	}
+	if (role != settings::Role::follower) settings::set_backed_up_for(std::string());
 	try {
 		if (role == settings::Role::main) main_role::start();
 		else if (role == settings::Role::follower) follower_role::start();
@@ -65,6 +66,8 @@ void run() {
 		stop_roles();
 	}
 	g_running = chosen();
+	if (!follower_role::running()) decisions::close();
+	sync_status::changed();
 }
 
 }
@@ -79,6 +82,7 @@ void stop() {
 	if (!g_started) return;
 	g_started = false;
 	stop_roles();
+	decisions::close();
 }
 
 void settings_changed() {

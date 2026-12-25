@@ -39,13 +39,14 @@ public:
 	std::size_t count() override;
 	LocalPlaylist describe(std::size_t index) override;
 	std::vector<Entry> entries(std::size_t index) override;
+	bool redo_available(std::size_t index) override;
 	std::optional<std::size_t> create(std::string_view name, std::size_t position) override;
 	std::optional<std::size_t> create_copy(std::size_t source, std::string_view name, std::size_t position) override;
 	bool rename(std::size_t index, std::string_view name) override;
 	bool remove(std::size_t index) override;
-	bool prepare(std::span<const Entry> entries) override;
+	void prepare(std::span<const Entry> entries) override;
 	void discard_prepared() override;
-	ReplaceResult replace_range(std::size_t index, std::size_t first, std::size_t removed) override;
+	ReplaceResult change_tracks(std::size_t index, const TrackChange& change) override;
 	bool set_tag(std::size_t index, const MirrorTag* tag) override;
 	std::optional<std::size_t> active() override;
 	void activate(std::size_t index) override;

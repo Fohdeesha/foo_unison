@@ -1,0 +1,2107 @@
+[
+	{
+		"suite": "net",
+		"name": "results are handed to the main thread after stop",
+		"file": "src/net/reactor.cpp",
+		"find": "\t\t\tif (alive->load()) task();",
+		"replace": "\t\t\ttask();",
+		"filter": "reactor_hands_nothing_to_the_main_thread_after_stop"
+	},
+	{
+		"suite": "net",
+		"name": "a replaced timer runs for the hand-over of the old one",
+		"file": "src/net/reactor.cpp",
+		"find": "if (found == m_timers.end() || found->second.first != generation) return;",
+		"replace": "if (found == m_timers.end() || generation == 0) return;",
+		"filter": "reactor_timer_cancelled_after_it_was_handed_over_does_not_run"
+	},
+	{
+		"suite": "net",
+		"name": "a command given while the thread is stopped is kept until the next start",
+		"file": "src/net/reactor.cpp",
+		"find": "\t\tif (!m_accepting) return;",
+		"replace": "",
+		"filter": "reactor_drops_a_command_given_while_it_is_stopped"
+	},
+	{
+		"suite": "net",
+		"name": "events of an older connection attempt are delivered",
+		"file": "src/net/client.cpp",
+		"find": "if (alive->load() && current->load() == attempt) task();",
+		"replace": "if (alive->load()) task();",
+		"filter": "net_only_the_newest_connection_of_a_follower_reports"
+	},
+	{
+		"suite": "net",
+		"name": "a leader that filled up still welcomes at the greeting",
+		"file": "src/net/server.cpp",
+		"find": "return others >= m_config.most_followers ? MainSession::Verdict::full : MainSession::Verdict::welcome;",
+		"replace": "return MainSession::Verdict::welcome;",
+		"filter": "net_connections_opened_before_the_main_filled_up_are_refused_at_the_greeting"
+	},
+	{
+		"suite": "net",
+		"name": "discovery answers without a rate limit",
+		"file": "src/net/server.cpp",
+		"find": "if (++m_answers > kAnswersPerSecond) continue;",
+		"replace": "",
+		"filter": "net_discovery_answers_at_most_fifty_a_second_from_many_askers"
+	},
+	{
+		"suite": "net",
+		"name": "a destroyed server still reports events",
+		"file": "src/net/server.cpp",
+		"find": "\t\t\tif (alive->load()) task();",
+		"replace": "\t\t\ttask();",
+		"filter": "net_a_destroyed_main_drops_the_events_still_on_their_way_to_the_main_thread"
+	},
+	{
+		"suite": "net",
+		"name": "a second request while one is in flight is dropped",
+		"file": "src/net/client.cpp",
+		"find": "if (!queued && m_wanted.size() < kMaxManifestEntries) m_wanted.push_back(playlist);",
+		"replace": "if (!queued && m_wanted.empty() && !m_session->busy()) m_wanted.push_back(playlist);",
+		"filter": "net_fetches_playlists_of_every_size_intact"
+	},
+	{
+		"suite": "net",
+		"name": "the leader reads a closing connection only so many chunks at a time",
+		"file": "src/net/server.cpp",
+		"find": "for (std::size_t round = 0; to_the_end || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {",
+		"replace": "for (std::size_t round = 0; (to_the_end && false) || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {",
+		"filter": "net_main_notices_a_follower_that_closes_with_much_left_unread"
+	},
+	{
+		"suite": "net",
+		"name": "a follower reads a closing connection only so many chunks at a time",
+		"file": "src/net/client.cpp",
+		"find": "for (std::size_t round = 0; to_the_end || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {",
+		"replace": "for (std::size_t round = 0; (to_the_end && false) || round < (std::max)(m_config.reads_per_event, std::size_t{1}); ++round) {",
+		"filter": "net_follower_notices_a_leader_that_closes_with_much_left_unread"
+	},
+	{
+		"suite": "core",
+		"name": "an edit made while an update is on its way is copied although it may stay",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (keep_local_edit(found, tag, entries, hash)) {",
+		"replace": "if (m_host.count() > 1000000000 && keep_local_edit(found, tag, entries, hash)) {",
+		"filter": "follower_with_kept_changes_takes_an_edit_made_while_a_large_leader_edit_is_prepared"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror moved back into the leader's order still counts as edited",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tif (hash == kept.applied_hash) kept.local.own_order = false;\n",
+		"replace": "",
+		"filter": "follower_shows_a_mirror_moved_back_into_the_leaders_order_as_synced"
+	},
+	{
+		"suite": "core",
+		"name": "a reorder is kept although its setting is off",
+		"file": "src/core/local_changes.cpp",
+		"find": "if (edit.moves() && !rules.keep_order) return false;\n",
+		"replace": "",
+		"filter": "follower_splits_an_edit_whose_setting_is_off"
+	},
+	{
+		"suite": "core",
+		"name": "a track removed on the follower comes back with the leader's next update",
+		"file": "src/core/local_changes.cpp",
+		"find": "if (pick != SIZE_MAX) skip[pick] = 1;",
+		"replace": "if (pick != SIZE_MAX && leader_keys.empty()) skip[pick] = 1;",
+		"filter": "a_removed_track_stays_out_while_the_leader_changes"
+	},
+	{
+		"suite": "core",
+		"name": "a track the leader adds goes to the end of an own order",
+		"file": "src/core/local_changes.cpp",
+		"find": "else if (match[i] == kInsert) placed.push_back(Placed{last, i});",
+		"replace": "else if (match[i] == kInsert) placed.push_back(Placed{static_cast<long long>(kept_total) - 1, i});",
+		"filter": "an_own_order_is_kept_while_tracks_come_and_go"
+	},
+	{
+		"suite": "core",
+		"name": "a track added here and on the leader is there twice",
+		"file": "src/core/local_changes.cpp",
+		"find": "merged_keys.insert(merged_keys.end(), merged, key);",
+		"replace": "merged_keys.insert(merged_keys.end(), merged * 0, key);",
+		"filter": "a_track_added_here_and_on_the_leader_is_there_once"
+	},
+	{
+		"suite": "core",
+		"name": "use the leader's order waits for the leader's next change",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\ttag.local.own_order = false;\n\t\ttag.refresh = true;\n",
+		"replace": "\t\ttag.local.own_order = false;\n",
+		"filter": "follower_puts_mirrors_back_in_the_leaders_order_on_request"
+	},
+	{
+		"suite": "core",
+		"name": "mirrors are made exact copies without a backup",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!contains(m_saved_resets, SavedContent{id, std::string(), hash})) {",
+		"replace": "if (m_host.count() > 1000000000) {",
+		"filter": "follower_makes_exact_copies_again_after_saving_a_backup"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror changed while its backup was saved is made an exact copy without saving it again",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!contains(m_saved_resets, SavedContent{id, std::string(), hash})) {",
+		"replace": "if (m_saved_resets.empty()) {",
+		"filter": "follower_saves_a_mirror_changed_during_its_backup_again_before_making_it_an_exact_copy"
+	},
+	{
+		"suite": "core",
+		"name": "revert to leader reverts every mirror with changes, not only the chosen ones",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tfor (const Id& id : ids) {\n\t\tconst auto found = find_mirror(id);\n\t\tif (!found || !revertible(found->info)) continue;\n",
+		"replace": "\tstd::vector<Id> all(ids);\n\tfor (const auto& row : m_rows) all.push_back(row.first);\n\tfor (const Id& id : all) {\n\t\tconst auto found = find_mirror(id);\n\t\tif (!found || !revertible(found->info)) continue;\n",
+		"filter": "follower_reverts_only_the_chosen_mirror_to_the_leader_after_a_backup"
+	},
+	{
+		"suite": "core",
+		"name": "revert to leader counts the playlists it was given, not the ones it reverts",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\treturn queued;\n",
+		"replace": "\treturn ids.size();\n",
+		"filter": "follower_reverts_the_chosen_mirrors_with_changes_and_leaves_the_rest"
+	},
+	{
+		"suite": "core",
+		"name": "revert to leader is offered for a mirror without changes of its own",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return changeable(playlist) && !playlist.tag->local.empty();",
+		"replace": "return changeable(playlist);",
+		"filter": "follower_offers_a_revert_only_for_its_mirrors_with_changes_of_its_own"
+	},
+	{
+		"suite": "core",
+		"name": "revert to leader is offered for a mirror on the never-sync list",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return is_mirror(playlist) && !playlist.locked && !ignored(playlist.name);",
+		"replace": "return is_mirror(playlist) && !playlist.locked;",
+		"filter": "follower_offers_a_revert_only_for_its_mirrors_with_changes_of_its_own"
+	},
+	{
+		"suite": "core",
+		"name": "revert to leader is offered for a mirror of another leader",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return playlist.tag && playlist.tag->main_id == m_settings.main_id && !m_settings.main_id.is_zero();",
+		"replace": "return playlist.tag && !m_settings.main_id.is_zero();",
+		"filter": "follower_offers_a_revert_only_for_its_mirrors_with_changes_of_its_own"
+	},
+	{
+		"suite": "core",
+		"name": "an edit that brings a mirror back to the leader's tracks is split off as a copy",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tif (hash == tag.applied_hash) {",
+		"replace": "\t\tif (m_host.count() > 1000000000) {",
+		"filter": "follower_makes_no_copy_when_an_edit_brings_a_mirror_back_to_the_leaders_tracks"
+	},
+	{
+		"suite": "core",
+		"name": "the faster merge keeps a track the leader removed",
+		"file": "src/core/local_changes.cpp",
+		"find": "for (std::size_t k = kept_count; k < in_current; ++k) keep[static_cast<std::size_t>(items[g + k].place)] = 0;",
+		"replace": "for (std::size_t k = kept_count; k + 1 < in_current; ++k) keep[static_cast<std::size_t>(items[g + k].place)] = 0;",
+		"filter": "the_faster_local_change_code_gives_the_same_results_as_the_plain_one"
+	},
+	{
+		"suite": "net",
+		"name": "a lookup that was replaced or dropped stays watched",
+		"file": "src/net/resolver.cpp",
+		"find": "\t\tm_reactor.unwatch_handle(m_pending->event);\n\t\tapi().cancel(&m_pending->cancel);",
+		"replace": "\t\tapi().cancel(&m_pending->cancel);",
+		"filter": "net_resolver_drops_a_lookup_when_destroyed_or_replaced"
+	},
+	{
+		"suite": "net",
+		"name": "one asker can use up every discovery answer",
+		"file": "src/net/server.cpp",
+		"find": "if (++source->second > kAnswersPerSource) continue;",
+		"replace": "++source->second;",
+		"filter": "net_discovery_answers_another_asker_while_one_floods"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror deleted while not following comes back",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tgone.push_back(item);",
+		"replace": "",
+		"filter": "follower_a_mirror_deleted_while_not_following_stays_gone"
+	},
+	{
+		"suite": "core",
+		"name": "the first backup before following is pruned like the others",
+		"file": "src/core/backup_names.cpp",
+		"find": "const bool keep_first = kind == backup_reason_words(BackupReason::started_following);",
+		"replace": "const bool keep_first = false;",
+		"filter": "the_first_backup_before_following_is_never_pruned"
+	},
+	{
+		"suite": "core",
+		"name": "superscript device names are not avoided",
+		"file": "src/core/backup_names.cpp",
+		"find": "return number == \"\\xC2\\xB9\" || number == \"\\xC2\\xB2\" || number == \"\\xC2\\xB3\";",
+		"replace": "return false;",
+		"filter": "backup_file_names_avoid_device_names"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist that cannot be applied keeps blocking the others",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\t\tdrop_failed_arrival();\n",
+		"replace": "",
+		"filter": "follower_a_playlist_that_cannot_be_applied_does_not_stop_the_others"
+	},
+	{
+		"suite": "core",
+		"name": "a name not wanted from one leader hides the playlist of another",
+		"file": "src/core/follower_engine.cpp",
+		"find": "contains(m_wanted_again, entry.id)) continue;\n\t\tif (!item.main_id.is_zero() && item.main_id != m_settings.main_id) continue;\n",
+		"replace": "contains(m_wanted_again, entry.id)) continue;\n",
+		"filter": "follower_a_name_not_wanted_from_one_leader_does_not_hide_a_playlist_of_another"
+	},
+	{
+		"suite": "core",
+		"name": "the backup just written can be pruned",
+		"file": "src/core/backup_names.cpp",
+		"find": "if (names[i] != just_written) prune.candidates.push_back(names[i]);",
+		"replace": "if (!just_written.empty() || names[i] != just_written) prune.candidates.push_back(names[i]);",
+		"filter": "the_backup_just_written_is_never_pruned_even_when_the_clock_went_back"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror with changes of its own is deleted without a copy",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (current && !current->local.empty() && !contains(m_kept_before_deleting, id)) {",
+		"replace": "if (m_host.count() > 1000000000 && current && !current->local.empty() && !contains(m_kept_before_deleting, id)) {",
+		"filter": "follower_keeps_changes_of_its_own_as_a_copy_when_the_leader_deletes_the_mirror"
+	},
+	{
+		"suite": "core",
+		"name": "content saved long ago is trusted to be in a backup",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return item.first + kTrustedBackups > m_backups_written && item.second == content;",
+		"replace": "return item.second == content;",
+		"filter": "repair_a_mirror_that_cannot_be_deleted_is_saved_again_once_its_backup_may_have_been_pruned"
+	},
+	{
+		"suite": "core",
+		"name": "a half-done change hides a later edit",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\t\ttag.split_hash = content_hash(m_platform, m_host.entries(found->index));\n",
+		"replace": "",
+		"filter": "follower_splits_off_an_edit_made_while_a_change_is_half_done"
+	},
+	{
+		"suite": "core",
+		"name": "a new mirror keeps the name it asked for, not the one stored",
+		"file": "src/core/follower_engine.cpp",
+		"find": "tag.applied_name = m_host.describe(*created).name;",
+		"replace": "tag.applied_name = entry.name;",
+		"filter": "follower_takes_the_name_foobar_stored_and_never_piles_up_copies"
+	},
+	{
+		"suite": "core",
+		"name": "a renamed mirror keeps the name it asked for, not the one stored",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (stored == tag.applied_name) return;",
+		"replace": "if (m_host.count() < 1000000000) return;",
+		"filter": "follower_takes_the_name_foobar_stored_and_never_piles_up_copies"
+	},
+	{
+		"suite": "core",
+		"name": "a locked mirror is changed like any other",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!found.info.locked) {",
+		"replace": "if (m_host.count() < 1000000000) {",
+		"filter": "follower_leaves_a_locked_mirror_alone_until_it_is_unlocked"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror that keeps being changed is split off for ever",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (times.size() < kSplitsBeforeLeftAlone) return;",
+		"replace": "if (m_host.count() < 1000000000) return;",
+		"filter": "follower_leaves_a_mirror_alone_after_three_copies_within_ten_minutes"
+	},
+	{
+		"suite": "core",
+		"name": "a split that is retried makes a new copy each time",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (copied == m_copied.end() || copied->second != hash) {",
+		"replace": "if (m_host.count() < 1000000000 || copied == m_copied.end() || copied->second != hash) {",
+		"filter": "follower_never_loses_an_edit_when_marking_a_split_is_refused"
+	},
+	{
+		"suite": "net",
+		"name": "one address can open any number of connections",
+		"file": "src/net/server.cpp",
+		"find": "return from_there >= m_config.connections_per_address;",
+		"replace": "return from_there > 1000000;",
+		"filter": "net_main_takes_at_most_four_connections_from_one_address"
+	},
+	{
+		"suite": "net",
+		"name": "a wrong key does not slow down the next try",
+		"file": "src/net/server.cpp",
+		"find": "if (refused && m_config.pause_after_wrong_key) pause(peer.ip);",
+		"replace": "if (refused && m_config.pause_after_wrong_key && peer.ip == 1) pause(peer.ip);",
+		"filter": "net_main_turns_an_address_away_for_a_while_after_a_wrong_key"
+	},
+	{
+		"suite": "net",
+		"name": "the pause after a wrong key never grows",
+		"file": "src/net/server.cpp",
+		"find": "entry.length = entry.length == 0 ? m_config.first_key_pause_ms : (std::min)(entry.length * 2, m_config.longest_key_pause_ms);",
+		"replace": "entry.length = (std::min)(entry.length == 0 ? m_config.first_key_pause_ms : entry.length, m_config.longest_key_pause_ms);",
+		"filter": "net_main_doubles_the_wrong_key_pause_of_one_address_and_forgets_it_after_a_good_connection"
+	},
+	{
+		"suite": "net",
+		"name": "the pause after a wrong key grows without a cap",
+		"file": "src/net/server.cpp",
+		"find": "entry.length = entry.length == 0 ? m_config.first_key_pause_ms : (std::min)(entry.length * 2, m_config.longest_key_pause_ms);",
+		"replace": "entry.length = entry.length == 0 ? m_config.first_key_pause_ms : entry.length * 2;",
+		"filter": "net_main_caps_the_wrong_key_pause_and_keeps_a_bounded_table_of_paused_addresses"
+	},
+	{
+		"suite": "net",
+		"name": "the table of paused addresses grows without a limit",
+		"file": "src/net/server.cpp",
+		"find": "if (m_pauses.size() >= m_config.most_paused_addresses && m_pauses.find(ip) == m_pauses.end()) return;",
+		"replace": "",
+		"filter": "net_main_caps_the_wrong_key_pause_and_keeps_a_bounded_table_of_paused_addresses"
+	},
+	{
+		"suite": "net",
+		"name": "a full table of paused addresses never makes room for a new one",
+		"file": "src/net/server.cpp",
+		"find": "for (auto it = m_pauses.begin(); it != m_pauses.end();) it = now >= it->second.until ? m_pauses.erase(it) : std::next(it);",
+		"replace": "",
+		"filter": "net_main_caps_the_wrong_key_pause_and_keeps_a_bounded_table_of_paused_addresses"
+	},
+	{
+		"suite": "net",
+		"name": "a good connection does not end the doubling of the wrong key pause",
+		"file": "src/net/server.cpp",
+		"find": "m_pauses.erase(peer.ip);",
+		"replace": "",
+		"filter": "net_main_doubles_the_wrong_key_pause_of_one_address_and_forgets_it_after_a_good_connection"
+	},
+	{
+		"suite": "net",
+		"name": "a wrong key from one address turns every address away",
+		"file": "src/net/server.cpp",
+		"find": "const auto paused = m_pauses.find(ip);",
+		"replace": "const auto paused = std::find_if(m_pauses.begin(), m_pauses.end(), [](const auto& item) { return now_ms() < item.second.until; });",
+		"filter": "net_main_doubles_the_wrong_key_pause_of_one_address_and_forgets_it_after_a_good_connection"
+	},
+	{
+		"suite": "net",
+		"name": "one address can open any number of connections with the shipped settings",
+		"file": "src/net/server.cpp",
+		"find": "return from_there >= m_config.connections_per_address;",
+		"replace": "return from_there > 1000000;",
+		"filter": "net_main_with_the_shipped_limits_takes_four_from_one_address_and_pauses_it_after_a_wrong_key"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror tag loses the hash of what the follower shows",
+		"file": "src/core/mirror.cpp",
+		"find": "\tif (tag.shown_hash) more |= kTagHasShown;\n",
+		"replace": "",
+		"filter": "tags_carry_local_changes_and_plain_mirrors_keep_the_old_format"
+	},
+	{
+		"suite": "core",
+		"name": "backup file names may be Windows device names",
+		"file": "src/core/backup_names.cpp",
+		"find": "\tif (reserved(clean)) clean = \"_\" + clean;\n",
+		"replace": "",
+		"filter": "backup_file_names_avoid_device_names"
+	},
+	{
+		"suite": "core",
+		"name": "a long backup file name is cut inside a character",
+		"file": "src/core/backup_names.cpp",
+		"find": "\t\twhile (cut > 0 && (static_cast<unsigned char>(clean[cut]) & 0xC0) == 0x80) --cut;\n",
+		"replace": "",
+		"filter": "backup_file_names_cut_long_names_on_a_character_boundary"
+	},
+	{
+		"suite": "core",
+		"name": "backup file names that differ only in case overwrite each other",
+		"file": "src/core/backup_names.cpp",
+		"find": "m_taken.push_back(m_platform.fold_case(candidate));",
+		"replace": "m_taken.push_back(candidate);",
+		"filter": "backup_file_names_never_repeat_ignoring_case"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist the leader cannot send is left out of its list",
+		"file": "src/core/main_engine.cpp",
+		"find": "\t\t\t} else {\n\t\t\t\tentry.flags = kEntryHeld;\n\t\t\t}\n",
+		"replace": "\t\t\t} else {\n\t\t\t\tcontinue;\n\t\t\t}\n",
+		"filter": "follower_a_playlist_the_main_cannot_send_keeps_its_mirror_as_it_is"
+	},
+	{
+		"suite": "core",
+		"name": "an empty same-named playlist waits as a clash",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (own.hash == entry.hash || own.entries == 0) {",
+		"replace": "if (own.hash == entry.hash) {",
+		"filter": "follower_an_empty_playlist_of_the_same_name_becomes_the_mirror"
+	},
+	{
+		"suite": "core",
+		"name": "a refused id write is not retried until the next change",
+		"file": "src/core/main_engine.cpp",
+		"find": "\t\t\t\tm_retry_wanted = true;\n",
+		"replace": "",
+		"filter": "main_engine_a_playlist_that_cannot_take_an_id_is_left_out_until_it_can"
+	},
+	{
+		"suite": "core",
+		"name": "a leader waits forever for a follower that stopped reading",
+		"file": "src/core/session.cpp",
+		"find": "m_state == State::serving && !m_output.empty() && elapsed(now_ms, m_drain_mark) >= m_timings.stall_ms",
+		"replace": "m_state == State::serving && m_output.empty() && elapsed(now_ms, m_drain_mark) >= m_timings.stall_ms",
+		"filter": "session_main_gives_up_on_a_follower_that_stops_reading"
+	},
+	{
+		"suite": "core",
+		"name": "mirrors are not kept when the leader gives its playlists new ids",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (const auto pair = m_pairs.extract(entry.id)) {",
+		"replace": "if (const auto pair = m_pairs.extract(Id())) {",
+		"filter": "follower_a_main_that_lost_its_ids_keeps_every_mirror"
+	},
+	{
+		"suite": "core",
+		"name": "the follower goes on while a backup is still being saved",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tif (m_backup && !backup_finished()) return false;\n",
+		"replace": "\tif (m_backup) backup_finished();\n",
+		"filter": "follower_that_starts_following_saves_every_playlist_before_changing_anything"
+	},
+	{
+		"suite": "core",
+		"name": "the follower asks to be stepped while a backup is being saved",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tif (m_backup) return m_host.backup_progress(m_backup->ticket) != BackupProgress::writing;\n",
+		"replace": "",
+		"filter": "follower_that_starts_following_saves_every_playlist_before_changing_anything"
+	},
+	{
+		"suite": "core",
+		"name": "a follower whose first backup failed asks to be stepped",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tif (m_first_backup == FirstBackup::failed) return false;\n",
+		"replace": "",
+		"filter": "follower_whose_first_backup_cannot_be_saved_changes_nothing_and_tries_again"
+	},
+	{
+		"suite": "core",
+		"name": "a follower whose first backup failed syncs anyway",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t} else if (m_first_backup == FirstBackup::failed) {\n\t} else if (m_arrived) {",
+		"replace": "\t} else if (m_arrived) {",
+		"filter": "follower_whose_first_backup_cannot_be_saved_changes_nothing_and_tries_again"
+	},
+	{
+		"suite": "core",
+		"name": "mirrors are deleted without a backup",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!contains(m_saved_deletions, m_delete_queue.front())) {",
+		"replace": "if (m_host.count() > 1000000000) {",
+		"filter": "follower_saves_mirrors_before_deleting_them"
+	},
+	{
+		"suite": "core",
+		"name": "mirrors whose backup failed are asked about again",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\telse add_once(m_approved_deletions, id);\n",
+		"replace": "",
+		"filter": "follower_keeps_mirrors_whose_backup_failed_and_deletes_them_later_without_asking_again"
+	},
+	{
+		"suite": "core",
+		"name": "own playlists are taken over without a backup",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!m_takeovers.front().saved) {",
+		"replace": "if (m_host.count() > 1000000000) {",
+		"filter": "follower_saves_its_own_playlists_before_taking_them_over"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist changed while its backup was saved is taken over anyway",
+		"file": "src/core/follower_engine.cpp",
+		"find": "const auto index = entry && !(entry->flags & kEntryHeld) ? find_by_content(item.name, item.local_hash) : std::nullopt;",
+		"replace": "const auto index = entry && !(entry->flags & kEntryHeld) ? row_of(Clash{item.id, item.name}) : std::nullopt;",
+		"filter": "follower_does_not_take_over_a_playlist_changed_while_its_backup_was_saved"
+	},
+	{
+		"suite": "core",
+		"name": "replace mine takes the playlist over without a backup",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\titem.fetch = true;\n\tm_takeovers.push_back(std::move(item));\n",
+		"replace": "\titem.fetch = true;\n\titem.saved = true;\n\tm_takeovers.push_back(std::move(item));\n",
+		"filter": "follower_replace_mine_saves_the_playlist_before_replacing_it"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror is saved again at every retry while foobar2000 refuses to delete it",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (already_saved(SavedContent{id, std::string(), hash})) {",
+		"replace": "if (m_host.count() > 1000000000) {",
+		"filter": "follower_saves_a_mirror_only_once_while_foobar_refuses_to_delete_it"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist is saved again at every retry while foobar2000 refuses to mark it",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (already_saved(SavedContent{Id(), item.name, item.local_hash})) {",
+		"replace": "if (m_host.count() > 1000000000) {",
+		"filter": "follower_saves_its_playlist_only_once_while_foobar_refuses_to_mark_it"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror deleted here comes back when the leader gives it a new id",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (item.name != entry.name || listed(item.id) || contains(m_wanted_again, entry.id)) continue;",
+		"replace": "if (item.name != entry.name || !listed(item.id) || contains(m_wanted_again, entry.id)) continue;",
+		"filter": "follower_a_mirror_deleted_here_stays_gone_when_the_main_loses_its_ids"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror with changes of its own is deleted without a copy, seen by the random test",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (current && !current->local.empty() && !contains(m_kept_before_deleting, id)) {",
+		"replace": "if (m_host.count() > 1000000000) {",
+		"filter": "audit_random_kept_changes_restarts_and_refusals_never_lose_a_track_the_user_added"
+	},
+	{
+		"suite": "core",
+		"name": "tracks added here are dropped when the leader content is merged",
+		"file": "src/core/local_changes.cpp",
+		"find": "placed.push_back(Placed{position, placed.size()});",
+		"replace": "(void)position;",
+		"filter": "audit_random_kept_changes_restarts_and_refusals_never_lose_a_track_the_user_added"
+	},
+	{
+		"suite": "core",
+		"name": "an edit of a mirror is never noticed",
+		"file": "src/core/follower_engine.cpp",
+		"find": "bool edited = hash != expected;",
+		"replace": "bool edited = hash != expected && m_host.count() > 1000000000;",
+		"filter": "audit_random_kept_changes_restarts_and_refusals_never_lose_a_track_the_user_added"
+	},
+	{
+		"suite": "core",
+		"name": "five mirrors deleted on the leader are deleted without asking",
+		"file": "src/core/mirror.cpp",
+		"find": "return missing >= kDeletionCountThreshold || missing * 4 > mirrors;",
+		"replace": "return missing > kDeletionCountThreshold || missing * 4 > mirrors;",
+		"filter": "follower_few_deletions_happen_and_many_wait_for_an_answer"
+	},
+	{
+		"suite": "core",
+		"name": "four mirrors deleted on the leader wait for a question",
+		"file": "src/core/mirror.cpp",
+		"find": "constexpr std::size_t kDeletionCountThreshold = 5;",
+		"replace": "constexpr std::size_t kDeletionCountThreshold = 4;",
+		"filter": "follower_few_deletions_happen_and_many_wait_for_an_answer"
+	},
+	{
+		"suite": "core",
+		"name": "exactly a quarter of the mirrors deleted waits for a question",
+		"file": "src/core/mirror.cpp",
+		"find": "return missing >= kDeletionCountThreshold || missing * 4 > mirrors;",
+		"replace": "return missing >= kDeletionCountThreshold || missing * 4 >= mirrors;",
+		"filter": "follower_more_than_a_quarter_waits_and_a_quarter_does_not"
+	},
+	{
+		"suite": "core",
+		"name": "just over a quarter of the mirrors deleted is deleted without asking",
+		"file": "src/core/mirror.cpp",
+		"find": "return missing >= kDeletionCountThreshold || missing * 4 > mirrors;",
+		"replace": "return missing >= kDeletionCountThreshold || missing * 4 > mirrors + 1;",
+		"filter": "follower_more_than_a_quarter_waits_and_a_quarter_does_not"
+	},
+	{
+		"suite": "core",
+		"name": "a waiting deletion question is dropped and the rest deleted once fewer deletions are left",
+		"file": "src/core/follower_engine.cpp",
+		"find": "(m_hold || deletions_need_a_question(unanswered.size(), mirrors))",
+		"replace": "deletions_need_a_question(unanswered.size(), mirrors)",
+		"filter": "follower_a_waiting_question_stays_until_answered_or_moot"
+	},
+	{
+		"suite": "core",
+		"name": "the leader shares playlists named in the ignore list",
+		"file": "src/core/main_engine.cpp",
+		"find": "return !playlist.autoplaylist && !m_ignore.contains(m_platform, playlist.name);",
+		"replace": "return !playlist.autoplaylist;",
+		"filter": "main_engine_skips_ignored_names_and_autoplaylists_and_gives_them_no_id"
+	},
+	{
+		"suite": "core",
+		"name": "a follower mirrors a leader playlist named in its own ignore list",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (ignored(entry.name) || (entry.flags & kEntryHeld)) return true;",
+		"replace": "if (entry.flags & kEntryHeld) return true;",
+		"filter": "follower_ignored_names_are_never_adopted_changed_or_deleted"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror renamed to an ignored name is split off when the leader changes it",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tif (ignored(mirror->info.name)) return true;\n",
+		"replace": "",
+		"filter": "follower_ignored_names_are_never_adopted_changed_or_deleted"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror renamed to an ignored name is split off as soon as the edit is noticed",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (m_edited.empty()) m_edit_due = false;\n\tconst auto found = find_mirror(id);\n\tif (!found || ignored(found->info.name)) return;",
+		"replace": "if (m_edited.empty()) m_edit_due = false;\n\tconst auto found = find_mirror(id);\n\tif (!found) return;",
+		"filter": "follower_ignored_names_are_never_adopted_changed_or_deleted"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror renamed to an ignored name is split off at the next connection",
+		"file": "src/core/follower_engine.cpp",
+		"find": "m_unverified.pop_back();\n\tconst auto found = find_mirror(id);\n\tif (!found || ignored(found->info.name)) return;",
+		"replace": "m_unverified.pop_back();\n\tconst auto found = find_mirror(id);\n\tif (!found) return;",
+		"filter": "follower_ignored_names_are_never_adopted_changed_or_deleted"
+	},
+	{
+		"suite": "core",
+		"name": "a name in the ignore list with spaces around it matches nothing",
+		"file": "src/core/mirror.cpp",
+		"find": "const std::string_view clean = trimmed(name);",
+		"replace": "const std::string_view clean = name;",
+		"filter": "ignore_list_compares_without_regard_to_case"
+	},
+	{
+		"suite": "core",
+		"name": "the ignore list matches only names written in the same case",
+		"file": "src/core/mirror.cpp",
+		"find": "if (!clean.empty()) m_folded.push_back(platform.fold_case(clean));",
+		"replace": "if (!clean.empty()) m_folded.push_back(platform.fold_case(clean).size() == clean.size() ? std::string(clean) : platform.fold_case(clean));",
+		"filter": "ignore_list_compares_without_regard_to_case"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist the leader cannot send is created empty on the follower",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (ignored(entry.name) || (entry.flags & kEntryHeld)) return true;",
+		"replace": "if (ignored(entry.name)) return true;",
+		"filter": "follower_a_playlist_the_main_cannot_send_is_not_created_here"
+	},
+	{
+		"suite": "core",
+		"name": "the held mark of a playlist is lost on the way to the follower",
+		"file": "src/core/messages.cpp",
+		"find": "writer.u8(entry.flags);",
+		"replace": "writer.u8(std::uint8_t{0});",
+		"filter": "messages_round_trip"
+	},
+	{
+		"suite": "core",
+		"name": "the follower drops the held mark of a playlist it reads",
+		"file": "src/core/messages.cpp",
+		"find": "if (entry.id.is_zero() || entry.entry_count > kMaxPlaylistEntries) return std::nullopt;",
+		"replace": "if (entry.id.is_zero() || entry.entry_count > kMaxPlaylistEntries) return std::nullopt;\n\t\tentry.flags = 0;",
+		"filter": "messages_round_trip"
+	},
+	{
+		"suite": "core",
+		"name": "the leader accepts a follower of a newer major version",
+		"file": "src/core/session.cpp",
+		"find": "if (hello.major != kProtocolMajor) {",
+		"replace": "if (hello.major < kProtocolMajor) {",
+		"filter": "session_another_major_version_is_refused_by_the_main"
+	},
+	{
+		"suite": "core",
+		"name": "a follower talks to a leader of a newer major version",
+		"file": "src/core/session.cpp",
+		"find": "if (challenge.major != kProtocolMajor) {",
+		"replace": "if (challenge.major < kProtocolMajor) {",
+		"filter": "session_another_major_version_is_noticed_by_the_follower"
+	},
+	{
+		"suite": "core",
+		"name": "the leader lets in a follower without the network key",
+		"file": "src/core/session.cpp",
+		"find": "if (!equal_in_constant_time(expected, hello.proof)) {",
+		"replace": "if (!m_follower_id.is_zero() && !equal_in_constant_time(expected, hello.proof)) {",
+		"filter": "session_main_with_a_key_refuses_a_follower_without_or_with_another"
+	},
+	{
+		"suite": "core",
+		"name": "a follower with a network key trusts a leader whose proof is wrong",
+		"file": "src/core/session.cpp",
+		"find": "if (!equal_in_constant_time(expected, welcome.proof)) {",
+		"replace": "if (m_main_id.is_zero() && !equal_in_constant_time(expected, welcome.proof)) {",
+		"filter": "session_follower_with_a_key_refuses_a_main_whose_proof_is_wrong"
+	},
+	{
+		"suite": "core",
+		"name": "the leader's proof is the same as the follower's own",
+		"file": "src/core/platform.cpp",
+		"find": "return proof(platform, key, 'M', follower_nonce, main_nonce, main_id, follower_id);",
+		"replace": "return proof(platform, key, 'F', main_nonce, follower_nonce, follower_id, main_id);",
+		"filter": "key_proofs_depend_on_every_input_and_on_the_direction"
+	},
+	{
+		"suite": "core",
+		"name": "proofs that differ only in their last byte are taken as equal",
+		"file": "src/core/platform.cpp",
+		"find": "for (std::size_t i = 0; i < a.size(); ++i) difference |= static_cast<std::uint8_t>(a[i] ^ b[i]);",
+		"replace": "for (std::size_t i = 0; i + 1 < a.size(); ++i) difference |= static_cast<std::uint8_t>(a[i] ^ b[i]);",
+		"filter": "constant_time_compare"
+	},
+	{
+		"suite": "core",
+		"name": "a message larger than a frame may hold is sent",
+		"file": "src/core/messages.cpp",
+		"find": "if (!encoder.valid || payload > kMaxFramePayload) {",
+		"replace": "if (!encoder.valid) {",
+		"filter": "messages_limits_on_encode"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist list longer than the entry limit is sent",
+		"file": "src/core/messages.cpp",
+		"find": "if (message.entries.size() > kMaxManifestEntries) {",
+		"replace": "if (message.entries.size() > kMaxManifestEntries + 1) {",
+		"filter": "messages_limits_on_encode"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist part of exactly the largest size is not sent",
+		"file": "src/core/messages.cpp",
+		"find": "if (message.data.size() > kMaxPartBytes) {",
+		"replace": "if (message.data.size() >= kMaxPartBytes) {",
+		"filter": "messages_limits_on_encode"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist part one byte over its limit is sent",
+		"file": "src/core/messages.cpp",
+		"find": "if (message.data.size() > kMaxPartBytes) {",
+		"replace": "if (message.data.size() > kMaxPartBytes + 1) {",
+		"filter": "messages_limits_on_encode"
+	},
+	{
+		"suite": "core",
+		"name": "a frame of exactly the largest allowed size is refused",
+		"file": "src/core/messages.cpp",
+		"find": "if (size > kMaxFramePayload) {",
+		"replace": "if (size >= kMaxFramePayload) {",
+		"filter": "frame_reader_refuses_an_oversized_frame_and_stays_refusing"
+	},
+	{
+		"suite": "core",
+		"name": "a frame one byte over the limit is read",
+		"file": "src/core/messages.cpp",
+		"find": "if (size > kMaxFramePayload) {",
+		"replace": "if (size > kMaxFramePayload + 1) {",
+		"filter": "frame_reader_refuses_an_oversized_frame_and_stays_refusing"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist part one byte over its limit is read",
+		"file": "src/core/messages.cpp",
+		"find": "if (last > 1 || message.total_entries > kMaxPlaylistEntries || reader.remaining() > kMaxPartBytes) return std::nullopt;",
+		"replace": "if (last > 1 || message.total_entries > kMaxPlaylistEntries || reader.remaining() > kMaxPartBytes + 1) return std::nullopt;",
+		"filter": "messages_limits_on_decode"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist name one byte over its limit is read",
+		"file": "src/core/messages.cpp",
+		"find": "if (!reader.u16(size) || size > kMaxNameBytes) return false;",
+		"replace": "if (!reader.u16(size) || size > kMaxNameBytes + 1) return false;",
+		"filter": "messages_manifest_is_checked"
+	},
+	{
+		"suite": "core",
+		"name": "a silent follower is dropped later than ninety seconds",
+		"file": "src/core/session.cpp",
+		"find": "} else if (m_state == State::serving && elapsed(now_ms, m_last_received) >= m_timings.silence_ms) {",
+		"replace": "} else if (m_state == State::serving && elapsed(now_ms, m_last_received) > m_timings.silence_ms) {",
+		"filter": "session_a_dead_follower_is_noticed_after_ninety_seconds"
+	},
+	{
+		"suite": "core",
+		"name": "a silent leader is dropped later than ninety seconds",
+		"file": "src/core/session.cpp",
+		"find": "if (elapsed(now_ms, m_last_received) >= m_timings.silence_ms) {",
+		"replace": "if (elapsed(now_ms, m_last_received) > m_timings.silence_ms) {",
+		"filter": "session_a_dead_main_is_noticed_after_ninety_seconds"
+	},
+	{
+		"suite": "core",
+		"name": "an idle follower pings less often than every thirty seconds",
+		"file": "src/core/session.cpp",
+		"find": "if (elapsed(now_ms, m_last_sent) >= m_timings.ping_after_ms) send(Ping{++m_ping_token});",
+		"replace": "if (elapsed(now_ms, m_last_sent) > m_timings.ping_after_ms) send(Ping{++m_ping_token});",
+		"filter": "session_idle_costs_one_ping_and_one_pong_per_thirty_seconds"
+	},
+	{
+		"suite": "core",
+		"name": "the follower is not woken in time to send its ping",
+		"file": "src/core/session.cpp",
+		"find": "\tdeadline = (std::min)(deadline, m_last_sent + m_timings.ping_after_ms);\n",
+		"replace": "",
+		"filter": "session_deadlines_tell_the_host_when_to_wake"
+	},
+	{
+		"suite": "core",
+		"name": "a connection that never greets is dropped later than ten seconds",
+		"file": "src/core/session.cpp",
+		"find": "if (m_state == State::awaiting_hello && elapsed(now_ms, m_started) >= m_timings.handshake_ms) {",
+		"replace": "if (m_state == State::awaiting_hello && elapsed(now_ms, m_started) > m_timings.handshake_ms) {",
+		"filter": "session_a_silent_client_is_dropped_after_ten_seconds"
+	},
+	{
+		"suite": "core",
+		"name": "a leader that never finishes the greeting is dropped later than ten seconds",
+		"file": "src/core/session.cpp",
+		"find": "if (elapsed(now_ms, m_started) >= m_timings.handshake_ms) close(CloseReason::timeout, \"the leader did not finish the greeting\");",
+		"replace": "if (elapsed(now_ms, m_started) > m_timings.handshake_ms) close(CloseReason::timeout, \"the leader did not finish the greeting\");",
+		"filter": "session_a_silent_main_is_dropped_after_ten_seconds"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist transfer that stopped is given up later than a minute",
+		"file": "src/core/session.cpp",
+		"find": "if (m_request && elapsed(now_ms, m_request->last_progress) >= m_timings.stall_ms) {",
+		"replace": "if (m_request && elapsed(now_ms, m_request->last_progress) > m_timings.stall_ms) {",
+		"filter": "session_a_transfer_that_never_comes_is_given_up_after_a_minute"
+	},
+	{
+		"suite": "core",
+		"name": "a clock that steps back closes the connection",
+		"file": "src/core/session.cpp",
+		"find": "return now > then ? now - then : 0;",
+		"replace": "return now - then;",
+		"filter": "session_a_clock_that_steps_back_closes_nothing"
+	},
+	{
+		"suite": "core",
+		"name": "later changes push the autosave back",
+		"file": "src/core/autosave_policy.cpp",
+		"find": "\tif (m_dirty) return;\n",
+		"replace": "",
+		"filter": "autosave_later_changes_do_not_push_the_save_back"
+	},
+	{
+		"suite": "core",
+		"name": "an autosave waits for the change delay even when the fallback is sooner",
+		"file": "src/core/autosave_policy.cpp",
+		"find": "if (!due || fallback < *due) due = fallback;",
+		"replace": "if (!due) due = fallback;",
+		"filter": "autosave_the_earlier_of_change_and_fallback_wins"
+	},
+	{
+		"suite": "core",
+		"name": "the fallback autosave counts from the start, not from the last save",
+		"file": "src/core/autosave_policy.cpp",
+		"find": "\t\tm_reference = now_ms;\n\t\treturn;",
+		"replace": "\t\treturn;",
+		"filter": "autosave_fallback_saves_without_any_change"
+	},
+	{
+		"suite": "core",
+		"name": "a fallback of zero minutes saves at once instead of never",
+		"file": "src/core/autosave_policy.cpp",
+		"find": "if (m_settings.fallback_minutes > 0) {",
+		"replace": "if (m_settings.fallback_minutes > 0 || m_reference > 0) {",
+		"filter": "autosave_fallback_zero_is_off"
+	},
+	{
+		"suite": "core",
+		"name": "a failed autosave is tried again at once",
+		"file": "src/core/autosave_policy.cpp",
+		"find": "\tif (m_retry) return m_retry_at;\n",
+		"replace": "",
+		"filter": "autosave_a_failed_save_is_retried_after_thirty_seconds"
+	},
+	{
+		"suite": "core",
+		"name": "autosave saves while it is switched off",
+		"file": "src/core/autosave_policy.cpp",
+		"find": "if (!m_started || !m_settings.enabled) return std::nullopt;",
+		"replace": "if (!m_started) return std::nullopt;",
+		"filter": "autosave_off_never_saves_and_needs_no_timer"
+	},
+	{
+		"suite": "core",
+		"name": "an autosave comes a moment after its time",
+		"file": "src/core/autosave_policy.cpp",
+		"find": "return due && now_ms >= *due;",
+		"replace": "return due && now_ms > *due;",
+		"filter": "autosave_saves_the_set_minutes_after_the_first_change"
+	},
+	{
+		"suite": "core",
+		"name": "an autosave delay of zero minutes is allowed",
+		"file": "src/core/autosave_policy.cpp",
+		"find": "settings.delay_minutes = std::clamp(settings.delay_minutes, kAutosaveMinDelayMinutes, kAutosaveMaxMinutes);",
+		"replace": "settings.delay_minutes = std::min(settings.delay_minutes, kAutosaveMaxMinutes);",
+		"filter": "autosave_settings_are_brought_into_range"
+	},
+	{
+		"suite": "core",
+		"name": "a re-paired mirror takes the first of its name instead of the one with the same tracks",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (exact != orphans.end()) return exact;",
+		"replace": "if (exact != orphans.end() && entry.id.is_zero()) return exact;",
+		"filter": "repair_lost_ids_keep_the_mirror_with_the_same_tracks_when_its_twin_is_gone"
+	},
+	{
+		"suite": "core",
+		"name": "keep mine replaces the user's playlist",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (choice == ClashChoice::keep_mine) {",
+		"replace": "if (choice == ClashChoice::keep_mine && m_host.count() > 1000000000) {",
+		"filter": "follower_clash_keep_mine_as_local"
+	},
+	{
+		"suite": "core",
+		"name": "replace mine keeps the user's playlist under another name",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (choice == ClashChoice::keep_mine) {",
+		"replace": "if (choice == ClashChoice::keep_mine || m_host.count() < 1000000000) {",
+		"filter": "follower_clash_replace_mine"
+	},
+	{
+		"suite": "core",
+		"name": "do not mirror is forgotten at the next pass",
+		"file": "src/core/follower_engine.cpp",
+		"find": "m_not_wanted.push_back(NotWanted{id, clash.name, m_settings.main_id});",
+		"replace": "",
+		"filter": "follower_clash_do_not_mirror_and_mirror_again"
+	},
+	{
+		"suite": "core",
+		"name": "an answer goes to the last of several playlists that changed since the question",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tif (only) return std::nullopt;\n",
+		"replace": "",
+		"filter": "decision_nothing_is_answered_when_it_is_not_clear_which_playlist_was_asked_about"
+	},
+	{
+		"suite": "core",
+		"name": "a same-named playlist with other tracks is replaced without asking",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (own.hash == entry.hash || own.entries == 0) {",
+		"replace": "if (own.hash == entry.hash || own.entries < 1000000000) {",
+		"filter": "follower_a_clash_waits_for_a_decision_and_touches_nothing"
+	},
+	{
+		"suite": "core",
+		"name": "an identical playlist of the same name waits as a clash",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (own.hash == entry.hash || own.entries == 0) {",
+		"replace": "if (own.entries == 0) {",
+		"filter": "follower_adopts_an_identical_playlist_of_the_same_name"
+	},
+	{
+		"suite": "core",
+		"name": "content saved exactly ten backups ago is still trusted to be in a backup",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return item.first + kTrustedBackups > m_backups_written && item.second == content;",
+		"replace": "return item.first + kTrustedBackups >= m_backups_written && item.second == content;",
+		"filter": "repair_a_mirror_that_cannot_be_deleted_is_saved_again_once_its_backup_may_have_been_pruned"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist taken over without a fetch gets no record of what it holds",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\telse m_shown[item.id] = entry_keys(m_host.entries(*index));",
+		"replace": "",
+		"filter": "audit_a_playlist_taken_over_as_a_mirror_keeps_a_later_edit_without_a_copy"
+	},
+	{
+		"suite": "core",
+		"name": "a track added back elsewhere is not a move",
+		"file": "src/core/local_changes.cpp",
+		"find": "if (moved) returned.elsewhere = true;",
+		"replace": "",
+		"filter": "audit_a_track_removed_and_put_back_elsewhere_keeps_its_new_place"
+	},
+	{
+		"suite": "core",
+		"name": "a kept-out record ignores where it was removed",
+		"file": "src/core/local_changes.cpp",
+		"find": "if (i > from && !skip[i]) {",
+		"replace": "if (!skip[i]) {",
+		"filter": "audit_removing_the_later_of_two_equal_tracks_leaves_the_earlier_in_place"
+	},
+	{
+		"suite": "core",
+		"name": "mirrors are not noted while the first backup is pending",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (content_hash(m_platform, entries) == tag.shown()) m_shown[id] = entry_keys(entries);",
+		"replace": "if (content_hash(m_platform, entries) == tag.shown()) entries.clear();",
+		"filter": "audit_an_edit_made_while_the_first_backup_is_written_is_kept"
+	},
+	{
+		"suite": "core",
+		"name": "a waiting mirror is copied at every edit without the leader",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if ((edited || renamed) && tag.needs_content && tag.split_hash && !m_connected) return SplitResult::deferred;",
+		"replace": "",
+		"filter": "audit_a_waiting_mirror_edited_again_without_the_leader_is_copied_once_more_at_the_reconnect"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror marked for content without a split mark ignores edits",
+		"file": "src/core/follower_engine.cpp",
+		"find": "edited = shown != m_shown.end() && shown->second != entry_keys(entries);",
+		"replace": "edited = shown == m_shown.end() && shown != m_shown.end();",
+		"filter": "audit_an_edit_after_a_refused_final_mark_is_copied_not_overwritten"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist that changed before its backup stays in the queue",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return !item.saved && !contains(contents, SavedContent{Id(), item.name, item.local_hash}); });",
+		"replace": "return !item.saved && contents.empty(); });",
+		"filter": "audit_a_takeover_counts_as_saved_only_with_the_content_the_backup_read"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror unlocked and locked again is not reported",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tstd::erase(m_locked_noted, id);\n\t\treturn false;\n",
+		"replace": "\t\treturn false;\n",
+		"filter": "audit_a_mirror_locked_again_is_reported_again"
+	},
+	{
+		"suite": "core",
+		"name": "a name stored otherwise is renamed at every pass",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (tag.applied_name != entry.name) m_asked_names[entry.id] = entry.name;",
+		"replace": "",
+		"filter": "audit_a_name_foobar_stores_otherwise_is_not_renamed_at_every_pass"
+	},
+	{
+		"suite": "core",
+		"name": "the lower of two playlists with one id keeps it on the leader",
+		"file": "src/core/main_engine.cpp",
+		"find": "else if (preference(*playlist.id, index) > preference(*playlist.id, owner->second)) owner->second = index;",
+		"replace": "",
+		"filter": "audit_a_duplicate_put_before_the_original_on_the_leader_does_not_take_its_mirror"
+	},
+	{
+		"suite": "core",
+		"name": "the lower of two mirrors with one tag keeps it",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!added && right_name && !row->second.right_name) row->second = Row{index, true};",
+		"replace": "if (!added && right_name && row->second.index > 1000000000) row->second = Row{index, true};",
+		"filter": "audit_a_duplicated_mirror_moved_before_the_original_does_not_become_the_mirror"
+	},
+	{
+		"suite": "core",
+		"name": "an approved deletion is forgotten when the connection drops",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tclear_delete_queue();\n\tm_new_clashes.clear();\n}",
+		"replace": "\tclear_delete_queue();\n\tm_approved_deletions.clear();\n\tm_new_clashes.clear();\n}",
+		"filter": "audit_approved_deletions_survive_a_dropped_connection"
+	},
+	{
+		"suite": "core",
+		"name": "a leader rescans at once however often ids vanish",
+		"file": "src/core/main_engine.cpp",
+		"find": "if (++m_lost_ids < kLostIdsBeforeWaiting) {",
+		"replace": "if (++m_lost_ids > 0) {",
+		"filter": "audit_a_leader_whose_ids_keep_vanishing_waits_instead_of_spinning"
+	},
+	{
+		"suite": "core",
+		"name": "control characters are shared as they are",
+		"file": "src/core/model.cpp",
+		"find": "\t\t\tc = '_';",
+		"replace": "",
+		"filter": "audit_control_characters_in_paths_travel_as_foobar_saves_them"
+	},
+	{
+		"suite": "core",
+		"name": "all backups share one rotation",
+		"file": "src/core/backup_names.cpp",
+		"find": "for (const std::string& name : folders.finished) kinds[backup_folder_kind(name)].push_back(name);",
+		"replace": "for (const std::string& name : folders.finished) kinds[std::string()].push_back(name);",
+		"filter": "each_kind_of_backup_keeps_its_own_thirty"
+	},
+	{
+		"suite": "core",
+		"name": "content applied after a deferred check",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (split == SplitResult::failed || split == SplitResult::deferred) {",
+		"replace": "if (split == SplitResult::failed) {",
+		"filter": "audit_content_that_arrived_before_the_connection_dropped_is_not_put_over_a_new_edit"
+	},
+	{
+		"suite": "core",
+		"name": "stand-ins are made beyond the tracks added here",
+		"file": "src/core/local_changes.cpp",
+		"find": "const std::size_t unpaired = of(kept_in, key) > of(stand_ins, key) ? of(kept_in, key) - of(stand_ins, key) : 0;",
+		"replace": "const std::size_t unpaired = of(kept_in, key) + 0 * of(stand_ins, key);",
+		"filter": "a_track_the_leader_adds_twice_shows_both_copies_beside_one_added_here"
+	},
+	{
+		"suite": "core",
+		"name": "an undo does not look past removed neighbours",
+		"file": "src/core/local_changes.cpp",
+		"find": "after = next->second;",
+		"replace": "after = 0;",
+		"filter": "undoing_two_removals_at_once_or_one_of_two_is_an_undo"
+	},
+	{
+		"suite": "core",
+		"name": "a removal with no known position is never undone",
+		"file": "src/core/local_changes.cpp",
+		"find": "if (unknown != SIZE_MAX) return take(unknown);",
+		"replace": "if (unknown != SIZE_MAX) return false;",
+		"filter": "putting_back_a_track_removed_before_positions_were_kept_is_an_undo"
+	},
+	{
+		"suite": "core",
+		"name": "an edit of the user cancels a stand-in",
+		"file": "src/core/local_changes.cpp",
+		"find": "if (records[i].merged) continue;",
+		"replace": "",
+		"filter": "removing_and_putting_back_a_track_added_here_that_the_leader_also_has_keeps_it"
+	},
+	{
+		"suite": "core",
+		"name": "an undo needs the adding option",
+		"file": "src/core/local_changes.cpp",
+		"find": "if (edit.added.size() > edit.cancels && !rules.keep_added) return false;",
+		"replace": "if (edit.added.size() > 0 * edit.cancels && !rules.keep_added) return false;",
+		"filter": "an_undo_needs_no_adding_option"
+	},
+	{
+		"suite": "core",
+		"name": "the status counts a stand-in as no change",
+		"file": "src/core/local_changes.cpp",
+		"find": "const auto partner = added_by_key.find(item.key);",
+		"replace": "const auto partner = added_by_key.end();",
+		"filter": "status_counts_only_the_changes_a_person_made"
+	},
+	{
+		"suite": "core",
+		"name": "the status marks only the playlist a decision is about",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (candidates <= clashes) return true;",
+		"replace": "return true;",
+		"filter": "status_marks_only_the_playlist_a_decision_is_about"
+	},
+	{
+		"suite": "core",
+		"name": "the status shows a locked mirror as held",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (playlist.locked) return MirrorStatus::locked;",
+		"replace": "",
+		"filter": "status_follows_a_mirror_through_its_states"
+	},
+	{
+		"suite": "core",
+		"name": "the status shows mirrors offline",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!m_connected) return MirrorStatus::offline;",
+		"replace": "",
+		"filter": "status_follows_a_mirror_through_its_states"
+	},
+	{
+		"suite": "core",
+		"name": "the status shows mirrors waiting to be deleted",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return item.id == id; })) return MirrorStatus::deleted_on_leader;",
+		"replace": "return item.id == id; })) {}",
+		"filter": "status_shows_mirrors_waiting_to_be_deleted"
+	},
+	{
+		"suite": "core",
+		"name": "the status shows a mirror left alone",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return item.first == id; })) return MirrorStatus::left_alone;",
+		"replace": "return item.first == id; })) {}",
+		"filter": "status_shows_a_mirror_left_alone_after_repeated_copies"
+	},
+	{
+		"suite": "core",
+		"name": "the status shows a mirror the leader cannot send",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (entry->flags & kEntryHeld) return MirrorStatus::leader_holds;",
+		"replace": "",
+		"filter": "status_on_the_leader_says_what_is_shared_and_why_not"
+	},
+	{
+		"suite": "core",
+		"name": "the leader status shows a playlist it cannot send",
+		"file": "src/core/main_engine.cpp",
+		"find": "if (cached != m_cache.end() && !cached->second.sendable) return ShareStatus::cannot_send;",
+		"replace": "",
+		"filter": "status_on_the_leader_says_what_is_shared_and_why_not"
+	},
+	{
+		"suite": "core",
+		"name": "the leader status shows the never-sync list",
+		"file": "src/core/main_engine.cpp",
+		"find": "if (m_ignore.contains(m_platform, playlist.name)) return ShareStatus::never_sync;",
+		"replace": "",
+		"filter": "status_on_the_leader_says_what_is_shared_and_why_not"
+	},
+	{
+		"suite": "core",
+		"name": "a received playlist may grow without bound when decoded",
+		"file": "src/core/entry_codec.cpp",
+		"find": "if (!expansion_allowed(m_path_bytes, m_encoded_bytes)) return false;",
+		"replace": "",
+		"filter": "entry_codec_refuses_paths_that_grow_far_beyond_what_was_received"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist that grows without bound may be sent",
+		"file": "src/core/entry_codec.cpp",
+		"find": "if (!expansion_allowed(total, encoded)) return false;",
+		"replace": "",
+		"filter": "entry_codec_refuses_paths_that_grow_far_beyond_what_was_received"
+	},
+	{
+		"suite": "core",
+		"name": "a follower with a key greets a leader that needs none",
+		"file": "src/core/session.cpp",
+		"find": "if (!m_identity.key.empty() && (challenge.flags & kFlagKeyRequired) == 0) {",
+		"replace": "if (!m_identity.key.empty() && (challenge.flags & kFlagKeyRequired) == 0 && m_identity.key.empty()) {",
+		"filter": "session_follower_with_a_key_refuses_a_main_without_it"
+	},
+	{
+		"suite": "core",
+		"name": "a stand-in counts as no change without a track added here",
+		"file": "src/core/local_changes.cpp",
+		"find": "\t\t} else {\n\t\t\t++counts.removed;\n\t\t}",
+		"replace": "\t\t}",
+		"filter": "removing_a_track_added_here_that_also_came_from_the_leader_keeps_it_out"
+	},
+	{
+		"suite": "core",
+		"name": "a takeover goes ahead after the leader dropped the playlist",
+		"file": "src/core/follower_engine.cpp",
+		"find": "const auto index = entry && !(entry->flags & kEntryHeld) ? find_by_content(item.name, item.local_hash) : std::nullopt;",
+		"replace": "const auto index = !entry || !(entry->flags & kEntryHeld) ? find_by_content(item.name, item.local_hash) : std::nullopt;",
+		"filter": "follower_a_playlist_the_leader_deletes_during_its_takeover_backup_stays_mine"
+	},
+	{
+		"suite": "core",
+		"name": "a pass step that throws is tried again for ever",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\t\tskip_failed_pass_step();\n",
+		"replace": "",
+		"filter": "follower_a_playlist_that_cannot_be_created_does_not_stop_the_others"
+	},
+	{
+		"suite": "core",
+		"name": "same-named playlists pair by position even when one holds the leader's tracks",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (exact != free.end()) return *exact;",
+		"replace": "if (exact != free.end() && entry.id.is_zero()) return *exact;",
+		"filter": "follower_the_same_named_playlist_with_the_leaders_tracks_becomes_the_mirror"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist without a partner takes the partner of another",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return !partner_of_another(entry, item.content.hash); });",
+		"replace": "return !partner_of_another(entry, item.content.hash) || m_host.count() < 1000000000; });",
+		"filter": "follower_a_same_named_playlist_without_a_partner_leaves_another_ones_partner"
+	},
+	{
+		"suite": "core",
+		"name": "the status marks every same-named playlist after the one a decision is about",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return named(clash) && clash.local_hash == hash; });",
+		"replace": "return named(clash) && (clash.local_hash == hash || m_host.count() < 1000000000); });",
+		"filter": "status_marks_only_the_playlist_a_decision_is_about"
+	},
+	{
+		"suite": "net",
+		"name": "a follower that comes back leaves its old session open",
+		"file": "src/net/server.cpp",
+		"find": "for (const std::uint32_t old : older) drop(old, \"the same follower connected again\");",
+		"replace": "",
+		"filter": "net_a_follower_that_comes_back_replaces_its_silent_session"
+	},
+	{
+		"suite": "net",
+		"name": "a silent follower session counts against the limit",
+		"file": "src/net/server.cpp",
+		"find": "const std::uint64_t lately = m_config.timings.ping_after_ms + m_config.timings.ping_after_ms / 6;",
+		"replace": "const std::uint64_t lately = ~std::uint64_t{0};",
+		"filter": "net_a_follower_that_comes_back_replaces_its_silent_session"
+	},
+	{
+		"suite": "net",
+		"name": "silent connections keep a follower out",
+		"file": "src/net/server.cpp",
+		"find": "(m_peers.size() >= m_config.most_followers + kSpareConnections && !make_room())",
+		"replace": "(m_peers.size() >= m_config.most_followers + kSpareConnections)",
+		"filter": "net_silent_connections_make_room_for_a_follower"
+	},
+	{
+		"suite": "net",
+		"name": "sockets are inherited by child processes",
+		"file": "src/net/reactor.cpp",
+		"find": "WSASocketW(AF_INET, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED | kNoInherit);",
+		"replace": "WSASocketW(AF_INET, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED);",
+		"filter": "reactor_sockets_are_not_inherited_by_child_processes"
+	},
+	{
+		"suite": "core",
+		"name": "a re-paired mirror takes the playlist another one holds exactly",
+		"file": "src/core/follower_engine.cpp",
+		"find": "!item.waiting && !partner_of_another(entry, item.hash)",
+		"replace": "!item.waiting",
+		"filter": "repair_lost_ids_leave_a_mirror_to_the_playlist_it_matches_exactly"
+	},
+	{
+		"suite": "core",
+		"name": "an edit that may stay in the mirror waits for the timer",
+		"file": "src/core/follower_engine.cpp",
+		"find": "else if (!keep_local_edit(*found, tag, entries, hash)) return;",
+		"replace": "else return;",
+		"filter": "an_edit_is_written_down_before_the_timer_that_makes_copies"
+	},
+	{
+		"suite": "core",
+		"name": "an edit is looked at only when the timer fires",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tadd_once(m_touched, id);\n",
+		"replace": "",
+		"filter": "an_edit_is_written_down_before_the_timer_that_makes_copies"
+	},
+	{
+		"suite": "core",
+		"name": "an undo is treated like any other edit",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (way == Way::by_hand) return std::nullopt;",
+		"replace": "if (way == Way::by_hand || past.now < 1000000) return std::nullopt;",
+		"filter": "undo_of_a_removal_also_takes_what_the_leader_changed_since"
+	},
+	{
+		"suite": "core",
+		"name": "an edit by hand counts as a redo when the tracks are the same",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tif (way == Way::by_hand) return std::nullopt;\n",
+		"replace": "",
+		"filter": "undo_is_not_seen_in_tracks_that_could_be_redone_when_a_hand_put_them_in"
+	},
+	{
+		"suite": "core",
+		"name": "a redo looks back before it looks ahead",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (way == Way::back && past.now >= away",
+		"replace": "if (past.now >= away",
+		"filter": "undo_and_redo_to_the_same_tracks_are_told_apart"
+	},
+	{
+		"suite": "core",
+		"name": "a redo is taken for an undo",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return m_host.redo_available(found.index) ? Way::back : Way::forward;",
+		"replace": "return Way::back;",
+		"filter": "undo_and_redo_to_the_same_tracks_are_told_apart"
+	},
+	{
+		"suite": "core",
+		"name": "an undo brings back tracks without what the leader changed since",
+		"file": "src/core/follower_engine.cpp",
+		"find": "kept.refresh = kept.refresh || earlier.applied != tag.applied_hash;",
+		"replace": "kept.refresh = kept.refresh || kept.local.own_order;",
+		"filter": "undo_of_a_removal_also_takes_what_the_leader_changed_since"
+	},
+	{
+		"suite": "core",
+		"name": "a state still waiting for the leader counts as up to date",
+		"file": "src/core/follower_engine.cpp",
+		"find": "tag.refresh ? ContentHash() : tag.applied_hash",
+		"replace": "tag.applied_hash",
+		"filter": "undo_to_tracks_the_leader_had_not_been_asked_about_yet_takes_its_order"
+	},
+	{
+		"suite": "core",
+		"name": "an own order is kept although the leader's is the same now",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (local.own_order && tag.refresh && follows_leader(current_keys, arrived.leader_keys, local)) local.own_order = false;",
+		"replace": "",
+		"filter": "repair_a_track_put_back_in_its_place_does_not_end_the_leaders_order"
+	},
+	{
+		"suite": "core",
+		"name": "an edit that became a copy is no step of the undo history",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tif (!tag.needs_content) remember_edit(tag, tag, Way::by_hand);\n",
+		"replace": "",
+		"filter": "undo_past_an_edit_that_became_a_copy_makes_no_second_copy"
+	},
+	{
+		"suite": "core",
+		"name": "the oldest state is dropped without moving the place in the history",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tpast.states.pop_front();\n\t--past.now;\n",
+		"replace": "\tpast.states.pop_front();\n",
+		"filter": "undo_finds_its_way_after_more_edits_than_are_remembered"
+	},
+	{
+		"suite": "core",
+		"name": "the undo history is lost when the leader gives the playlist a new id",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tgive_new_id(m_past, old_id, entry.id);\n",
+		"replace": "",
+		"filter": "undo_history_of_a_mirror_moves_on_with_a_new_id_of_its_playlist"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist the leader stops sharing is missing from its list",
+		"file": "src/core/main_engine.cpp",
+		"find": "m_listed.push_back(Listed{*playlist.id, std::string(), index, static_cast<std::uint8_t>(kEntryHeld | kEntryNotShared)});",
+		"replace": "",
+		"filter": "repair_playlists_the_leader_stops_sharing_stay_here_as_own_playlists"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror of a playlist the leader stops sharing stays a mirror",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (mirror && release(*mirror)) note(",
+		"replace": "if (mirror && m_host.count() > 1000000000) note(",
+		"filter": "repair_playlists_the_leader_stops_sharing_stay_here_as_own_playlists"
+	},
+	{
+		"suite": "core",
+		"name": "waiting playlists are compared although nobody looks",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!m_compare_wanted || !m_manifest) return std::nullopt;",
+		"replace": "if (!m_manifest) return std::nullopt;",
+		"filter": "decision_playlists_are_compared_only_while_someone_looks"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist that cannot be compared is asked for again and again",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tm_compare_tried[next->id] = next->local_hash;\n",
+		"replace": "",
+		"filter": "decision_a_playlist_the_leader_cannot_hand_over_is_asked_for_once"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist edited since the comparison is not compared again",
+		"file": "src/core/follower_engine.cpp",
+		"find": "tried == m_compare_tried.end() || tried->second != clash.local_hash",
+		"replace": "tried == m_compare_tried.end()",
+		"filter": "decision_playlists_are_compared_again_after_an_edit_or_a_change_on_the_leader"
+	},
+	{
+		"suite": "core",
+		"name": "what differed before an edit is shown after it",
+		"file": "src/core/follower_engine.cpp",
+		"find": "known->second.main_hash != clash.main_hash || known->second.local_hash != clash.local_hash",
+		"replace": "known->second.main_hash != clash.main_hash",
+		"filter": "decision_playlists_are_compared_again_after_an_edit_or_a_change_on_the_leader"
+	},
+	{
+		"suite": "core",
+		"name": "the answer goes to the first playlist of the name",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (const auto same = find_by_content(clash.name, clash.local_hash)) return same;",
+		"replace": "",
+		"filter": "decision_answers_go_to_the_playlist_that_was_asked_about"
+	},
+	{
+		"suite": "core",
+		"name": "mirror again leaves older entries of the name behind",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return item.id == id || (m_manifest && item.name == wanted.name && item.main_id == wanted.main_id && !listed(item.id)); });",
+		"replace": "return item.id == wanted.id; });",
+		"filter": "repair_one_mirror_again_is_enough_when_two_entries_share_a_name"
+	},
+	{
+		"suite": "core",
+		"name": "playlists the leader no longer has are listed as not mirrored",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!m_manifest || listed(item.id)) shown.push_back(item);",
+		"replace": "shown.push_back(item);",
+		"filter": "decision_the_list_of_playlists_not_mirrored_names_only_what_the_leader_has"
+	},
+	{
+		"suite": "core",
+		"name": "a detached playlist is asked about at the next pass",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tm_not_wanted.push_back(NotWanted{id, found->info.tag->applied_name, m_settings.main_id});\n",
+		"replace": "",
+		"filter": "detach_leaves_the_playlist_as_it_is_and_stops_following"
+	},
+	{
+		"suite": "core",
+		"name": "a detached playlist stays in the question about deletions",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\t\tset_question(std::move(still));\n\t\t\tstd::erase(m_approved_deletions, id);\n",
+		"replace": "\t\t\tstd::erase(m_approved_deletions, id);\n",
+		"filter": "detach_answers_the_question_about_a_deletion_with_keep_it"
+	},
+	{
+		"suite": "core",
+		"name": "keep them forgets a mirror that could not be released",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (found && !release(*found)) still.push_back(PendingDeletion{id, found->info.tag->applied_name});",
+		"replace": "if (found) release(*found);",
+		"filter": "decision_keep_them_asks_again_for_a_mirror_that_could_not_be_released"
+	},
+	{
+		"suite": "core",
+		"name": "use the leader's order changes mirrors that are left alone",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!changeable(info) || !info.tag->local.own_order) continue;",
+		"replace": "if (!is_mirror(info) || !info.tag->local.own_order) continue;",
+		"filter": "repair_use_the_leaders_order_leaves_a_never_sync_mirror_as_it_is"
+	},
+	{
+		"suite": "core",
+		"name": "the question counts mirrors the button leaves alone",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (changeable(info) && info.tag->local.own_order) ++found;",
+		"replace": "if (is_mirror(info) && info.tag->local.own_order) ++found;",
+		"filter": "repair_use_the_leaders_order_says_beforehand_how_many_mirrors_it_changes"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror that takes over another playlist of its name is not saved first",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tif (rows.empty()) return true;\n",
+		"replace": "\tif (m_host.count() < 1000000000) return true;\n",
+		"filter": "repair_a_playlist_deleted_and_made_again_under_its_name_is_saved_first"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror waiting for an answer takes over another playlist",
+		"file": "src/core/follower_engine.cpp",
+		"find": "item.name == entry.name && !item.waiting && !partner_of_another(entry, item.hash)",
+		"replace": "item.name == entry.name && !partner_of_another(entry, item.hash)",
+		"filter": "repair_a_mirror_waiting_for_a_deletion_answer_is_not_overwritten"
+	},
+	{
+		"suite": "core",
+		"name": "an update that failed is asked for at every pass",
+		"file": "src/core/follower_engine.cpp",
+		"find": "} else if (!failed_before(entry)) {",
+		"replace": "} else {",
+		"filter": "repair_a_mirror_says_updating_until_the_leaders_tracks_are_in"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror that could not be updated says updating",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return failed_before(*entry) ? MirrorStatus::update_failed : MirrorStatus::updating;",
+		"replace": "return MirrorStatus::updating;",
+		"filter": "repair_a_mirror_says_updating_until_the_leaders_tracks_are_in"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror whose update is on its way says synced",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (behind(tag, *entry) || tag.reset) return failed_before(*entry) ? MirrorStatus::update_failed : MirrorStatus::updating;",
+		"replace": "",
+		"filter": "repair_a_mirror_says_updating_until_the_leaders_tracks_are_in"
+	},
+	{
+		"suite": "core",
+		"name": "the follower says it is done while an edit still waits",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tm_quiet = false;\n",
+		"replace": "",
+		"filter": "an_edit_is_written_down_before_the_timer_that_makes_copies"
+	},
+	{
+		"suite": "core",
+		"name": "an edit made right before closing is left for the next start",
+		"file": "src/core/follower_engine.cpp",
+		"find": "for (const Id& id : waiting) look_at_edit(id);",
+		"replace": "",
+		"filter": "an_edit_made_right_before_closing_makes_no_copy_at_the_next_start"
+	},
+	{
+		"suite": "core",
+		"name": "an answer given without the leader is dropped",
+		"file": "src/core/follower_engine.cpp",
+		"find": "return !m_takeovers.empty() && m_manifest && !m_waiting_to_retry;",
+		"replace": "return !m_takeovers.empty() && !m_waiting_to_retry;",
+		"filter": "repair_replace_mine_answered_while_the_leader_is_away_is_still_done"
+	},
+	{
+		"suite": "core",
+		"name": "the question about deletions is forgotten at a new start",
+		"file": "src/core/follower_engine.cpp",
+		"find": "m_hold = !m_pending_deletions.empty();",
+		"replace": "m_hold = false;",
+		"filter": "repair_a_question_about_deletions_outlives_a_new_start"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist waiting for a decision is read at every pass",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (known != m_own_content.end()) return known->second;",
+		"replace": "if (known != m_own_content.end() && index > 1000000000) return known->second;",
+		"filter": "repair_playlists_waiting_for_a_decision_are_read_once"
+	},
+	{
+		"suite": "core",
+		"name": "every step looks through all playlists for its mirror",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tm_rows_known = true;\n",
+		"replace": "",
+		"filter": "repair_a_pass_looks_at_each_playlist_a_few_times_only"
+	},
+	{
+		"suite": "core",
+		"name": "two questions are asked about one playlist",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (claim != claimed.end()) claimed.erase(claim);",
+		"replace": "if (claim != claimed.end() && index > 1000000000) claimed.erase(claim);",
+		"filter": "follower_two_clashes_with_one_name_keep_their_own_partners"
+	},
+	{
+		"suite": "core",
+		"name": "the question moves to another playlist of the name",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (same != free.end()) return *same;",
+		"replace": "if (same != free.end() && entry.id.is_zero()) return *same;",
+		"filter": "repair_the_decision_mark_stays_on_its_playlist_when_the_list_is_rearranged"
+	},
+	{
+		"suite": "core",
+		"name": "exact copies asked for before an apply are forgotten",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (info.tag->reset) add_once(m_resets, info.tag->playlist_id);",
+		"replace": "",
+		"filter": "repair_exact_copies_asked_for_just_before_an_apply_are_still_made"
+	},
+	{
+		"suite": "core",
+		"name": "a mirror given up and deleted comes back empty",
+		"file": "src/core/follower_engine.cpp",
+		"find": "std::erase_if(m_left_alone, [&id](const auto& item) { return item.first == id; });",
+		"replace": "",
+		"filter": "repair_a_mirror_given_up_then_deleted_comes_back_with_its_tracks"
+	},
+	{
+		"suite": "core",
+		"name": "a failed backup before exact copies is reported for ever",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tsay(\"mirror\", \"mirrors\", \"not changed; press the button again once the disk problem is solved\");\n\t\tgive_up_resets();\n\t\treturn;\n",
+		"replace": "\t\tsay(\"mirror\", \"mirrors\", \"not changed; press the button again once the disk problem is solved\");\n\t\tm_backup_failing = true;\n\t\treturn;\n",
+		"filter": "repair_a_failed_backup_before_exact_copies_is_not_reported_for_ever"
+	},
+	{
+		"suite": "core",
+		"name": "one mirror that cannot be read drops another one's revert",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!revertible(found->info) || !read_tracks(*found, entries)) {",
+		"replace": "entries = m_host.entries(found->index);\n\t\tif (!revertible(found->info)) {",
+		"filter": "repair_one_unreadable_mirror_does_not_drop_another_ones_revert"
+	},
+	{
+		"suite": "core",
+		"name": "a change undone on the leader before its next list is never sent again",
+		"file": "src/core/main_engine.cpp",
+		"find": " && !m_send_again) return;",
+		"replace": ") return;",
+		"filter": "repair_a_leader_change_undone_before_the_next_list_still_ends_equal"
+	},
+	{
+		"suite": "core",
+		"name": "one playlist that cannot be read keeps the leader from listing any",
+		"file": "src/core/main_engine.cpp",
+		"find": "\t\tlisted.flags = kEntryHeld;\n\t\tm_retry_wanted = true;\n\t\t++m_cursor;\n\t\treturn;\n",
+		"replace": "\t\tthrow;\n",
+		"filter": "repair_a_leader_playlist_that_cannot_be_read_does_not_stop_the_list"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist that is not shared any more is handed over when asked for",
+		"file": "src/core/main_engine.cpp",
+		"find": "return playlist.id == std::optional<Id>(id) && shared(playlist);",
+		"replace": "return playlist.id == std::optional<Id>(id);",
+		"filter": "main_engine_does_not_hand_over_a_playlist_that_is_not_shared_any_more"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist that cannot be sent is handed over when asked for",
+		"file": "src/core/main_engine.cpp",
+		"find": "\tif (!can_send(content->entries)) return nullptr;\n",
+		"replace": "",
+		"filter": "main_engine_hands_over_nothing_for_a_playlist_it_cannot_send"
+	},
+	{
+		"suite": "core",
+		"name": "tracks the leader only moved are put in anew",
+		"file": "src/core/mirror.cpp",
+		"find": "source[place - head] = row;\n\t\t\tstays[row - head] = 1;",
+		"replace": "if (row != place) continue;\n\t\t\tsource[place - head] = row;\n\t\t\tstays[row - head] = 1;",
+		"filter": "repair_a_track_moved_on_the_leader_is_moved_here_and_not_put_in_anew"
+	},
+	{
+		"suite": "core",
+		"name": "tracks between two changes far apart are put in anew",
+		"file": "src/core/mirror.cpp",
+		"find": "if (found == first.end() || found->second == SIZE_MAX) continue;",
+		"replace": "if (found == first.end() || found->second != SIZE_MAX) continue;",
+		"filter": "repair_changes_far_apart_leave_the_tracks_between_them_alone"
+	},
+	{
+		"suite": "core",
+		"name": "a playlist that arrives with another hash is accepted",
+		"file": "src/core/session.cpp",
+		"find": "if (!wanted.decoder->complete() || content_hash(m_platform, wanted.entries) != wanted.hash) {",
+		"replace": "if (!wanted.decoder->complete()) {",
+		"filter": "session_follower_checks_how_the_parts_fit"
+	},
+	{
+		"suite": "core",
+		"name": "a list that names one playlist twice is accepted",
+		"file": "src/core/session.cpp",
+		"find": "if (has_duplicate_ids(manifest)) {",
+		"replace": "if (has_duplicate_ids(manifest) && manifest.entries.empty()) {",
+		"filter": "session_follower_refuses_other_surprises_from_a_main"
+	},
+	{
+		"suite": "core",
+		"name": "another leader at the address is followed",
+		"file": "src/core/session.cpp",
+		"find": "if (m_expected_main && *m_expected_main != challenge.main_id) {",
+		"replace": "if (m_expected_main && m_expected_main->is_zero()) {",
+		"filter": "session_follower_only_accepts_the_main_it_follows"
+	},
+	{
+		"suite": "core",
+		"name": "a follower may queue any number of requests",
+		"file": "src/core/session.cpp",
+		"find": "if (get.id.is_zero() || m_requests.size() >= kMaxQueuedRequests) {",
+		"replace": "if (get.id.is_zero()) {",
+		"filter": "session_main_limits_queued_requests"
+	},
+	{
+		"suite": "core",
+		"name": "a follower that does not read is served for ever",
+		"file": "src/core/session.cpp",
+		"find": "\tnote_output(was_empty);\n\tif (m_output.size() > kMaxQueuedOutput) close(CloseReason::flooded);\n",
+		"replace": "\tnote_output(was_empty);\n",
+		"filter": "session_main_drops_a_follower_that_asks_and_never_reads"
+	},
+	{
+		"suite": "core",
+		"name": "a follower heard from again is still taken for gone",
+		"file": "src/core/session.cpp",
+		"find": "\t\tm_probed.reset();\n",
+		"replace": "",
+		"filter": "session_a_probe_tells_a_living_follower_from_a_dead_one"
+	},
+	{
+		"suite": "core",
+		"name": "a follower is taken for gone before it could answer",
+		"file": "src/core/session.cpp",
+		"find": "if (m_probed) return elapsed(m_now, *m_probed) >= m_timings.probe_ms;",
+		"replace": "if (m_probed) return true;",
+		"filter": "session_a_probe_tells_a_living_follower_from_a_dead_one"
+	},
+	{
+		"suite": "core",
+		"name": "of a track that is there twice the last one always counts as added here",
+		"file": "src/core/local_changes.cpp",
+		"find": "const auto here = std::find_if(first, last, [anchor](const auto& item) { return item.second == anchor; });",
+		"replace": "const auto here = last;\n\t\t(void)first;",
+		"filter": "what_a_person_copies_and_removes_stays_in_place_whatever_the_leader_does"
+	},
+	{
+		"suite": "core",
+		"name": "of two equal tracks side by side the leader's goes first",
+		"file": "src/core/local_changes.cpp",
+		"find": "for (std::size_t i = row; !before[row] && i > 0 && shown[i - 1] == shown[row]; --i) std::swap(before[i - 1], before[row]);",
+		"replace": "",
+		"filter": "of_two_equal_tracks_side_by_side_the_one_added_here_goes_first"
+	},
+	{
+		"suite": "core",
+		"name": "tracks added here change places when the track before them goes",
+		"file": "src/core/local_changes.cpp",
+		"find": "\tlocal.kept_in = std::move(as_shown);\n",
+		"replace": "",
+		"filter": "what_a_person_copies_and_removes_stays_in_place_whatever_the_leader_does"
+	},
+	{
+		"suite": "core",
+		"name": "an order that no record explains counts as synced",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (kept.local.empty() && edit.cancels == 0 && !kept.refresh && hash != kept.applied_hash) {",
+		"replace": "if (kept.local.empty() && edit.cancels == 1000000 && !kept.refresh && hash != kept.applied_hash) {",
+		"filter": "repair_a_mirror_in_another_order_never_says_synced"
+	},
+	{
+		"suite": "core",
+		"name": "a list that is still to be fetched again counts as an order of one's own",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (kept.local.empty() && edit.cancels == 0 && !kept.refresh && hash != kept.applied_hash) {",
+		"replace": "if (kept.local.empty() && edit.cancels == 0 && hash != kept.applied_hash) {",
+		"filter": "undo_without_the_leader_and_an_edit_after_it_leave_no_order_of_ones_own"
+	},
+	{
+		"suite": "core",
+		"name": "an order that no record explains is kept although moving is switched off",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\t\tif (!m_settings.rules.keep_order) return false;\n",
+		"replace": "",
+		"filter": "repair_a_mirror_in_another_order_never_says_synced"
+	},
+	{
+		"suite": "core",
+		"name": "a refused playlist keeps the name it had when it was refused",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!(entry.flags & kEntryHeld)) item.name = entry.name;",
+		"replace": "",
+		"filter": "repair_a_refused_playlist_goes_by_the_name_it_has_on_the_leader"
+	},
+	{
+		"suite": "core",
+		"name": "an edit of a new mirror whose tracks are on their way is split off",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\t\tm_shown[entry.id].clear();\n",
+		"replace": "\t\tif (tag.applied_hash == entry.hash) m_shown[entry.id].clear();\n",
+		"filter": "repair_an_edit_of_a_new_mirror_whose_tracks_are_still_on_their_way_is_kept"
+	},
+	{
+		"suite": "core",
+		"name": "an answered Replace mine is not handed to a new start",
+		"file": "src/core/follower_engine.cpp",
+		"find": "if (!item.counted) given.push_back(Answer{item.id, item.name, item.local_hash});",
+		"replace": "(void)item;",
+		"filter": "repair_answers_given_without_the_leader_outlive_a_new_start"
+	},
+	{
+		"suite": "core",
+		"name": "an answered Delete them is not handed to a new start",
+		"file": "src/core/follower_engine.cpp",
+		"find": "\tfor (const Id& id : m_approved_deletions) given.push_back(Answer{id, {}, std::nullopt});\n",
+		"replace": "",
+		"filter": "repair_answers_given_without_the_leader_outlive_a_new_start"
+	},
+	{
+		"suite": "core",
+		"name": "a backup of very many mirrors pushes its own first ones out of the record",
+		"file": "src/core/follower_engine.cpp",
+		"find": " && m_saved_content.front().first < m_backups_written) m_saved_content.pop_front();",
+		"replace": ") m_saved_content.pop_front();",
+		"filter": "repair_very_many_mirrors_that_take_new_ids_are_saved_once"
+	},
+	{
+		"suite": "net",
+		"name": "a second follower with one identity throws the first one out",
+		"file": "src/net/server.cpp",
+		"find": "\t\t\tif (m_peers.count(*twin) > 0) return MainSession::Verdict::same_identity;\n",
+		"replace": "",
+		"filter": "net_two_running_followers_with_one_identity_leave_the_first_alone"
+	},
+	{
+		"suite": "net",
+		"name": "a dead connection keeps the place of a follower that is back",
+		"file": "src/net/server.cpp",
+		"find": "if (twin && !m_peers.at(*twin).session->probe_says_gone(now)) {",
+		"replace": "if (twin) {",
+		"filter": "net_a_follower_whose_old_connection_died_gets_its_place_back_in_a_full_leader"
+	},
+	{
+		"suite": "net",
+		"name": "only the first of several requests is answered at once",
+		"file": "src/net/server.cpp",
+		"find": "} while (!events.empty());",
+		"replace": "} while (false);",
+		"filter": "net_playlists_asked_for_together_are_all_sent_without_waiting"
+	},
+	{
+		"suite": "net",
+		"name": "digits and dots that are no address are looked up as a name",
+		"file": "src/net/resolver.cpp",
+		"find": "host.size() > 253 || host.find_first_not_of(\"0123456789.\") == std::string::npos",
+		"replace": "host.empty() || host.size() > 253",
+		"filter": "net_typed_addresses_are_read_as_meant"
+	},
+	{
+		"suite": "net",
+		"name": "a port with letters in it is cut at the first letter",
+		"file": "src/net/resolver.cpp",
+		"find": "digits.empty() || digits.size() > 5 || digits.find_first_not_of(\"0123456789\") != std::string::npos",
+		"replace": "digits.empty() || digits.size() > 5 || digits.find_first_of(\"0123456789\") != 0",
+		"filter": "net_typed_addresses_are_read_as_meant"
+	},
+	{
+		"suite": "host",
+		"name": "the change of the last second and a half is not looked at when the role stops",
+		"file": "src/host/follower_role.cpp",
+		"find": "\t\tm_engine.keep_waiting_edits();\n",
+		"replace": "",
+		"rig": "closing",
+		"filter": "the move is kept in the mirror"
+	},
+	{
+		"suite": "host",
+		"name": "nobody remembers that tags were still to be read when the role stopped",
+		"file": "src/host/tag_loader.cpp",
+		"find": "\tif (s.queue.get_count() > 0) settings::set_tags_waiting(true);\n",
+		"replace": "",
+		"rig": "closing",
+		"filter": "once it follows again the waiting tags are read"
+	},
+	{
+		"suite": "host",
+		"name": "an undo is taken for an edit made by hand",
+		"file": "src/host/follower_role.cpp",
+		"find": "all_at_once && playlist_manager::get()->playlist_is_redo_available(playlist);",
+		"replace": "all_at_once && !playlist_manager::get()->playlist_is_redo_available(playlist);",
+		"rig": "undo",
+		"filter": "is exactly the leader's, its newer track included"
+	},
+	{
+		"suite": "host",
+		"name": "a new order is put in by emptying the playlist and filling it again",
+		"file": "src/host/playlists.cpp",
+		"find": "!manager->playlist_reorder_items(index, change.order.data(), change.order.size())",
+		"replace": "![&] { metadb_handle_list all; manager->playlist_get_all_items(index, all); all.reorder(change.order.data()); manager->playlist_clear(index); return manager->playlist_insert_items(index, 0, all, pfc::bit_array_false()) != SIZE_MAX; }()",
+		"rig": "playing",
+		"filter": "focus, selection and the playing track are as after the same change by hand"
+	},
+	{
+		"suite": "host",
+		"name": "a name being typed stays open when a playlist arrives",
+		"file": "src/host/manager_panel.cpp",
+		"find": "\tvoid on_playlist_created(t_size playlist, const char*, t_size) override {\n\t\tm_list.TableEdit_Abort(false);\n",
+		"replace": "\tvoid on_playlist_created(t_size playlist, const char*, t_size) override {\n",
+		"rig": "panel",
+		"filter": "the box with the half-typed name closed"
+	},
+	{
+		"suite": "host",
+		"name": "dropped files go to the row they were dropped on, whatever playlist is there by then",
+		"file": "src/host/manager_panel.cpp",
+		"find": "[mark = mark_playlist(target)](metadb_handle_list_cref items) {\n\t\t\tif (items.get_count() == 0) return;\n\t\t\tauto manager = playlist_manager::get();\n\t\t\tstd::size_t index = find_marked(mark);",
+		"replace": "[target, mark = mark_playlist(target)](metadb_handle_list_cref items) {\n\t\t\tif (items.get_count() == 0) return;\n\t\t\tauto manager = playlist_manager::get();\n\t\t\tstd::size_t index = target < manager->get_playlist_count() ? target : find_marked(mark);",
+		"rig": "panel",
+		"filter": "all of them went into the playlist they were dropped on"
+	},
+	{
+		"suite": "host",
+		"name": "the lists of the Decisions window are filled again at every change, without the chosen row and the place",
+		"file": "src/host/row_list.cpp",
+		"find": "const std::size_t now = row_of(m_rows, rows[i].key, i);",
+		"replace": "const std::size_t now = m_rows.size();",
+		"rig": "waiting",
+		"filter": "is still the one chosen, at the same place in the list"
+	},
+	{
+		"suite": "host",
+		"name": "only Replace mine asks before it answers for several playlists",
+		"file": "src/host/decisions.cpp",
+		"find": "if ((all || ids.size() > 1) && !ask(",
+		"replace": "if ((all || ids.size() > 1) && choice == ClashChoice::replace_mine && !ask(",
+		"rig": "waiting",
+		"filter": "asks first and says how many"
+	},
+	{
+		"suite": "host",
+		"name": "the Decisions window is not told when something changes",
+		"file": "src/host/decisions.cpp",
+		"find": "\t\tm_listener = std::make_unique<sync_status::Listener>([this] { guarded([this] { refresh(); }); });\n",
+		"replace": "",
+		"rig": "waiting",
+		"filter": "rows says what differs"
+	},
+	{
+		"suite": "host",
+		"name": "Use the leader's order does not ask first",
+		"file": "src/host/preferences.cpp",
+		"find": "if (!ask(window, mirrors + ",
+		"replace": "if (own > 1000000 && !ask(window, mirrors + ",
+		"rig": "kept",
+		"filter": "it asks first and says how many mirrors it means"
+	},
+	{
+		"suite": "host",
+		"name": "after a refusal no failed connection leads to a search any more",
+		"file": "src/host/follower_role.cpp",
+		"find": "const bool closed_in_silence = ended.was_reached && !ended.was_established && reason == CloseReason::none;",
+		"replace": "const bool closed_in_silence = !ended.was_established;",
+		"rig": "search",
+		"filter": "although it had refused before"
+	},
+	{
+		"suite": "host",
+		"name": "a follower without a chosen leader waits for one to be picked",
+		"file": "src/host/follower_role.cpp",
+		"find": "\tif (m_follow.address.empty()) {\n\t\tlook_for_leader();\n",
+		"replace": "\tif (m_follow.address.empty() && m_follow.main_id.is_zero()) {\n\t\tstay(Stage::idle, \"No leader is chosen yet.\");\n\t\treturn;\n\t}\n\tif (m_follow.address.empty()) {\n\t\tlook_for_leader();\n",
+		"rig": "search",
+		"filter": "the playlists of the only leader arrived"
+	},
+	{
+		"suite": "host",
+		"name": "of two leaders found the first one is taken without asking",
+		"file": "src/host/follower_role.cpp",
+		"find": "if (chosen && chosen->id != leader.id) {",
+		"replace": "if (chosen && chosen->id != leader.id && !any_will_do) {",
+		"rig": "search",
+		"filter": "the page says to pick one"
+	},
+	{
+		"suite": "host",
+		"name": "an address with a typing error starts a search instead of a message",
+		"file": "src/host/follower_role.cpp",
+		"find": "\t} else if (!m_follow.main_id.is_zero()) {\n",
+		"replace": "\t} else if (!m_follow.main_id.is_zero() || m_finder) {\n",
+		"rig": "search",
+		"filter": "it is told at once that this is no address"
+	},
+	{
+		"suite": "host",
+		"name": "a refused copy never takes an identity of its own",
+		"file": "src/host/follower_role.cpp",
+		"find": "++m_identity_refusals >= kRefusalsBeforeNewIdentity",
+		"replace": "++m_identity_refusals >= 1000 * kRefusalsBeforeNewIdentity",
+		"rig": "twins",
+		"filter": "the copy says once that it takes a new identity"
+	},
+	{
+		"suite": "host",
+		"name": "playlists come back under the names of their files",
+		"file": "src/host/backups.cpp",
+		"find": "[name = saved.name, items = tracks->items]",
+		"replace": "[name = saved.file, items = tracks->items]",
+		"rig": "putback",
+		"filter": "every playlist came back under its real name with its tracks"
+	},
+	{
+		"suite": "host",
+		"name": "Detach from leader is offered on every playlist",
+		"file": "src/host/manager_panel.cpp",
+		"find": "const bool mirrored = std::any_of(rows.begin(), rows.end(), &unison::follower_role::is_mirror);",
+		"replace": "const bool mirrored = !rows.empty();",
+		"rig": "detach",
+		"filter": "is greyed on '"
+	}
+]

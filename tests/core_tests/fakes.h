@@ -5,6 +5,8 @@
 #include "core/session.h"
 
 #include <functional>
+#include <initializer_list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,10 +43,13 @@ struct LocalList {
 	std::vector<unison::Entry> entries;
 	bool locked = false;
 	bool autoplaylist = false;
+	bool can_redo = false;
 	std::optional<unison::MirrorTag> tag;
 	bool made_by_user = true;
 	bool ever_tagged = false;
-	std::optional<unison::MirrorTag> last_tag;
+	bool paired_by_name = false;
+	std::optional<unison::Id> mirrored;
+	int released_in = -1;
 };
 
 struct Removed {
@@ -65,6 +70,8 @@ public:
 	std::vector<unison::Entry> prepared;
 	std::vector<Removed> recycler;
 	std::vector<std::string> violations;
+	std::map<unison::Id, unison::ContentHash> on_leader;
+	int step = 0;
 
 	std::function<std::string(std::string_view)> store_name;
 	bool refuse_create = false;
@@ -72,7 +79,6 @@ public:
 	bool refuse_rename = false;
 	bool refuse_remove = false;
 	bool refuse_replace = false;
-	bool refuse_prepare = false;
 	std::string throw_on_path;
 	std::string throw_on_create;
 	bool refuse_tag = false;
@@ -98,17 +104,19 @@ public:
 	std::size_t last_first = 0;
 	std::size_t last_removed = 0;
 	std::size_t last_inserted = 0;
+	int reorders = 0;
 
 	std::size_t count() override { return playlists.size(); }
 	unison::LocalPlaylist describe(std::size_t index) override;
 	std::vector<unison::Entry> entries(std::size_t index) override;
+	bool redo_available(std::size_t index) override { return playlists[index].can_redo; }
 	std::optional<std::size_t> create(std::string_view name, std::size_t position) override;
 	std::optional<std::size_t> create_copy(std::size_t source, std::string_view name, std::size_t position) override;
 	bool rename(std::size_t index, std::string_view name) override;
 	bool remove(std::size_t index) override;
-	bool prepare(std::span<const unison::Entry> entries) override;
+	void prepare(std::span<const unison::Entry> entries) override;
 	void discard_prepared() override { prepared.clear(); }
-	unison::ReplaceResult replace_range(std::size_t index, std::size_t first, std::size_t removed) override;
+	unison::ReplaceResult change_tracks(std::size_t index, const unison::TrackChange& change) override;
 	bool set_tag(std::size_t index, const unison::MirrorTag* tag) override;
 	std::optional<std::size_t> active() override { return active_index; }
 	void activate(std::size_t index) override { active_index = index; }
@@ -118,6 +126,7 @@ public:
 	void finish_backups(bool written);
 	std::size_t backups_of(unison::BackupReason reason) const;
 	bool saved(const LocalList& list) const;
+	bool held_elsewhere(std::size_t index) const;
 	int changes() const { return creates + copies + renames + removes + replaces + tag_writes; }
 	LocalList* find(const std::string& name);
 	std::optional<std::size_t> index_of(const std::string& name) const;
@@ -125,7 +134,7 @@ public:
 	std::vector<std::string> names() const;
 
 private:
-	void check_owned(std::size_t index, const char* what);
+	void check_owned(std::size_t index, const char* what, bool may_be_released_now = false);
 	void check_first_backup(const char* what);
 };
 
@@ -145,6 +154,7 @@ struct World {
 	unison::SyncCounts counts;
 	std::vector<std::string> log;
 	int fetches = 0;
+	int playlists_gone = 0;
 	int manifests = 0;
 	int most_prepares_in_a_step = 0;
 	bool approve_deletions = false;
@@ -166,11 +176,26 @@ struct World {
 	void main_changed(const std::string& name);
 	void main_structure_changed();
 	void user_edit(const std::string& name, std::vector<unison::Entry> entries);
+	void user_undo(const std::string& name, std::vector<unison::Entry> entries);
+	void user_redo(const std::string& name, std::vector<unison::Entry> entries);
 	void user_rename(const std::string& name, const std::string& new_name);
 	void user_remove(const std::string& name);
 	void user_restore();
+	void user_move(std::size_t from, std::size_t to);
 	void answer_deletions(bool delete_them);
 	std::string mirrors_differ();
+
+private:
+	void user_puts(const std::string& name, std::vector<unison::Entry> entries, unison::EditBy by, bool can_redo);
 };
+
+unison::Entry song(const std::string& name);
+std::vector<unison::Entry> songs(std::initializer_list<const char*> names);
+LocalList own_list(const std::string& name, std::vector<unison::Entry> entries);
+LocalList* mirror(World& world, const std::string& name);
+unison::MirrorStatus status_of(World& world, const std::string& name);
+void set_rules(World& world, bool order, bool removed, bool added);
+void add_others(World& world);
+void leader_sets(World& world, const std::string& name, std::vector<unison::Entry> entries);
 
 }

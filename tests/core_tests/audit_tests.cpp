@@ -11,46 +11,19 @@
 #include <vector>
 
 using namespace unison;
+using fakes::leader_sets;
 using fakes::LocalList;
+using fakes::mirror;
+using fakes::own_list;
+using fakes::song;
+using fakes::songs;
 using fakes::World;
 
 namespace {
 
-Entry song(const std::string& name) {
-	return Entry{"file://D:\\Music\\Audit\\" + name + ".flac", 0};
-}
-
-std::vector<Entry> songs(std::initializer_list<const char*> names) {
-	std::vector<Entry> result;
-	for (const char* name : names) result.push_back(song(name));
-	return result;
-}
-
 void keep_everything(World& world) {
 	world.settings.rules = LocalRules{true, true, true};
 	world.reconfigure();
-}
-
-LocalList own(const std::string& name, std::vector<Entry> entries) {
-	LocalList list;
-	list.name = name;
-	list.entries = std::move(entries);
-	return list;
-}
-
-LocalList* mirror(World& world, const std::string& name) {
-	const auto* source = world.main_side.find(name);
-	if (!source || !source->id) return nullptr;
-	for (LocalList& local : world.follower_side.playlists) {
-		if (local.tag && local.tag->main_id == world.settings.main_id && local.tag->playlist_id == *source->id) return &local;
-	}
-	return nullptr;
-}
-
-void leader_sets(World& world, const std::string& name, std::vector<Entry> entries) {
-	world.main_side.find(name)->entries = std::move(entries);
-	world.main_changed(name);
-	world.settle();
 }
 
 std::string names_of(const std::vector<Entry>& entries) {
@@ -116,7 +89,7 @@ TEST(audit_removing_the_later_of_two_equal_tracks_leaves_the_earlier_in_place) {
 TEST(audit_a_playlist_taken_over_as_a_mirror_keeps_a_later_edit_without_a_copy) {
 	World world;
 	keep_everything(world);
-	world.follower_side.playlists.push_back(own("Rock", songs({"a", "b", "c"})));
+	world.follower_side.playlists.push_back(own_list("Rock", songs({"a", "b", "c"})));
 	world.main_add("Rock", songs({"a", "b", "c"}));
 	world.connect();
 	world.settle();
@@ -189,7 +162,6 @@ struct Fuzz {
 		if (found.empty()) return;
 		const std::size_t index = found[random.below(static_cast<std::uint32_t>(found.size()))];
 		LocalList& list = world.follower_side.playlists[index];
-		const Id id = list.tag->playlist_id;
 		const std::uint32_t kind = random.below(20);
 		if (kind <= 7) {
 			Entry entry{"file://D:\\Mine\\" + std::to_string(++serial) + ".flac", 0};
@@ -205,7 +177,7 @@ struct Fuzz {
 			list.name = "Mine " + std::to_string(++serial);
 		} else if (kind == 18) {
 			const LocalList gone = list;
-			world.follower_engine.mirror_removed_by_user(*gone.tag);
+			world.follower_engine.playlists_removing({index});
 			for (const Entry& entry : gone.entries) {
 				bool elsewhere = false;
 				for (std::size_t other = 0; other < world.follower_side.playlists.size(); ++other) {
@@ -225,7 +197,8 @@ struct Fuzz {
 			world.follower_side.active_index = index;
 			return;
 		}
-		world.follower_engine.mirror_touched(id);
+		if (kind == 17) world.follower_engine.playlist_renamed(index);
+		else world.follower_engine.playlist_edited(index);
 	}
 
 	void refusals(bool on) {
@@ -289,7 +262,7 @@ struct Fuzz {
 	bool run(int rounds) {
 		world.approve_deletions = true;
 		keep_everything(world);
-		world.follower_side.playlists.push_back(own("Own A", songs({"o1", "o2", "o3"})));
+		world.follower_side.playlists.push_back(own_list("Own A", songs({"o1", "o2", "o3"})));
 		for (int i = 0; i < 6; ++i) {
 			std::vector<Entry> entries;
 			const std::uint32_t count = 4 + random.below(12);
@@ -439,7 +412,7 @@ TEST(audit_an_edit_after_a_refused_final_mark_is_copied_not_overwritten) {
 
 TEST(audit_a_takeover_counts_as_saved_only_with_the_content_the_backup_read) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", songs({"a", "b", "c"})));
+	world.follower_side.playlists.push_back(own_list("Rock", songs({"a", "b", "c"})));
 	bool once = true;
 	world.follower_side.after_entries = [&world, &once](std::size_t index) {
 		if (!once || world.follower_side.playlists.at(index).name != "Rock") return;

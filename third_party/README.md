@@ -13,5 +13,11 @@ One edit was made, and nothing else may be changed here:
 
 The files keep their original line endings (`.gitattributes` turns off line-ending conversion for this folder).
 
-Only `pfc`, `foobar2000/SDK`, `foobar2000/foobar2000_component_client` and the import libraries in `foobar2000/shared`
-are built and linked. `libPPUI`, `foobar2000/helpers` and the sample component are not used.
+Built and linked: `pfc`, `foobar2000/SDK`, `foobar2000/foobar2000_component_client`, `foobar2000/helpers`, `libPPUI` and
+the import libraries in `foobar2000/shared`. The sample component is not used.
+
+## wtl
+
+The headers of the Windows Template Library 10.0.10320 (`WTL10_10320_Release.zip` from its SourceForge project), unpacked as
+shipped. Their licence is the Microsoft Public License, `wtl/MS-PL.txt`. libPPUI needs them, and through it the Unison
+Playlist Manager and the Decisions and Restore windows. Nothing may be changed here.

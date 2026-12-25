@@ -50,8 +50,6 @@ inline Alive make_alive() {
 std::uint64_t now_ms();
 std::string describe_error(int code);
 std::string describe_address(const sockaddr_in& address);
-bool parse_address(const std::string& text, std::uint16_t default_port, sockaddr_in& address);
-bool split_host(const std::string& text, std::uint16_t default_port, std::string& host, std::uint16_t& port);
 SOCKET make_socket(int type, int protocol);
 void keep_private(SOCKET socket);
 

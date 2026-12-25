@@ -1,7 +1,9 @@
 #include "host/pch.h"
 
 #include "core/mirror.h"
+#include "host/autosave.h"
 #include "host/platform_win.h"
+#include "host/roles.h"
 #include "host/settings.h"
 #include "host/version.h"
 
@@ -33,6 +35,10 @@ constexpr GUID guid_backed_up_for = {0xfb31561f, 0xbd65, 0x44c1, {0x84, 0x8e, 0x
 constexpr GUID guid_keep_order = {0x025b2970, 0xff49, 0x450e, {0x85, 0x68, 0x38, 0x84, 0x92, 0xd7, 0x2f, 0xd1}};
 constexpr GUID guid_keep_removed = {0xfdd0e15f, 0x690f, 0x40fd, {0x9e, 0x09, 0xef, 0x6a, 0x9e, 0x92, 0xbd, 0x4b}};
 constexpr GUID guid_keep_added = {0x831067f6, 0xdce8, 0x441b, {0xbf, 0x4d, 0x8e, 0xc5, 0x7f, 0x69, 0xbd, 0x1a}};
+constexpr GUID guid_deletions_waiting = {0x2f6d0c1a, 0x7be4, 0x4a53, {0x9c, 0x0d, 0x51, 0x3e, 0xa7, 0x48, 0xd2, 0x16}};
+constexpr GUID guid_answers = {0x7a3d51c8, 0xe60f, 0x4b92, {0x93, 0x4e, 0x0d, 0xb7, 0x28, 0x6c, 0xf1, 0x5a}};
+constexpr GUID guid_last_leader = {0xb1709e35, 0x4c2f, 0x4d8b, {0x86, 0xf1, 0x0a, 0x6c, 0x93, 0x5d, 0x7e, 0x42}};
+constexpr GUID guid_tags_waiting = {0x64c8a2f7, 0x19d3, 0x4be6, {0xa5, 0x78, 0xf2, 0x3b, 0x0d, 0x8e, 0x61, 0xc9}};
 constexpr GUID guid_instance_machine = {0x5e0c7a19, 0x2b84, 0x4d6f, {0x9a, 0x31, 0xc8, 0x72, 0x0e, 0x4b, 0xd5, 0x63}};
 
 cfg_bool cfg_autosave_enabled(guid_autosave_enabled, true);
@@ -57,10 +63,24 @@ cfg_string cfg_not_wanted(guid_not_wanted, "");
 cfg_string cfg_not_wanted_leaders(guid_not_wanted_leaders, "");
 cfg_string cfg_mirrors_at_stop(guid_mirrors_at_stop, "");
 cfg_string cfg_backed_up_for(guid_backed_up_for, "");
+cfg_string cfg_deletions_waiting(guid_deletions_waiting, "");
+cfg_string cfg_answers(guid_answers, "");
+cfg_string cfg_last_leader(guid_last_leader, "");
+cfg_bool cfg_tags_waiting(guid_tags_waiting, false);
 
 advconfig_branch_factory advanced_branch(UNISON_DISPLAY_NAME, guid_advanced_branch, advconfig_branch::guid_branch_tools, 0);
 advconfig_checkbox_factory advanced_verbose_log("Write every sync and save step to the console", guid_verbose_log, guid_advanced_branch, 0, false);
-advconfig_integer_factory advanced_discovery_port("UDP port for finding the leader (the same on every PC)", guid_discovery_port, guid_advanced_branch, 1, kDefaultPort, 1, 65535);
+
+class SearchPort : public advconfig_entry_integer_impl {
+public:
+	SearchPort() : advconfig_entry_integer_impl("UDP port for finding the leader (the same on every PC)", guid_discovery_port, guid_advanced_branch, 1, kDefaultPort, 1, 65535, 0) {}
+	void set_state(const char* text, t_size length) override {
+		advconfig_entry_integer_impl::set_state(text, length);
+		fb2k::inMainThread([] { roles::settings_changed(); });
+	}
+};
+
+service_factory_single_t<SearchPort> advanced_discovery_port;
 
 std::string limited(const char* text, std::size_t limit) {
 	std::string result = text ? text : "";
@@ -86,6 +106,7 @@ std::vector<std::string_view> raw_lines(std::string_view text) {
 }
 
 constexpr std::string_view kNotWantedHexNames = "names in hex";
+constexpr std::string_view kNoContent = "--------------------------------";
 
 std::string machine_key() {
 	static const std::string key = [] {
@@ -106,26 +127,52 @@ std::string machine_key() {
 	return key;
 }
 
-bool g_keep_pending = false;
+std::string hex_name(const std::string& name) {
+	return to_hex(ByteView(reinterpret_cast<const std::uint8_t*>(name.data()), name.size()));
+}
+
+bool read_hex_name(std::string_view hex, std::string& name) {
+	std::vector<std::uint8_t> bytes(hex.size() / 2);
+	if (hex.size() % 2 != 0 || !from_hex(hex, bytes)) return false;
+	name.assign(bytes.begin(), bytes.end());
+	return true;
+}
+
+std::vector<NotWanted> read_playlists(const char* text) {
+	std::vector<NotWanted> result;
+	for (const std::string_view line : raw_lines(text)) {
+		NotWanted item;
+		if (line.size() < 65 || line[32] != ' ' || (line.size() > 65 && line[65] != ' ')) continue;
+		if (!from_hex(line.substr(0, 32), item.main_id.bytes) || !from_hex(line.substr(33, 32), item.id.bytes) || item.id.is_zero() || item.main_id.is_zero()) continue;
+		if (line.size() > 66 && !read_hex_name(line.substr(66), item.name)) continue;
+		result.push_back(std::move(item));
+	}
+	return result;
+}
+
+std::string playlists_text(const std::vector<NotWanted>& value) {
+	std::string text;
+	for (const NotWanted& item : value) {
+		text += to_hex(item.main_id.view()) + " " + to_hex(item.id.view());
+		if (!item.name.empty()) text += " " + hex_name(item.name);
+		text += "\r\n";
+	}
+	return text;
+}
+
+void store(cfg_string& setting, const std::string& value) {
+	if (value == setting.get_ptr()) return;
+	setting = value.c_str();
+	autosave::keep_settings();
+}
 
 }
 
-void keep_now() {
-	if (!core_version_info_v2::get()->test_version(2, 0, 0, 0)) return;
-	keep_now_on_every_version();
-}
-
-void keep_now_on_every_version() {
-	if (g_keep_pending) return;
-	g_keep_pending = true;
-	fb2k::inMainThread([] {
-		try {
-			g_keep_pending = false;
-			if (core_api::is_shutting_down() || core_api::is_quiet_mode_enabled()) return;
-			standard_commands::main_saveconfig();
-		} catch (...) {
-		}
-	});
+std::string trimmed(const std::string& text) {
+	const auto blank = [](char c) { return static_cast<unsigned char>(c) <= 0x20; };
+	const auto first = std::find_if_not(text.begin(), text.end(), blank);
+	const auto last = std::find_if_not(text.rbegin(), std::make_reverse_iterator(first), blank).base();
+	return std::string(first, last);
 }
 
 AutosaveSettings autosave() {
@@ -165,7 +212,7 @@ Sync sync() {
 	if (value.name.empty()) value.name = computer_name();
 	const std::uint32_t port = cfg_port.get();
 	value.port = port >= 1 && port <= 65535 ? static_cast<std::uint16_t>(port) : kDefaultPort;
-	value.key = limited(cfg_key.get_ptr(), 200);
+	value.key = trimmed(limited(cfg_key.get_ptr(), 200));
 	value.ignore_text = limited(cfg_ignore.get_ptr(), 16000);
 	return value;
 }
@@ -182,9 +229,7 @@ Follow follow() {
 	Follow value;
 	if (!from_hex(cfg_follow_id.get_ptr(), value.main_id.bytes)) value.main_id = Id();
 	value.main_name = limited(cfg_follow_name.get_ptr(), kMaxNameBytes);
-	value.address = limited(cfg_follow_address.get_ptr(), 300);
-	while (!value.address.empty() && static_cast<unsigned char>(value.address.back()) <= 0x20) value.address.pop_back();
-	while (!value.address.empty() && static_cast<unsigned char>(value.address.front()) <= 0x20) value.address.erase(0, 1);
+	value.address = trimmed(limited(cfg_follow_address.get_ptr(), 300));
 	value.deleted_mirrors_return = cfg_mirrors_return.get();
 	value.read_tags = cfg_read_tags.get();
 	value.keep_order = cfg_keep_order.get();
@@ -204,23 +249,18 @@ void set_follow(const Follow& value) {
 	cfg_keep_added = value.keep_added;
 }
 
-std::vector<NotWantedItem> not_wanted() {
-	std::vector<NotWantedItem> result;
+std::vector<NotWanted> not_wanted() {
+	std::vector<NotWanted> result;
 	const std::vector<std::string_view> lines = raw_lines(cfg_not_wanted.get_ptr());
 	const bool hex_names = !lines.empty() && lines.front() == kNotWantedHexNames;
 	for (std::size_t i = hex_names ? 1 : 0; i < lines.size(); ++i) {
 		const std::string_view line = lines[i];
-		NotWantedItem item;
+		NotWanted item;
 		if (line.size() < 32 || !from_hex(line.substr(0, 32), item.id.bytes) || item.id.is_zero()) continue;
 		if (line.size() > 33) {
 			const std::string_view rest = line.substr(33);
-			if (!hex_names) {
-				item.name = std::string(rest);
-			} else {
-				std::vector<std::uint8_t> bytes(rest.size() / 2);
-				if (rest.size() % 2 != 0 || !from_hex(rest, bytes)) continue;
-				item.name.assign(bytes.begin(), bytes.end());
-			}
+			if (!hex_names) item.name = std::string(rest);
+			else if (!read_hex_name(rest, item.name)) continue;
 		}
 		result.push_back(std::move(item));
 	}
@@ -228,51 +268,65 @@ std::vector<NotWantedItem> not_wanted() {
 		Id id;
 		Id main_id;
 		if (line.size() != 65 || line[32] != ' ' || !from_hex(line.substr(0, 32), id.bytes) || !from_hex(line.substr(33), main_id.bytes)) continue;
-		for (NotWantedItem& item : result) {
+		for (NotWanted& item : result) {
 			if (item.id == id) item.main_id = main_id;
 		}
 	}
 	return result;
 }
 
-void set_not_wanted(const std::vector<NotWantedItem>& value) {
+void set_not_wanted(const std::vector<NotWanted>& value) {
 	std::string text = std::string(kNotWantedHexNames) + "\r\n";
 	std::string leaders;
-	for (const NotWantedItem& item : value) {
-		const std::string_view name(item.name);
-		text += to_hex(item.id.view()) + " " + to_hex(ByteView(reinterpret_cast<const std::uint8_t*>(name.data()), name.size())) + "\r\n";
+	for (const NotWanted& item : value) {
+		text += to_hex(item.id.view()) + " " + hex_name(item.name) + "\r\n";
 		if (!item.main_id.is_zero()) leaders += to_hex(item.id.view()) + " " + to_hex(item.main_id.view()) + "\r\n";
 	}
-	cfg_not_wanted = text.c_str();
-	cfg_not_wanted_leaders = leaders.c_str();
+	store(cfg_not_wanted, text);
+	store(cfg_not_wanted_leaders, leaders);
 }
 
-std::vector<NotWantedItem> mirrors_at_stop() {
-	std::vector<NotWantedItem> result;
-	for (const std::string_view line : raw_lines(cfg_mirrors_at_stop.get_ptr())) {
-		NotWantedItem item;
-		if (line.size() < 65 || line[32] != ' ' || (line.size() > 65 && line[65] != ' ')) continue;
-		if (!from_hex(line.substr(0, 32), item.main_id.bytes) || !from_hex(line.substr(33, 32), item.id.bytes) || item.id.is_zero() || item.main_id.is_zero()) continue;
-		if (line.size() > 66) {
-			const std::string_view rest = line.substr(66);
-			std::vector<std::uint8_t> bytes(rest.size() / 2);
-			if (rest.size() % 2 != 0 || !from_hex(rest, bytes)) continue;
-			item.name.assign(bytes.begin(), bytes.end());
+std::vector<NotWanted> mirrors_at_stop() {
+	return read_playlists(cfg_mirrors_at_stop.get_ptr());
+}
+
+void set_mirrors_at_stop(const std::vector<NotWanted>& value) {
+	store(cfg_mirrors_at_stop, playlists_text(value));
+}
+
+std::vector<NotWanted> deletions_waiting() {
+	return read_playlists(cfg_deletions_waiting.get_ptr());
+}
+
+void set_deletions_waiting(const std::vector<NotWanted>& value) {
+	store(cfg_deletions_waiting, playlists_text(value));
+}
+
+std::vector<Answer> answers(const Id& main_id) {
+	std::vector<Answer> given;
+	const std::string leader = to_hex(main_id.view());
+	for (const std::string_view line : raw_lines(cfg_answers.get_ptr())) {
+		if (line.size() < 99 || line.substr(0, 32) != leader || line[32] != ' ' || line[65] != ' ' || line[98] != ' ') continue;
+		Answer answer;
+		if (!from_hex(line.substr(33, 32), answer.id.bytes) || answer.id.is_zero() || !read_hex_name(line.substr(99), answer.name)) continue;
+		if (line.substr(66, 32) != kNoContent) {
+			ContentHash replaces;
+			if (!from_hex(line.substr(66, 32), replaces.bytes)) continue;
+			answer.replaces = replaces;
 		}
-		result.push_back(std::move(item));
+		given.push_back(std::move(answer));
 	}
-	return result;
+	return given;
 }
 
-void set_mirrors_at_stop(const std::vector<NotWantedItem>& value) {
+void set_answers(const Id& main_id, const std::vector<Answer>& value) {
 	std::string text;
-	for (const NotWantedItem& item : value) {
-		const std::string_view name(item.name);
-		text += to_hex(item.main_id.view()) + " " + to_hex(item.id.view());
-		if (!name.empty()) text += " " + to_hex(ByteView(reinterpret_cast<const std::uint8_t*>(name.data()), name.size()));
-		text += "\r\n";
+	for (const Answer& answer : value) {
+		text += to_hex(main_id.view()) + " " + to_hex(answer.id.view()) + " ";
+		text += answer.replaces ? to_hex(answer.replaces->view()) : std::string(kNoContent);
+		text += " " + hex_name(answer.name) + "\r\n";
 	}
-	cfg_mirrors_at_stop = text.c_str();
+	store(cfg_answers, text);
 }
 
 std::string backed_up_for() {
@@ -280,35 +334,53 @@ std::string backed_up_for() {
 }
 
 void set_backed_up_for(const std::string& value) {
-	cfg_backed_up_for = limited(value.c_str(), 400).c_str();
+	store(cfg_backed_up_for, limited(value.c_str(), 400));
+}
+
+Id last_leader() {
+	Id id;
+	if (!from_hex(cfg_last_leader.get_ptr(), id.bytes)) return Id();
+	return id;
+}
+
+void set_last_leader(const Id& value) {
+	store(cfg_last_leader, value.is_zero() ? std::string() : to_hex(value.view()));
+}
+
+bool tags_waiting() {
+	return cfg_tags_waiting.get();
+}
+
+void set_tags_waiting(bool value) {
+	if (cfg_tags_waiting.get() == value) return;
+	cfg_tags_waiting = value;
+	autosave::keep_settings();
 }
 
 std::vector<std::string> ignore_names() {
 	return split_lines(cfg_ignore.get_ptr());
 }
 
+Id new_instance_id() {
+	const Id id = random_id(windows_platform());
+	cfg_instance = to_hex(id.view()).c_str();
+	cfg_instance_machine = machine_key().c_str();
+	autosave::keep_settings();
+	return id;
+}
+
 Id instance_id() {
 	Id id;
-	const std::string stored = cfg_instance.get_ptr();
-	const std::string machine = machine_key();
+	if (!from_hex(std::string(cfg_instance.get_ptr()), id.bytes) || id.is_zero()) return new_instance_id();
 	const std::string stored_machine = cfg_instance_machine.get_ptr();
-	if (from_hex(stored, id.bytes) && !id.is_zero()) {
-		if (machine.empty() || stored_machine == machine) return id;
-		if (stored_machine.empty()) {
-			cfg_instance_machine = machine.c_str();
-			keep_now();
-			return id;
-		}
-	}
-	id = random_id(windows_platform());
-	cfg_instance = to_hex(id.view()).c_str();
-	cfg_instance_machine = machine.c_str();
-	keep_now();
+	if (machine_key().empty() || stored_machine == machine_key()) return id;
+	if (!stored_machine.empty()) return new_instance_id();
+	store(cfg_instance_machine, machine_key());
 	return id;
 }
 
 std::uint16_t discovery_port() {
-	const std::uint64_t port = advanced_discovery_port.get();
+	const std::uint64_t port = advanced_discovery_port.get_static_instance().get_state_int();
 	return port >= 1 && port <= 65535 ? static_cast<std::uint16_t>(port) : kDefaultPort;
 }
 

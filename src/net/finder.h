@@ -19,6 +19,8 @@ struct FoundMain {
 	bool key_required = false;
 };
 
+std::vector<std::string> local_addresses();
+
 class Finder {
 public:
 	using Done = std::function<void(std::vector<FoundMain> found, std::string error)>;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/autosave_policy.h"
+#include "core/follower_engine.h"
 #include "core/model.h"
 
 #include <string>
@@ -33,22 +34,24 @@ struct Follow {
 	friend bool operator==(const Follow&, const Follow&) = default;
 };
 
-struct NotWantedItem {
-	Id id;
-	std::string name;
-	Id main_id;
-};
-
 inline constexpr const char* kDefaultIgnoreText = "Selection\r\nLibrary Viewer Selection";
 
 Follow follow();
 void set_follow(const Follow& value);
-std::vector<NotWantedItem> not_wanted();
-void set_not_wanted(const std::vector<NotWantedItem>& value);
-std::vector<NotWantedItem> mirrors_at_stop();
-void set_mirrors_at_stop(const std::vector<NotWantedItem>& value);
+std::vector<NotWanted> not_wanted();
+void set_not_wanted(const std::vector<NotWanted>& value);
+std::vector<NotWanted> mirrors_at_stop();
+void set_mirrors_at_stop(const std::vector<NotWanted>& value);
+std::vector<NotWanted> deletions_waiting();
+void set_deletions_waiting(const std::vector<NotWanted>& value);
+std::vector<Answer> answers(const Id& main_id);
+void set_answers(const Id& main_id, const std::vector<Answer>& value);
 std::string backed_up_for();
 void set_backed_up_for(const std::string& value);
+Id last_leader();
+void set_last_leader(const Id& value);
+bool tags_waiting();
+void set_tags_waiting(bool value);
 
 AutosaveSettings autosave();
 void set_autosave(const AutosaveSettings& value);
@@ -59,8 +62,8 @@ Sync sync_defaults();
 std::vector<std::string> ignore_names();
 
 Id instance_id();
-void keep_now();
-void keep_now_on_every_version();
+Id new_instance_id();
+std::string trimmed(const std::string& text);
 std::string computer_name();
 std::uint16_t discovery_port();
 bool verbose_log();

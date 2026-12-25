@@ -22,6 +22,7 @@
 namespace harness {
 
 std::uint64_t now();
+std::uint32_t stretched(std::uint32_t limit);
 void note(const char* format, ...);
 DWORD handle_count();
 void violation();
@@ -45,6 +46,8 @@ public:
 	bool on_main() const { return GetCurrentThreadId() == m_thread; }
 
 private:
+	bool pump_to(std::uint64_t deadline, const std::function<bool()>& done);
+
 	struct State;
 	std::shared_ptr<State> m_state;
 	DWORD m_thread;
@@ -116,8 +119,6 @@ struct Follower {
 	int established = 0;
 	unison::Id main_id;
 	std::string main_name;
-	bool key_required = false;
-	std::string address;
 	std::vector<unison::Manifest> manifests;
 	std::vector<Got> playlists;
 	std::size_t received = 0;
@@ -138,6 +139,7 @@ struct Follower {
 	const Got* find(const unison::Id& id) const;
 };
 
+void warm_up();
 sockaddr_in loopback(std::uint16_t port);
 void start_sockets();
 std::uint16_t closed_tcp_port();

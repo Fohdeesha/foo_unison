@@ -90,7 +90,7 @@ TEST(main_engine_skips_ignored_names_and_autoplaylists_and_gives_them_no_id) {
 	CHECK(!rig.side.playlists[1].id.has_value());
 	CHECK(!rig.side.playlists[3].id.has_value());
 	CHECK_EQ(rig.side.id_writes, 1);
-	CHECK(!rig.engine.read(support::id_of(1)).has_value());
+	CHECK(rig.engine.read(support::id_of(1)) == nullptr);
 }
 
 TEST(main_engine_keeps_ids_and_hashes_only_what_changed) {
@@ -149,8 +149,8 @@ TEST(main_engine_sees_renames_reorders_and_removals) {
 	rig.run();
 	manifest = rig.engine.manifest();
 	CHECK_EQ(manifest->entries.size(), std::size_t{2});
-	CHECK(!rig.engine.read(b).has_value());
-	CHECK(rig.engine.read(a).has_value());
+	CHECK(rig.engine.read(b) == nullptr);
+	CHECK(rig.engine.read(a) != nullptr);
 	CHECK_EQ(manifest->generation, std::uint64_t{3});
 }
 
@@ -195,9 +195,38 @@ TEST(main_engine_reads_a_playlist_by_id_from_its_current_place) {
 	std::swap(rig.side.playlists[0], rig.side.playlists[1]);
 	rig.side.playlists[0].entries.push_back({"file://later", 0});
 	const auto entries = rig.engine.read(b);
-	CHECK(entries.has_value() && entries->size() == 5);
+	CHECK(entries && entries->entries.size() == 5);
 	rig.side.playlists[0].name = "Selection";
-	CHECK(!rig.engine.read(b).has_value());
+	CHECK(rig.engine.read(b) == nullptr);
+}
+
+TEST(main_engine_does_not_hand_over_a_playlist_that_is_not_shared_any_more) {
+	Rig rig;
+	rig.add("Rock", 10, 1);
+	rig.run();
+	CHECK(rig.side.playlists[0].id.has_value());
+	const Id id = *rig.side.playlists[0].id;
+	CHECK(rig.engine.read(id) != nullptr);
+	rig.engine.configure({"Rock"});
+	CHECK(rig.engine.read(id) == nullptr);
+	rig.run();
+	CHECK(rig.engine.read(id) == nullptr);
+	rig.engine.configure({});
+	CHECK(rig.engine.read(id) != nullptr);
+	rig.side.playlists[0].autoplaylist = true;
+	CHECK(rig.engine.read(id) == nullptr);
+}
+
+TEST(main_engine_hands_over_nothing_for_a_playlist_it_cannot_send) {
+	Rig rig;
+	rig.add("Rock", 3, 1);
+	rig.run();
+	CHECK(rig.side.playlists[0].id.has_value());
+	const Id id = *rig.side.playlists[0].id;
+	rig.side.playlists[0].entries.push_back(Entry{std::string(kMaxPathBytes + 1, 'x'), 0});
+	CHECK(rig.engine.read(id) == nullptr);
+	rig.side.playlists[0].entries.back().path.pop_back();
+	CHECK(rig.engine.read(id) != nullptr);
 }
 
 TEST(main_engine_lists_what_it_cannot_send_as_held_and_says_so_once) {

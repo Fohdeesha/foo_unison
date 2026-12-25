@@ -18,11 +18,12 @@ inline constexpr const char* kNoAnswer = "no answer";
 struct ClientEnded {
 	CloseReason reason = CloseReason::none;
 	std::string why;
+	bool was_reached = false;
 	bool was_established = false;
 };
 
 struct ClientEvents {
-	std::function<void(Id main_id, std::string name, bool key_required, std::string address)> established;
+	std::function<void(Id main_id, std::string name)> established;
 	std::function<void(Manifest manifest)> manifest;
 	std::function<void(Id playlist, ContentHash hash, std::vector<Entry> entries)> playlist;
 	std::function<void(Id playlist)> gone;

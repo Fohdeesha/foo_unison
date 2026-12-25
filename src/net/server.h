@@ -51,9 +51,7 @@ public:
 
 	void open();
 	void offer_manifest(std::shared_ptr<const Manifest> manifest);
-	void provide(std::uint32_t peer, const Id& playlist, std::vector<Entry> entries);
-	void provide_shared(std::uint32_t peer, const Id& playlist, std::shared_ptr<const std::vector<Entry>> entries);
-	void missing(std::uint32_t peer, const Id& playlist);
+	void provide(std::uint32_t peer, const Id& playlist, std::shared_ptr<const PlaylistContent> content);
 
 private:
 	class Core;

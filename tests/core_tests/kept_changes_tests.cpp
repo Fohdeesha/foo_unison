@@ -7,58 +7,26 @@
 #include <algorithm>
 
 using namespace unison;
+using fakes::leader_sets;
 using fakes::LocalList;
+using fakes::mirror;
+using fakes::own_list;
+using fakes::song;
+using fakes::songs;
+using fakes::status_of;
 using fakes::World;
 
 namespace {
-
-Entry song(const std::string& name) {
-	return Entry{"file://D:\\Music\\Kept\\" + name + ".flac", 0};
-}
-
-std::vector<Entry> songs(std::initializer_list<const char*> names) {
-	std::vector<Entry> result;
-	for (const char* name : names) result.push_back(song(name));
-	return result;
-}
 
 void keep_everything(World& world, bool order = true, bool removed = true, bool added = true) {
 	world.settings.rules = LocalRules{order, removed, added};
 	world.reconfigure();
 }
 
-LocalList* mirror(World& world, const std::string& name) {
-	const auto* source = world.main_side.find(name);
-	if (!source || !source->id) return nullptr;
-	for (LocalList& local : world.follower_side.playlists) {
-		if (local.tag && local.tag->playlist_id == *source->id) return &local;
-	}
-	return nullptr;
-}
-
-void leader_sets(World& world, const std::string& name, std::vector<Entry> entries) {
-	world.main_side.find(name)->entries = std::move(entries);
-	world.main_changed(name);
-	world.settle();
-}
-
 void check_clean(World& world) {
 	CHECK(world.follower_side.violations.empty());
 	if (!world.follower_side.violations.empty()) CHECK_EQ(world.follower_side.violations.front(), std::string());
 	CHECK(world.follower_engine.settled());
-}
-
-MirrorStatus status_of(World& world, const std::string& name) {
-	const auto index = world.follower_side.index_of(name);
-	CHECK(index.has_value());
-	return index ? world.follower_engine.status_of(*index, world.follower_side.describe(*index)) : MirrorStatus::own;
-}
-
-LocalList own_list(const std::string& name, std::vector<Entry> entries) {
-	LocalList list;
-	list.name = name;
-	list.entries = std::move(entries);
-	return list;
 }
 
 Id id_of(World& world, const std::string& name) {
@@ -258,7 +226,7 @@ TEST(follower_with_no_record_of_a_mirror_splits_an_edit_instead_of_guessing) {
 	FollowerEngine restarted(world.platform, world.follower_side);
 	restarted.configure(world.settings, {});
 	world.follower_side.find("Rock")->entries = songs({"c", "b", "a"});
-	restarted.mirror_touched(*world.main_side.find("Rock")->id);
+	restarted.playlist_edited(*world.follower_side.index_of("Rock"));
 	restarted.edit_timer_fired();
 	for (int i = 0; i < 100 && restarted.has_work(); ++i) restarted.step();
 	CHECK_EQ(world.follower_side.copies, 1);
@@ -386,7 +354,7 @@ TEST(follower_does_not_make_exact_copies_when_their_backup_fails) {
 	world.settle();
 	CHECK(mirror(world, "Rock")->entries == songs({"c", "b"}));
 	CHECK(!mirror(world, "Rock")->tag->local.empty());
-	CHECK(std::any_of(world.log.begin(), world.log.end(), [](const std::string& line) { return line.find("not made an exact copy") != std::string::npos; }));
+	CHECK(std::any_of(world.log.begin(), world.log.end(), [](const std::string& line) { return line.find("could not be saved, so it is not changed") != std::string::npos; }));
 	check_clean(world);
 }
 

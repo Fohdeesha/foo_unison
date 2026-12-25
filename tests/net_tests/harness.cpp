@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 
 using namespace unison;
 using namespace unison::net;
@@ -36,6 +37,18 @@ void start_watchdog() {
 	(void)thread;
 }
 
+std::uint32_t slower() {
+	static const std::uint32_t times = [] {
+		char* given = nullptr;
+		std::size_t length = 0;
+		std::uint32_t read = 1;
+		if (_dupenv_s(&given, &length, "UNISON_SLOWER") == 0 && given) read = std::strtoul(given, nullptr, 10);
+		std::free(given);
+		return std::clamp(read, std::uint32_t{1}, std::uint32_t{100});
+	}();
+	return times;
+}
+
 void use_sockets() {
 	static const int started = [] {
 		WSADATA data;
@@ -60,6 +73,10 @@ bool allowed(const std::shared_ptr<bool>& retired, const MainQueue& queue) {
 
 std::uint64_t now() {
 	return GetTickCount64();
+}
+
+std::uint32_t stretched(std::uint32_t limit) {
+	return limit * slower();
 }
 
 void note(const char* format, ...) {
@@ -89,7 +106,7 @@ int violations() {
 Limit::Limit(const char* name, unsigned seconds) {
 	g_violations = 0;
 	g_name = name;
-	g_deadline = GetTickCount64() + std::uint64_t{seconds} * 1000;
+	g_deadline = GetTickCount64() + std::uint64_t{stretched(seconds)} * 1000;
 	start_watchdog();
 }
 
@@ -134,8 +151,7 @@ std::size_t MainQueue::pump() {
 	return tasks.size();
 }
 
-bool MainQueue::pump_until(const std::function<bool()>& done, std::uint64_t timeout_ms) {
-	const std::uint64_t deadline = now() + timeout_ms;
+bool MainQueue::pump_to(std::uint64_t deadline, const std::function<bool()>& done) {
 	for (;;) {
 		pump();
 		if (done()) return true;
@@ -145,8 +161,12 @@ bool MainQueue::pump_until(const std::function<bool()>& done, std::uint64_t time
 	}
 }
 
+bool MainQueue::pump_until(const std::function<bool()>& done, std::uint64_t timeout_ms) {
+	return pump_to(now() + timeout_ms * slower(), done);
+}
+
 void MainQueue::pump_for(std::uint64_t ms) {
-	pump_until([] { return false; }, ms);
+	pump_to(now() + ms, [] { return false; });
 }
 
 Bench::Bench() : reactor(queue.poster()) {
@@ -192,8 +212,8 @@ bool Station::open(std::uint64_t timeout_ms) {
 		++requests;
 		if (!answer_requests || !server) return;
 		const auto found = playlists.find(id);
-		if (found == playlists.end()) server->missing(peer, id);
-		else server->provide(peer, id, found->second.entries);
+		if (found == playlists.end()) server->provide(peer, id, nullptr);
+		else server->provide(peer, id, std::make_shared<const PlaylistContent>(PlaylistContent{content_hash(windows_platform(), found->second.entries), found->second.entries}));
 	};
 	events.peer_left = [this, gone](PeerLeft who) {
 		if (!allowed(gone, queue)) return;
@@ -249,13 +269,11 @@ std::size_t Station::followers_now() const {
 Follower::Follower(MainQueue& queue_, Reactor& reactor_, ClientConfig config) : queue(queue_), reactor(reactor_), retired(std::make_shared<bool>(false)) {
 	const auto dead = retired;
 	ClientEvents events;
-	events.established = [this, dead](Id id, std::string name, bool key, std::string where) {
+	events.established = [this, dead](Id id, std::string name) {
 		if (!allowed(dead, queue)) return;
 		++established;
 		main_id = id;
 		main_name = std::move(name);
-		key_required = key;
-		address = std::move(where);
 		order += 'E';
 		if (on_established) on_established();
 	};
@@ -346,6 +364,21 @@ const Got* Follower::find(const Id& id) const {
 	return nullptr;
 }
 
+void warm_up() {
+	Bench bench;
+	Station station(bench.queue, bench.reactor, server_config());
+	station.add("Warm", {{"file://warm", 0}});
+	station.publish();
+	CHECK(station.open());
+	Follower follower(bench.queue, bench.reactor, client_config("Warm"));
+	follower.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return !follower.manifests.empty(); }, 5000));
+	Finder finder(bench.reactor, windows_platform());
+	finder.query(station.udp_port, [](std::vector<FoundMain>, std::string) {}, 200, {"127.0.0.1"});
+	bench.queue.pump_for(400);
+	CHECK(bench.reactor.stop(stretched(3000)));
+}
+
 sockaddr_in loopback(std::uint16_t port) {
 	sockaddr_in address = {};
 	address.sin_family = AF_INET;
@@ -431,7 +464,7 @@ int raw_read(SOCKET socket, Bytes& into, int timeout_ms) {
 }
 
 bool raw_closed_within(SOCKET socket, int timeout_ms, Bytes& received) {
-	const std::uint64_t deadline = now() + static_cast<std::uint64_t>(timeout_ms);
+	const std::uint64_t deadline = now() + stretched(static_cast<std::uint32_t>(timeout_ms));
 	while (now() < deadline) {
 		const int result = raw_read(socket, received, 50);
 		if (result == 0 || result == -2) return true;
@@ -470,7 +503,7 @@ bool RawFollower::pump(int timeout_ms) {
 }
 
 bool RawFollower::establish(int timeout_ms) {
-	const std::uint64_t deadline = now() + static_cast<std::uint64_t>(timeout_ms);
+	const std::uint64_t deadline = now() + stretched(static_cast<std::uint32_t>(timeout_ms));
 	while (now() < deadline) {
 		if (session.established()) return true;
 		if (!pump(50)) return session.established();

@@ -8,6 +8,7 @@
 #include "host/runtime.h"
 #include "host/settings.h"
 #include "host/sync_status.h"
+#include "net/finder.h"
 #include "net/server.h"
 
 namespace unison::main_role {
@@ -18,8 +19,8 @@ constexpr std::uint64_t kQuietAfterEditMs = 2000;
 constexpr std::uint64_t kLongestWaitAfterEditMs = 10000;
 constexpr std::uint64_t kRetryMs = 30000;
 constexpr double kSlowStepMs = 15;
-constexpr double kSliceMs = 8;
-constexpr std::uint64_t kBreathMs = 1;
+constexpr std::size_t kNamesShown = 4;
+constexpr std::size_t kAddressesShown = 3;
 constexpr std::uint64_t kRefusalLogMs = 60000;
 constexpr std::size_t kMostRefusalsLogged = 256;
 
@@ -43,9 +44,8 @@ public:
 	std::string serving_problem() const;
 
 private:
-	void pump();
-	void on_step();
-	void run_steps();
+	bool step();
+	void after_scan();
 	void schedule_scan();
 	void open();
 	void write_log();
@@ -57,17 +57,15 @@ private:
 	MainEngine m_engine;
 	Identity m_identity;
 	std::uint16_t m_port = kDefaultPort;
-	net::Alive m_alive = net::make_alive();
+	runtime::Stepper m_stepper{runtime::Timer::main_step, [this] { return step(); }};
 	std::unique_ptr<net::Server> m_server;
 	std::unique_ptr<Watcher> m_watcher;
 	std::map<std::uint32_t, std::string> m_followers;
 	std::map<std::string, std::uint64_t> m_refusals_logged;
-	std::map<Id, std::weak_ptr<const std::vector<Entry>>> m_reads;
+	std::map<Id, std::weak_ptr<const PlaylistContent>> m_reads;
 	std::string m_error;
 	bool m_listening = false;
 	bool m_opening = false;
-	bool m_step_posted = false;
-	bool m_in_step = false;
 	bool m_scan_waiting = false;
 	std::uint64_t m_first_edit = 0;
 };
@@ -118,81 +116,52 @@ Role::Role() : m_engine(windows_platform(), m_side) {
 	events.follower_joined = [this](std::uint32_t peer, std::string name, std::string address) {
 		m_followers[peer] = log::printable(name);
 		log::line("follower \"" + name + "\" connected from " + address);
+		sync_status::changed();
 	};
 	events.playlist_wanted = [this](std::uint32_t peer, Id playlist) { on_wanted(peer, playlist); };
 	events.peer_left = [this](net::PeerLeft left) { on_left(left); };
 	m_server = std::make_unique<net::Server>(runtime::reactor(), windows_platform(), std::move(config), std::move(events));
 	m_watcher = std::make_unique<Watcher>();
-	pump();
+	m_stepper.wake();
 }
 
 Role::~Role() {
-	m_alive->store(false);
 	runtime::cancel_timer(runtime::Timer::main_scan);
 	runtime::cancel_timer(runtime::Timer::main_retry);
-	runtime::cancel_timer(runtime::Timer::main_step);
 	runtime::cancel_timer(runtime::Timer::main_rescan);
 	m_watcher.reset();
 	m_server.reset();
-}
-
-void Role::pump() {
-	if (m_step_posted) return;
-	m_step_posted = true;
-	runtime::later(m_alive, [this] { on_step(); });
 }
 
 void Role::write_log() {
 	for (const std::string& line : m_engine.take_log()) log::line(line);
 }
 
-void Role::on_step() {
-	if (m_in_step) {
-		m_step_posted = true;
-		runtime::set_timer(runtime::Timer::main_step, kBreathMs, [this] { on_step(); });
-		return;
+bool Role::step() {
+	if (!m_engine.has_work()) return false;
+	const double started = runtime::precise_ms();
+	m_engine.step();
+	const double took = runtime::precise_ms() - started;
+	if (took >= kSlowStepMs && log::detail_enabled()) log::line("a step took " + std::to_string(static_cast<int>(took)) + " ms: reading the playlists");
+	write_log();
+	if (m_engine.take_retry_wanted()) {
+		runtime::set_timer(runtime::Timer::main_rescan, kRetryMs, [this] {
+			m_engine.rescan();
+			m_stepper.wake();
+		});
 	}
-	m_step_posted = false;
-	const runtime::Busy busy(m_in_step);
-	try {
-		run_steps();
-	} catch (...) {
-		m_step_posted = true;
-		runtime::set_timer(runtime::Timer::main_step, kRetryMs, [this] { on_step(); });
-		throw;
-	}
+	if (m_engine.has_work()) return true;
+	after_scan();
+	return false;
 }
 
-void Role::run_steps() {
-	const double slice_started = runtime::precise_ms();
-	bool scanned = false;
-	while (m_engine.has_work()) {
-		const double started = runtime::precise_ms();
-		m_engine.step();
-		scanned = true;
-		const double finished = runtime::precise_ms();
-		if (finished - started >= kSlowStepMs && log::detail_enabled()) log::line("a step took " + std::to_string(static_cast<int>(finished - started)) + " ms: reading the playlists");
-		write_log();
-		if (m_engine.take_retry_wanted()) {
-			runtime::set_timer(runtime::Timer::main_rescan, kRetryMs, [this] {
-				m_engine.rescan();
-				pump();
-			});
-		}
-		if (m_engine.has_work() && finished - slice_started >= kSliceMs) {
-			m_step_posted = true;
-			runtime::set_timer(runtime::Timer::main_step, kBreathMs, [this] { on_step(); });
-			return;
-		}
-	}
+void Role::after_scan() {
 	if (m_engine.take_manifest_changed()) {
 		const auto manifest = m_engine.manifest();
 		log::detail("playlist list " + std::to_string(manifest->generation) + " holds " + std::to_string(manifest->entries.size()) + " playlists");
 		m_server->offer_manifest(manifest);
-		sync_status::changed();
-	} else if (scanned) {
-		sync_status::changed();
 	}
+	sync_status::changed();
 	if (m_engine.manifest() && !m_listening && !m_opening && m_error.empty()) open();
 }
 
@@ -206,7 +175,7 @@ void Role::schedule_scan() {
 	const std::uint64_t wait = latest > now ? (std::min)(kQuietAfterEditMs, latest - now) : 1;
 	runtime::set_timer(runtime::Timer::main_scan, wait, [this] {
 		m_scan_waiting = false;
-		pump();
+		m_stepper.wake();
 	});
 }
 
@@ -236,6 +205,7 @@ void Role::open() {
 void Role::on_listening(bool listening, const std::string& error) {
 	m_opening = false;
 	m_listening = listening;
+	sync_status::changed();
 	if (listening) {
 		m_error.clear();
 		log::line("this PC is the leader \"" + m_identity.name + "\", listening on port " + std::to_string(m_port));
@@ -250,45 +220,46 @@ void Role::on_listening(bool listening, const std::string& error) {
 }
 
 void Role::on_wanted(std::uint32_t peer, const Id& playlist) {
-	const auto cached = m_reads.find(playlist);
-	std::shared_ptr<const std::vector<Entry>> shared = cached == m_reads.end() ? nullptr : cached->second.lock();
-	if (shared) {
-		log::detail("a follower gets a playlist of " + std::to_string(shared->size()) + " tracks as it was read for another follower");
-		m_server->provide_shared(peer, playlist, std::move(shared));
-		return;
+	const auto known = m_reads.find(playlist);
+	std::shared_ptr<const PlaylistContent> content = known == m_reads.end() ? nullptr : known->second.lock();
+	if (content) {
+		log::detail("a follower gets a playlist of " + std::to_string(content->entries.size()) + " tracks as it was read for another follower");
+	} else {
+		const double started = runtime::precise_ms();
+		try {
+			content = m_engine.read(playlist);
+		} catch (const std::exception& error) {
+			log::line(std::string("a playlist could not be read for a follower: ") + error.what());
+		}
+		const double took = runtime::precise_ms() - started;
+		const std::string tracks = std::to_string(content ? content->entries.size() : 0) + " tracks for a follower";
+		if (took >= kSlowStepMs && log::detail_enabled()) log::line("a step took " + std::to_string(static_cast<int>(took)) + " ms: reading a playlist of " + tracks);
+		std::erase_if(m_reads, [](const auto& read) { return read.second.expired(); });
+		if (content) {
+			log::detail("read a playlist of " + tracks);
+			m_reads[playlist] = content;
+		}
 	}
-	std::optional<std::vector<Entry>> entries;
-	const double started = runtime::precise_ms();
-	try {
-		entries = m_engine.read(playlist);
-	} catch (const std::exception& error) {
-		log::line(std::string("a playlist could not be read for a follower: ") + error.what());
-	}
-	const double took = runtime::precise_ms() - started;
-	if (took >= kSlowStepMs && log::detail_enabled()) log::line("a step took " + std::to_string(static_cast<int>(took)) + " ms: reading a playlist of " + std::to_string(entries ? entries->size() : 0) + " tracks for a follower");
-	if (!entries) {
-		m_reads.erase(playlist);
-		m_server->missing(peer, playlist);
-		return;
-	}
-	log::detail("read a playlist of " + std::to_string(entries->size()) + " tracks for a follower");
-	shared = std::make_shared<const std::vector<Entry>>(std::move(*entries));
-	for (auto it = m_reads.begin(); it != m_reads.end();) it = it->second.expired() ? m_reads.erase(it) : std::next(it);
-	m_reads[playlist] = shared;
-	m_server->provide_shared(peer, playlist, std::move(shared));
+	m_server->provide(peer, playlist, std::move(content));
 }
 
 void Role::on_left(const net::PeerLeft& left) {
 	if (left.was_follower) {
 		m_followers.erase(left.peer);
 		log::line("follower \"" + left.name + "\" left" + (left.why.empty() ? std::string() : ": " + left.why));
+		sync_status::changed();
 		return;
 	}
-	if (left.reason != CloseReason::refused_key && left.reason != CloseReason::refused_version && left.reason != CloseReason::refused_full) {
+	std::string why;
+	switch (left.reason) {
+	case CloseReason::refused_key: why = "it does not have the network key"; break;
+	case CloseReason::refused_version: why = left.why; break;
+	case CloseReason::refused_full: why = std::to_string(kMaxFollowers) + " followers are connected already"; break;
+	case CloseReason::refused_same_identity: why = "a follower with the same identity is connected already"; break;
+	default:
 		log::detail("dropped " + left.address + (left.why.empty() ? std::string() : ": " + left.why));
 		return;
 	}
-	const std::string why = left.reason == CloseReason::refused_key ? std::string("it does not have the network key") : left.reason == CloseReason::refused_version ? left.why : std::to_string(kMaxFollowers) + " followers are connected already";
 	const std::string host = left.address.substr(0, left.address.rfind(':'));
 	const std::uint64_t now = now_ms();
 	const auto logged = m_refusals_logged.find(host);
@@ -314,16 +285,30 @@ std::string Role::serving_problem() const {
 std::string Role::status() const {
 	if (!m_error.empty()) return "Not serving followers: " + m_error + ". Trying again every 30 seconds.";
 	if (!m_listening) return "Starting: reading the playlists.";
+	const std::vector<std::string> addresses = net::local_addresses();
+	std::string where;
+	for (std::size_t i = 0; i < addresses.size() && i < kAddressesShown; ++i) where += (i == 0 ? "" : " and ") + addresses[i];
+	if (addresses.size() > kAddressesShown) where += " and more";
+	const std::string pc = settings::computer_name();
+	std::string text = "Listening on " + (where.empty() ? pc : where + " (" + pc + ")") + ", port " + std::to_string(m_port) + ".";
 	std::string names;
 	std::size_t count = 0;
 	for (const auto& follower : m_followers) {
-		if (count++ < 4) names += (names.empty() ? "" : ", ") + follower.second;
+		if (count++ < kNamesShown) names += (names.empty() ? "" : ", ") + follower.second;
 	}
-	std::string text = "Listening on port " + std::to_string(m_port) + ". Followers connected: " + std::to_string(count);
-	if (count > 0) text += " (" + names + (count > 4 ? ", ..." : "") + ")";
-	const auto manifest = m_engine.manifest();
-	if (manifest) text += ". Playlists shared: " + std::to_string(manifest->entries.size());
-	return text + ".";
+	text += " Followers connected: " + std::to_string(count);
+	if (count > 0) text += " (" + names + (count > kNamesShown ? ", ..." : "") + ")";
+	std::size_t shared = 0;
+	std::size_t held = 0;
+	if (const auto manifest = m_engine.manifest()) {
+		for (const ManifestEntry& entry : manifest->entries) {
+			if (entry.flags == 0) ++shared;
+			else if (!(entry.flags & kEntryNotShared)) ++held;
+		}
+	}
+	text += ". Playlists shared: " + std::to_string(shared) + ".";
+	if (held > 0) text += " Not sent: " + std::to_string(held) + " (the console has the reason).";
+	return text;
 }
 
 }
@@ -337,10 +322,6 @@ void start() {
 void stop() {
 	g_role.reset();
 	sync_status::changed();
-}
-
-bool running() {
-	return g_role != nullptr;
 }
 
 std::string status_text() {

@@ -8,6 +8,10 @@ namespace unison::runtime {
 namespace {
 
 constexpr std::uint32_t kStopWaitMs = 3000;
+constexpr double kSliceMs = 8;
+constexpr std::uint64_t kBreathMs = 1;
+constexpr int kFailuresBeforeWaiting = 10;
+constexpr std::uint64_t kWaitAfterFailuresMs = 30000;
 
 void report(const char* what) noexcept {
 	try {
@@ -101,6 +105,55 @@ void later(const net::Alive& alive, std::function<void()> on_main) {
 	g_reactor->to_main([alive, task = std::move(on_main)] {
 		if (alive->load()) task();
 	});
+}
+
+void in_background(std::function<void()> work) {
+	fb2k::splitTask([work = std::move(work)]() mutable {
+		work();
+		work = nullptr;
+	});
+}
+
+Stepper::~Stepper() {
+	m_alive->store(false);
+	cancel_timer(m_timer);
+}
+
+void Stepper::wake() {
+	if (m_awake) return;
+	m_awake = true;
+	later(m_alive, [this] { run(); });
+}
+
+void Stepper::wake_in(std::uint64_t delay_ms) {
+	m_awake = true;
+	set_timer(m_timer, delay_ms, [this] { run(); });
+}
+
+void Stepper::run() {
+	if (m_running) {
+		wake_in(kBreathMs);
+		return;
+	}
+	const net::Alive alive = m_alive;
+	m_awake = false;
+	m_running = true;
+	const double started = precise_ms();
+	try {
+		bool more = true;
+		while (more && precise_ms() - started < kSliceMs) {
+			more = m_step();
+			if (!alive->load()) return;
+			m_failures = 0;
+		}
+		m_running = false;
+		if (more) wake_in(kBreathMs);
+	} catch (...) {
+		if (!alive->load()) throw;
+		m_running = false;
+		wake_in(++m_failures < kFailuresBeforeWaiting ? kBreathMs : kWaitAfterFailuresMs);
+		throw;
+	}
 }
 
 }

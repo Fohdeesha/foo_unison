@@ -25,6 +25,7 @@ inline constexpr std::size_t kFreeExpansionBytes = std::size_t{16} << 20;
 inline constexpr std::size_t kMostExpansion = 1024;
 inline constexpr std::size_t kMaxFollowers = 16;
 inline constexpr std::uint8_t kEntryHeld = 1;
+inline constexpr std::uint8_t kEntryNotShared = 2;
 
 struct Id {
 	std::array<std::uint8_t, 16> bytes{};
@@ -54,6 +55,11 @@ struct Entry {
 	std::uint32_t subsong = 0;
 
 	friend bool operator==(const Entry&, const Entry&) = default;
+};
+
+struct PlaylistContent {
+	ContentHash hash;
+	std::vector<Entry> entries;
 };
 
 struct ManifestEntry {

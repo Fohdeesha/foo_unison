@@ -38,10 +38,10 @@ const char* describe(CloseReason reason) {
 	case CloseReason::none: return "closed";
 	case CloseReason::refused_version: return "the leader speaks another version of the protocol";
 	case CloseReason::refused_key: return "the leader refused the network key";
-	case CloseReason::refused_not_serving: return "the leader is not serving";
 	case CloseReason::refused_full: return "the leader has no room for another follower";
+	case CloseReason::refused_same_identity: return "another foobar2000 with the same identity is connected to the leader";
 	case CloseReason::version_mismatch: return "the other side speaks another version of the protocol";
-	case CloseReason::other_main: return "another leader answered at that address";
+	case CloseReason::other_main: return "a different leader answers at that address now; to follow it, choose it again under Leader to follow and press Apply";
 	case CloseReason::main_failed_key_check: return "the leader does not have this network key";
 	case CloseReason::protocol_error: return "the other side sent something that is not part of the protocol";
 	case CloseReason::timeout: return "the other side stopped answering";
@@ -67,18 +67,12 @@ bool OutputQueue::add(const Message& message) {
 	return encode_frame(message, m_data);
 }
 
-MainSession::MainSession(Platform& platform, Identity identity, Admission admission, std::uint64_t now_ms, const SessionTimings& timings)
-	: m_platform(platform), m_identity(std::move(identity)), m_started(now_ms), m_last_received(now_ms), m_now(now_ms), m_drain_mark(now_ms), m_timings(timings) {
-	if (admission == Admission::full) {
-		send(Refused{RefusedReason::full});
-		close(CloseReason::refused_full);
-		return;
-	}
-	if (admission == Admission::not_serving) {
-		send(Refused{RefusedReason::not_serving});
-		close(CloseReason::refused_not_serving);
-		return;
-	}
+bool OutputQueue::add(const Manifest& manifest) {
+	return encode_frame(manifest, m_data);
+}
+
+MainSession::MainSession(Platform& platform, Identity identity, Admit admit, std::uint64_t now_ms, const SessionTimings& timings)
+	: m_platform(platform), m_identity(std::move(identity)), m_admit(std::move(admit)), m_started(now_ms), m_last_received(now_ms), m_now(now_ms), m_drain_mark(now_ms), m_timings(timings) {
 	m_platform.random(m_nonce);
 	Challenge challenge;
 	challenge.main_id = m_identity.id;
@@ -129,12 +123,13 @@ void MainSession::receive(ByteView data, std::uint64_t now_ms) {
 			close(CloseReason::protocol_error, "a frame was larger than allowed");
 			return;
 		}
-		const auto message = decode_message(type, payload);
+		auto message = decode_message(type, payload);
 		if (!message) {
 			close(CloseReason::protocol_error, "message type " + std::to_string(type) + " could not be read");
 			return;
 		}
 		m_last_received = now_ms;
+		m_probed.reset();
 		handle(*message, now_ms);
 		if (m_state == State::closed) return;
 	}
@@ -185,20 +180,33 @@ void MainSession::on_hello(const Hello& hello) {
 			return;
 		}
 	}
-	if (!m_room) {
+	const Verdict verdict = m_admit ? m_admit(hello.follower_id) : Verdict::welcome;
+	if (verdict == Verdict::full) {
 		send(Refused{RefusedReason::full});
 		close(CloseReason::refused_full);
 		return;
 	}
+	if (verdict == Verdict::same_identity) {
+		send(Refused{RefusedReason::same_identity});
+		close(CloseReason::refused_same_identity);
+		return;
+	}
 	m_follower_id = hello.follower_id;
-	m_follower_name = hello.name;
 	Welcome welcome;
 	welcome.proof = main_proof(m_platform, m_identity.key, m_nonce, hello.nonce, hello.follower_id, m_identity.id);
 	welcome.name = m_identity.name;
 	send(welcome);
 	if (m_state == State::closed) return;
 	m_state = State::serving;
-	m_events.push_back(FollowerAccepted{m_follower_id, m_follower_name, (std::min)(hello.minor, kProtocolMinor)});
+	m_events.push_back(FollowerAccepted{m_follower_id, hello.name});
+}
+
+bool MainSession::probe_says_gone(std::uint64_t now_ms) {
+	m_now = now_ms;
+	if (m_probed) return elapsed(m_now, *m_probed) >= m_timings.probe_ms;
+	m_probed = m_now;
+	send(Ping{0});
+	return m_state == State::closed;
 }
 
 void MainSession::ask_for_next() {
@@ -207,13 +215,9 @@ void MainSession::ask_for_next() {
 	m_events.push_back(PlaylistWanted{m_requests.front()});
 }
 
-void MainSession::provide_playlist(const Id& id, std::vector<Entry> entries) {
-	provide_shared_playlist(id, std::make_shared<const std::vector<Entry>>(std::move(entries)));
-}
-
-void MainSession::provide_shared_playlist(const Id& id, std::shared_ptr<const std::vector<Entry>> entries) {
+void MainSession::provide_playlist(const Id& id, std::shared_ptr<const PlaylistContent> content) {
 	if (m_state != State::serving || !m_waiting_for_host || m_requests.empty() || m_requests.front() != id) return;
-	if (!entries || !can_send(*entries)) {
+	if (!content) {
 		playlist_missing(id);
 		return;
 	}
@@ -221,8 +225,7 @@ void MainSession::provide_shared_playlist(const Id& id, std::shared_ptr<const st
 	m_requests.pop_front();
 	Transfer transfer;
 	transfer.id = id;
-	transfer.hash = content_hash(m_platform, *entries);
-	transfer.entries = std::move(entries);
+	transfer.content = std::move(content);
 	m_transfer = std::move(transfer);
 }
 
@@ -253,8 +256,8 @@ void MainSession::fill_output() {
 		Transfer& transfer = *m_transfer;
 		PlaylistPart part;
 		part.id = transfer.id;
-		part.hash = transfer.hash;
-		const std::vector<Entry>& entries = *transfer.entries;
+		part.hash = transfer.content->hash;
+		const std::vector<Entry>& entries = transfer.content->entries;
 		part.total_entries = static_cast<std::uint32_t>(entries.size());
 		part.part_index = transfer.part_index++;
 		const std::size_t room = kMaxPartBytes - (3 * kMaxVarintBytes + kMaxPathBytes);
@@ -347,7 +350,7 @@ void FollowerSession::receive(ByteView data, std::uint64_t now_ms) {
 			close(CloseReason::protocol_error, "a frame was larger than allowed");
 			return;
 		}
-		const auto message = decode_message(type, payload);
+		auto message = decode_message(type, payload);
 		if (!message) {
 			close(CloseReason::protocol_error, "message type " + std::to_string(type) + " could not be read");
 			return;
@@ -358,7 +361,7 @@ void FollowerSession::receive(ByteView data, std::uint64_t now_ms) {
 	}
 }
 
-void FollowerSession::handle(const Message& message, std::uint64_t now_ms) {
+void FollowerSession::handle(Message& message, std::uint64_t now_ms) {
 	if (const Refused* refused = std::get_if<Refused>(&message)) {
 		if (m_state == State::established) {
 			close(CloseReason::protocol_error, "a refusal arrived after the greeting");
@@ -367,8 +370,8 @@ void FollowerSession::handle(const Message& message, std::uint64_t now_ms) {
 		switch (refused->reason) {
 		case RefusedReason::version: close(CloseReason::refused_version); break;
 		case RefusedReason::key: close(CloseReason::refused_key); break;
-		case RefusedReason::not_serving: close(CloseReason::refused_not_serving); break;
 		case RefusedReason::full: close(CloseReason::refused_full); break;
+		case RefusedReason::same_identity: close(CloseReason::refused_same_identity); break;
 		}
 		return;
 	}
@@ -387,12 +390,12 @@ void FollowerSession::handle(const Message& message, std::uint64_t now_ms) {
 		return;
 	}
 	std::visit(Overloaded{
-		[this](const Manifest& manifest) {
+		[this](Manifest& manifest) {
 			if (has_duplicate_ids(manifest)) {
 				close(CloseReason::protocol_error, "the playlist list names one playlist twice");
 				return;
 			}
-			m_events.push_back(ManifestReceived{manifest});
+			m_events.push_back(ManifestReceived{std::move(manifest)});
 		},
 		[this, now_ms](const PlaylistPart& part) { on_part(part, now_ms); },
 		[this](const Gone& gone) {
@@ -410,8 +413,6 @@ void FollowerSession::handle(const Message& message, std::uint64_t now_ms) {
 }
 
 void FollowerSession::on_challenge(const Challenge& challenge, std::uint64_t) {
-	m_main_major = challenge.major;
-	m_main_minor = challenge.minor;
 	if (challenge.major != kProtocolMajor) {
 		close(CloseReason::version_mismatch, "the leader speaks " + version_text(challenge.major, challenge.minor) + ", this PC " + version_text(kProtocolMajor, kProtocolMinor));
 		return;
@@ -421,13 +422,12 @@ void FollowerSession::on_challenge(const Challenge& challenge, std::uint64_t) {
 		return;
 	}
 	if (m_expected_main && *m_expected_main != challenge.main_id) {
-		close(CloseReason::other_main, to_hex(challenge.main_id.view()));
+		close(CloseReason::other_main);
 		return;
 	}
 	m_main_id = challenge.main_id;
 	m_main_nonce = challenge.nonce;
-	m_key_required = (challenge.flags & kFlagKeyRequired) != 0;
-	if (!m_identity.key.empty() && !m_key_required) {
+	if (!m_identity.key.empty() && (challenge.flags & kFlagKeyRequired) == 0) {
 		close(CloseReason::main_failed_key_check);
 		return;
 	}
@@ -450,7 +450,7 @@ void FollowerSession::on_welcome(const Welcome& welcome) {
 		}
 	}
 	m_state = State::established;
-	m_events.push_back(Established{m_main_id, welcome.name, (std::min)(m_main_minor, kProtocolMinor), m_key_required});
+	m_events.push_back(Established{m_main_id, welcome.name});
 }
 
 bool FollowerSession::request(const Id& id, std::uint64_t now_ms) {

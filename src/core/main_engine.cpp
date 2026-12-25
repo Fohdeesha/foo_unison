@@ -35,8 +35,8 @@ void MainEngine::note(std::string text) {
 	if (m_log.size() < 200) m_log.push_back(std::move(text));
 }
 
-bool MainEngine::synced(const MainPlaylist& playlist) const {
-	return !playlist.autoplaylist && !playlist.from_follower && !m_ignore.contains(m_platform, playlist.name);
+bool MainEngine::shared(const MainPlaylist& playlist) const {
+	return !playlist.autoplaylist && !m_ignore.contains(m_platform, playlist.name);
 }
 
 void MainEngine::scan() {
@@ -54,7 +54,7 @@ void MainEngine::scan() {
 	for (std::size_t index = 0; index < count; ++index) {
 		playlists.push_back(m_host.describe(index));
 		const MainPlaylist& playlist = playlists.back();
-		if (!synced(playlist) || !playlist.id || playlist.id->is_zero()) continue;
+		if (!shared(playlist) || !playlist.id || playlist.id->is_zero()) continue;
 		const auto owner = owners.find(*playlist.id);
 		if (owner == owners.end()) owners.emplace(*playlist.id, index);
 		else if (preference(*playlist.id, index) > preference(*playlist.id, owner->second)) owner->second = index;
@@ -62,7 +62,7 @@ void MainEngine::scan() {
 	std::vector<Id> seen;
 	for (std::size_t index = 0; index < count; ++index) {
 		const MainPlaylist& playlist = playlists[index];
-		if (!synced(playlist)) continue;
+		if (!shared(playlist)) continue;
 		const bool owned = playlist.id && !playlist.id->is_zero() && owners.at(*playlist.id) == index;
 		const bool bad_name = name_unsendable(playlist.name);
 		if (bad_name) {
@@ -81,7 +81,13 @@ void MainEngine::scan() {
 			}
 		}
 		seen.push_back(id);
-		m_listed.push_back(Listed{id, bad_name ? name_within_limit(playlist.name) : playlist.name, index, bad_name});
+		m_listed.push_back(Listed{id, bad_name ? name_within_limit(playlist.name) : playlist.name, index, bad_name ? kEntryHeld : std::uint8_t{0}});
+	}
+	for (std::size_t index = 0; index < count; ++index) {
+		const MainPlaylist& playlist = playlists[index];
+		if (shared(playlist) || !playlist.id || playlist.id->is_zero() || std::find(seen.begin(), seen.end(), *playlist.id) != seen.end()) continue;
+		seen.push_back(*playlist.id);
+		m_listed.push_back(Listed{*playlist.id, std::string(), index, static_cast<std::uint8_t>(kEntryHeld | kEntryNotShared)});
 	}
 	for (auto cached = m_cache.begin(); cached != m_cache.end();) {
 		if (std::find(seen.begin(), seen.end(), cached->first) == seen.end()) cached = m_cache.erase(cached);
@@ -92,12 +98,12 @@ void MainEngine::scan() {
 }
 
 void MainEngine::hash_one() {
-	while (m_cursor < m_listed.size() && m_cache.count(m_listed[m_cursor].id) > 0) ++m_cursor;
+	while (m_cursor < m_listed.size() && (m_listed[m_cursor].flags != 0 || m_cache.count(m_listed[m_cursor].id) > 0)) ++m_cursor;
 	if (m_cursor == m_listed.size()) {
 		m_phase = Phase::build;
 		return;
 	}
-	const Listed& listed = m_listed[m_cursor];
+	Listed& listed = m_listed[m_cursor];
 	if (listed.index >= m_host.count() || m_host.describe(listed.index).id != std::optional<Id>(listed.id)) {
 		m_phase = Phase::idle;
 		if (++m_lost_ids < kLostIdsBeforeWaiting) {
@@ -109,7 +115,16 @@ void MainEngine::hash_one() {
 		m_retry_wanted = true;
 		return;
 	}
-	std::vector<Entry> entries = m_host.entries(listed.index);
+	std::vector<Entry> entries;
+	try {
+		entries = m_host.entries(listed.index);
+	} catch (...) {
+		note("\"" + listed.name + "\" could not be read, so followers keep their copy as it is; it is tried again every 30 seconds");
+		listed.flags = kEntryHeld;
+		m_retry_wanted = true;
+		++m_cursor;
+		return;
+	}
 	store_as_saved(entries);
 	Cached cached;
 	cached.sendable = can_send(entries);
@@ -128,19 +143,30 @@ void MainEngine::build() {
 	m_lost_ids = 0;
 	auto next = std::make_shared<Manifest>();
 	for (const Listed& listed : m_listed) {
-		const auto cached = m_cache.find(listed.id);
-		if (cached == m_cache.end()) continue;
-		if (listed.held || !cached->second.sendable) next->entries.push_back(ManifestEntry{listed.id, ContentHash(), 0, Id(), listed.name, kEntryHeld});
-		else next->entries.push_back(ManifestEntry{listed.id, cached->second.hash, cached->second.entries, Id(), listed.name});
+		ManifestEntry entry;
+		entry.id = listed.id;
+		entry.name = listed.name;
+		entry.flags = listed.flags;
+		if (entry.flags == 0) {
+			const auto cached = m_cache.find(listed.id);
+			if (cached == m_cache.end()) continue;
+			if (cached->second.sendable) {
+				entry.hash = cached->second.hash;
+				entry.entry_count = cached->second.entries;
+			} else {
+				entry.flags = kEntryHeld;
+			}
+		}
+		next->entries.push_back(std::move(entry));
 	}
-	if (m_manifest && m_manifest->entries == next->entries) return;
+	if (m_manifest && m_manifest->entries == next->entries && !m_send_again) return;
 	next->generation = m_manifest ? m_manifest->generation + 1 : 1;
-	Bytes scratch;
-	if (!encode_frame(*next, scratch)) {
+	if (!fits_in_a_frame(*next)) {
 		note("there are too many playlists to list in one message; the list was not updated");
 		return;
 	}
 	m_manifest = std::move(next);
+	m_send_again = false;
 	m_changed = true;
 }
 
@@ -173,22 +199,37 @@ bool MainEngine::take_manifest_changed() {
 	return changed;
 }
 
-std::optional<std::vector<Entry>> MainEngine::read(const Id& id) {
+std::optional<std::size_t> MainEngine::row_of(const Id& id) {
 	const std::size_t count = m_host.count();
-	for (std::size_t index = 0; index < count; ++index) {
+	const auto holds = [this, &id](std::size_t index) {
 		const MainPlaylist playlist = m_host.describe(index);
-		if (playlist.id != std::optional<Id>(id)) continue;
-		if (!synced(playlist)) return std::nullopt;
-		std::vector<Entry> entries = m_host.entries(index);
-		store_as_saved(entries);
-		return entries;
+		return playlist.id == std::optional<Id>(id) && shared(playlist);
+	};
+	const auto listed = std::find_if(m_listed.begin(), m_listed.end(), [&id](const Listed& item) { return item.id == id; });
+	if (listed != m_listed.end() && listed->index < count && holds(listed->index)) return listed->index;
+	for (std::size_t index = 0; index < count; ++index) {
+		if (holds(index)) return index;
 	}
 	return std::nullopt;
 }
 
+std::shared_ptr<const PlaylistContent> MainEngine::read(const Id& id) {
+	const auto index = row_of(id);
+	if (!index) return nullptr;
+	auto content = std::make_shared<PlaylistContent>();
+	content->entries = m_host.entries(*index);
+	store_as_saved(content->entries);
+	if (!can_send(content->entries)) return nullptr;
+	content->hash = content_hash(m_platform, content->entries);
+	if (m_manifest) {
+		const auto listed = std::find_if(m_manifest->entries.begin(), m_manifest->entries.end(), [&id](const ManifestEntry& entry) { return entry.id == id; });
+		if (listed != m_manifest->entries.end() && listed->hash != content->hash) m_send_again = true;
+	}
+	return content;
+}
+
 ShareStatus MainEngine::status_of(const MainPlaylist& playlist) const {
 	if (playlist.autoplaylist) return ShareStatus::autoplaylist;
-	if (playlist.from_follower) return ShareStatus::from_follower;
 	if (m_ignore.contains(m_platform, playlist.name)) return ShareStatus::never_sync;
 	if (name_unsendable(playlist.name)) return ShareStatus::name_too_long;
 	if (playlist.id) {

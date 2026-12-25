@@ -17,11 +17,10 @@ inline constexpr int kLostIdsBeforeWaiting = 3;
 struct MainPlaylist {
 	std::string name;
 	bool autoplaylist = false;
-	bool from_follower = false;
 	std::optional<Id> id;
 };
 
-enum class ShareStatus { shared, autoplaylist, from_follower, never_sync, name_too_long, cannot_send };
+enum class ShareStatus { shared, autoplaylist, never_sync, name_too_long, cannot_send };
 
 class MainHost {
 public:
@@ -46,7 +45,7 @@ public:
 	std::shared_ptr<const Manifest> manifest() const { return m_manifest; }
 	bool take_manifest_changed();
 	bool take_retry_wanted();
-	std::optional<std::vector<Entry>> read(const Id& id);
+	std::shared_ptr<const PlaylistContent> read(const Id& id);
 	ShareStatus status_of(const MainPlaylist& playlist) const;
 	std::vector<std::string> take_log();
 
@@ -57,7 +56,7 @@ private:
 		Id id;
 		std::string name;
 		std::size_t index = 0;
-		bool held = false;
+		std::uint8_t flags = 0;
 	};
 
 	struct Cached {
@@ -66,7 +65,8 @@ private:
 		bool sendable = true;
 	};
 
-	bool synced(const MainPlaylist& playlist) const;
+	bool shared(const MainPlaylist& playlist) const;
+	std::optional<std::size_t> row_of(const Id& id);
 	void scan();
 	void hash_one();
 	void build();
@@ -82,6 +82,7 @@ private:
 	std::map<Id, Cached> m_cache;
 	std::shared_ptr<const Manifest> m_manifest;
 	bool m_changed = false;
+	bool m_send_again = false;
 	bool m_retry_wanted = false;
 	int m_lost_ids = 0;
 	std::vector<std::string> m_log;

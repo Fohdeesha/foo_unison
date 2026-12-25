@@ -76,8 +76,8 @@ struct Pair {
 	Bytes seen_by_follower;
 	Bytes seen_by_main;
 
-	Pair(Identity main_id = main_identity(), Identity follower_id = follower_identity(), std::optional<Id> expected = std::nullopt, MainSession::Admission admission = MainSession::Admission::welcome)
-		: main(platform, std::move(main_id), admission, now), follower(platform, std::move(follower_id), expected, now) {}
+	Pair(Identity main_id = main_identity(), Identity follower_id = follower_identity(), std::optional<Id> expected = std::nullopt, MainSession::Verdict verdict = MainSession::Verdict::welcome)
+		: main(platform, std::move(main_id), [verdict](const Id&) { return verdict; }, now), follower(platform, std::move(follower_id), expected, now) {}
 
 	bool step() {
 		bool moved = false;
@@ -113,7 +113,7 @@ struct Pair {
 				if (answer_requests) {
 					const auto found = playlists.find(wanted->id);
 					if (found == playlists.end()) main.playlist_missing(wanted->id);
-					else main.provide_playlist(wanted->id, found->second);
+					else main.provide_playlist(wanted->id, support::content_of(found->second));
 				}
 			} else if (std::holds_alternative<FollowerAccepted>(event)) {
 				if (manifest) main.offer_manifest(manifest);
@@ -199,7 +199,6 @@ TEST(session_greeting_without_keys) {
 	if (!established || !accepted) return;
 	CHECK(established->main_id == support::id_of(0xA1));
 	CHECK_EQ(established->main_name, std::string("Leader"));
-	CHECK(!established->key_required);
 	CHECK(accepted->follower_id == support::id_of(0xF1));
 	CHECK_EQ(accepted->name, std::string("Follower PC"));
 	CHECK(pair.main.accepted() && pair.follower.established());
@@ -272,17 +271,17 @@ TEST(session_an_unknown_playlist_is_reported_gone) {
 	CHECK(pair.follower.established());
 }
 
-TEST(session_a_playlist_that_cannot_be_sent_is_reported_gone) {
-	for (const std::string& bad : {std::string(), std::string("a\0b", 3), std::string(kMaxPathBytes + 1, 'x')}) {
-		Pair pair;
-		pair.playlists[support::id_of(7)] = {{"file://ok", 0}, {bad, 0}};
-		pair.pump();
-		CHECK(pair.follower.request(support::id_of(7), pair.now));
-		pair.pump();
-		CHECK(find_event<PlaylistGone>(pair.follower_events) != nullptr);
-		CHECK(find_event<PlaylistReceived>(pair.follower_events) == nullptr);
-		CHECK(pair.follower.established() && pair.main.accepted());
-	}
+TEST(session_a_playlist_without_content_is_reported_gone) {
+	Pair pair;
+	pair.answer_requests = false;
+	pair.pump();
+	CHECK(pair.follower.request(support::id_of(7), pair.now));
+	pair.pump();
+	pair.main.provide_playlist(support::id_of(7), nullptr);
+	pair.pump();
+	CHECK(find_event<PlaylistGone>(pair.follower_events) != nullptr);
+	CHECK(find_event<PlaylistReceived>(pair.follower_events) == nullptr);
+	CHECK(pair.follower.established() && pair.main.accepted());
 }
 
 TEST(session_requests_are_served_one_after_another) {
@@ -308,7 +307,7 @@ TEST(session_key_on_both_sides) {
 	Pair pair(main_identity("shared key"), follower_identity("shared key"));
 	pair.pump();
 	const auto* established = find_event<Established>(pair.follower_events);
-	CHECK(established != nullptr && established->key_required);
+	CHECK(established != nullptr);
 	CHECK(pair.main.accepted());
 }
 
@@ -382,7 +381,7 @@ TEST(session_a_replayed_greeting_is_refused) {
 	Pair first(main_identity("k"), follower_identity("k"));
 	first.pump();
 	CHECK(first.main.accepted());
-	MainSession main(windows_platform(), main_identity("k"), MainSession::Admission::welcome, 0);
+	MainSession main(windows_platform(), main_identity("k"), {}, 0);
 	main.consumed(main.output().size());
 	main.receive(first.seen_by_main, 0);
 	const auto events = main.take_events();
@@ -391,7 +390,7 @@ TEST(session_a_replayed_greeting_is_refused) {
 }
 
 TEST(session_another_major_version_is_refused_by_the_main) {
-	MainSession main(windows_platform(), main_identity(), MainSession::Admission::welcome, 0);
+	MainSession main(windows_platform(), main_identity(), {}, 0);
 	main.consumed(main.output().size());
 	Hello hello;
 	hello.major = 2;
@@ -419,11 +418,10 @@ TEST(session_another_major_version_is_noticed_by_the_follower) {
 	CHECK(closed != nullptr && closed->reason == CloseReason::version_mismatch);
 	if (closed) CHECK(closed->detail.find("3.1") != std::string::npos && closed->detail.find("1.0") != std::string::npos);
 	CHECK(!follower.has_output());
-	CHECK_EQ(follower.main_major(), 3);
 }
 
-TEST(session_a_newer_minor_version_is_accepted_at_the_lower_one) {
-	MainSession main(windows_platform(), main_identity(), MainSession::Admission::welcome, 0);
+TEST(session_a_newer_minor_version_is_accepted) {
+	MainSession main(windows_platform(), main_identity(), {}, 0);
 	main.consumed(main.output().size());
 	Hello hello;
 	hello.minor = 9;
@@ -431,7 +429,7 @@ TEST(session_a_newer_minor_version_is_accepted_at_the_lower_one) {
 	main.receive(frame(hello), 0);
 	const auto events = main.take_events();
 	const auto* accepted = find_event<FollowerAccepted>(events);
-	CHECK(accepted != nullptr && accepted->minor == kProtocolMinor);
+	CHECK(accepted != nullptr && accepted->follower_id == support::id_of(3));
 }
 
 TEST(session_follower_only_accepts_the_main_it_follows) {
@@ -444,18 +442,40 @@ TEST(session_follower_only_accepts_the_main_it_follows) {
 	CHECK(find_event<Established>(right.follower_events) != nullptr);
 }
 
-TEST(session_a_full_or_closed_main_says_so) {
-	Pair full(main_identity(), follower_identity(), std::nullopt, MainSession::Admission::full);
+TEST(session_a_leader_decides_when_it_knows_who_asks) {
+	Pair full(main_identity(), follower_identity(), std::nullopt, MainSession::Verdict::full);
 	full.pump();
 	CHECK(full.follower_close() == CloseReason::refused_full);
 	CHECK(full.main.closed());
-	Pair off(main_identity(), follower_identity(), std::nullopt, MainSession::Admission::not_serving);
-	off.pump();
-	CHECK(off.follower_close() == CloseReason::refused_not_serving);
+	Pair twin(main_identity(), follower_identity(), std::nullopt, MainSession::Verdict::same_identity);
+	twin.pump();
+	CHECK(twin.follower_close() == CloseReason::refused_same_identity);
+	CHECK(twin.main.closed());
+	Id asked;
+	MainSession main(windows_platform(), main_identity(), [&asked](const Id& id) { asked = id; return MainSession::Verdict::welcome; }, 0);
+	greet_main(main, 0);
+	CHECK(main.accepted());
+	CHECK(asked == main.follower_id());
+	Pair wrong_key(main_identity("one"), follower_identity("two"), std::nullopt, MainSession::Verdict::full);
+	wrong_key.pump();
+	CHECK(wrong_key.follower_close() == CloseReason::refused_key);
+}
+
+TEST(session_a_probe_tells_a_living_follower_from_a_dead_one) {
+	Pair pair;
+	pair.pump();
+	CHECK(!pair.main.probe_says_gone(pair.now));
+	pair.pump();
+	pair.now += kProbeAnswerMs + 1;
+	CHECK(!pair.main.probe_says_gone(pair.now));
+	pair.follower_reachable = false;
+	pair.pump();
+	CHECK(!pair.main.probe_says_gone(pair.now + kProbeAnswerMs - 1));
+	CHECK(pair.main.probe_says_gone(pair.now + kProbeAnswerMs));
 }
 
 TEST(session_a_silent_client_is_dropped_after_ten_seconds) {
-	MainSession main(windows_platform(), main_identity(), MainSession::Admission::welcome, 1000);
+	MainSession main(windows_platform(), main_identity(), {}, 1000);
 	CHECK_EQ(*main.next_deadline(), std::uint64_t{1000} + kHandshakeTimeoutMs);
 	main.tick(1000 + kHandshakeTimeoutMs - 1);
 	CHECK(!main.closed());
@@ -807,7 +827,7 @@ TEST(session_follower_refuses_other_surprises_from_a_main) {
 
 TEST(session_main_refuses_surprises_from_a_follower) {
 	const auto closes_on = [](const Message& message, bool greeted) {
-		MainSession main(windows_platform(), main_identity(), MainSession::Admission::welcome, 0);
+		MainSession main(windows_platform(), main_identity(), {}, 0);
 		if (greeted) greet_main(main, 0);
 		main.receive(frame(message), 0);
 		const auto events = main.take_events();
@@ -834,7 +854,7 @@ TEST(session_main_refuses_surprises_from_a_follower) {
 }
 
 TEST(session_main_limits_queued_requests) {
-	MainSession main(windows_platform(), main_identity(), MainSession::Admission::welcome, 0);
+	MainSession main(windows_platform(), main_identity(), {}, 0);
 	greet_main(main, 0);
 	for (std::size_t i = 0; i < kMaxQueuedRequests; ++i) main.receive(frame(Get{support::id_of(static_cast<std::uint8_t>(i + 1))}), 0);
 	CHECK(!main.closed());
@@ -845,7 +865,7 @@ TEST(session_main_limits_queued_requests) {
 }
 
 TEST(session_main_drops_a_follower_that_asks_and_never_reads) {
-	MainSession main(windows_platform(), main_identity(), MainSession::Admission::welcome, 0);
+	MainSession main(windows_platform(), main_identity(), {}, 0);
 	greet_main(main, 0);
 	Bytes pings;
 	for (int i = 0; i < 1000; ++i) encode_frame(Ping{static_cast<std::uint64_t>(i)}, pings);
@@ -858,15 +878,15 @@ TEST(session_main_drops_a_follower_that_asks_and_never_reads) {
 }
 
 TEST(session_answers_from_the_host_that_nobody_asked_for_are_ignored) {
-	MainSession main(windows_platform(), main_identity(), MainSession::Admission::welcome, 0);
+	MainSession main(windows_platform(), main_identity(), {}, 0);
 	greet_main(main, 0);
-	main.provide_playlist(support::id_of(1), {{"file://a", 0}});
+	main.provide_playlist(support::id_of(1), support::content_of({{"file://a", 0}}));
 	main.playlist_missing(support::id_of(1));
 	CHECK(!main.has_output());
 	main.receive(frame(Get{support::id_of(1)}), 0);
-	main.provide_playlist(support::id_of(2), {{"file://a", 0}});
+	main.provide_playlist(support::id_of(2), support::content_of({{"file://a", 0}}));
 	CHECK(!main.has_output());
-	main.provide_playlist(support::id_of(1), {{"file://a", 0}});
+	main.provide_playlist(support::id_of(1), support::content_of({{"file://a", 0}}));
 	CHECK(main.has_output());
 	CHECK(!main.closed());
 }
@@ -891,7 +911,7 @@ TEST(session_nothing_happens_after_a_session_closed) {
 TEST(session_random_bytes_never_break_either_side) {
 	support::Random random(404);
 	for (int round = 0; round < 4000; ++round) {
-		MainSession main(windows_platform(), main_identity(), MainSession::Admission::welcome, 0);
+		MainSession main(windows_platform(), main_identity(), {}, 0);
 		FollowerSession follower(windows_platform(), follower_identity(), std::nullopt, 0);
 		if (random.below(2) == 0) greet_main(main, 0);
 		if (random.below(2) == 0) greeting_for_follower(follower, 0);
@@ -964,7 +984,7 @@ TEST(session_main_gives_up_on_a_follower_that_stops_reading) {
 TEST(session_short_timings_can_be_given) {
 	SessionTimings timings;
 	timings.handshake_ms = 300;
-	MainSession main(windows_platform(), main_identity(), MainSession::Admission::welcome, 1000, timings);
+	MainSession main(windows_platform(), main_identity(), {}, 1000, timings);
 	main.tick(1299);
 	CHECK(!main.closed());
 	main.tick(1300);
@@ -981,13 +1001,4 @@ TEST(session_a_clock_that_steps_back_closes_nothing) {
 	pair.main.tick(pair.now - 4000);
 	pair.follower.tick(pair.now - 4000);
 	CHECK(pair.main.accepted() && pair.follower.established());
-}
-
-TEST(session_a_main_that_filled_up_after_the_connection_opened_refuses_at_the_greeting) {
-	Pair pair;
-	pair.main.set_room(false);
-	pair.pump();
-	CHECK(pair.follower_close() == CloseReason::refused_full);
-	CHECK(pair.main.closed());
-	CHECK(!pair.main.accepted());
 }

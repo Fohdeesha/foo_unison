@@ -12,15 +12,16 @@ using harness::Follower;
 using harness::Got;
 using harness::RawFollower;
 using harness::Station;
+using harness::stretched;
 
 namespace {
 
 SessionTimings quick_timings() {
 	SessionTimings timings;
-	timings.handshake_ms = 600;
-	timings.ping_after_ms = 150;
-	timings.silence_ms = 1500;
-	timings.stall_ms = 700;
+	timings.handshake_ms = stretched(600);
+	timings.ping_after_ms = stretched(150);
+	timings.silence_ms = stretched(1500);
+	timings.stall_ms = stretched(700);
 	return timings;
 }
 
@@ -84,8 +85,6 @@ TEST(net_follower_connects_and_is_given_the_playlist_list) {
 	CHECK_EQ(follower.established, 1);
 	CHECK(follower.main_id == station.config.identity.id);
 	CHECK(follower.main_name == "Main under test");
-	CHECK(!follower.key_required);
-	CHECK(follower.address == "127.0.0.1:" + std::to_string(station.tcp_port));
 	CHECK(follower.order == "cEM");
 	if (!follower.manifests.empty()) CHECK(follower.manifests[0] == *station.current);
 	CHECK(bench.queue.pump_until([&] { return station.joined.size() == 1; }, 3000));
@@ -168,7 +167,6 @@ TEST(net_network_key_must_match_on_both_sides) {
 	wrong.connect(locked.tcp_port);
 	none.connect(locked.tcp_port);
 	CHECK(bench.queue.pump_until([&] { return right.established == 1 && !wrong.ended.empty() && !none.ended.empty(); }, 5000));
-	CHECK(right.key_required);
 	CHECK_EQ(wrong.established, 0);
 	CHECK_EQ(none.established, 0);
 	if (!wrong.ended.empty()) {
@@ -342,7 +340,7 @@ TEST(net_followers_that_only_listen_stay_connected_by_their_own_pings) {
 		followers.back()->connect(station.tcp_port);
 	}
 	CHECK(bench.queue.pump_until([&] { return station.joined.size() == 6; }, 5000));
-	bench.queue.pump_for(4500);
+	bench.queue.pump_for(stretched(4500));
 	CHECK(station.left.empty());
 	for (const auto& follower : followers) {
 		CHECK(follower->ended.empty());
@@ -371,12 +369,12 @@ TEST(net_follower_is_told_when_the_main_stops_in_the_middle_of_a_transfer) {
 	const HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	CHECK(gate != nullptr);
 	follower.client->request(big);
-	remote.reactor.run([gate] { WaitForSingleObject(gate, 20000); });
+	remote.reactor.run([gate] { WaitForSingleObject(gate, stretched(20000)); });
 	CHECK(pump_both([&] { return station.requests == 1; }, 5000));
 	bench.queue.pump_for(300);
 	const std::uint64_t took = time_of([&] { station.close(); });
 	if (gate) SetEvent(gate);
-	CHECK(took < 2500);
+	CHECK(took < stretched(2500));
 	CHECK(pump_both([&] { return !follower.ended.empty() || !follower.playlists.empty(); }, 20000));
 	CHECK(follower.playlists.empty());
 	CHECK_EQ(follower.received, std::size_t{0});
@@ -481,7 +479,7 @@ TEST(net_follower_notices_a_leader_that_closes_with_much_left_unread) {
 			fd_set waiting;
 			FD_ZERO(&waiting);
 			FD_SET(listener, &waiting);
-			timeval patience = {5, 0};
+			timeval patience = {static_cast<long>(stretched(5)), 0};
 			CHECK(select(0, &waiting, nullptr, nullptr, &patience) == 1);
 			const SOCKET peer = accept(listener, nullptr, nullptr);
 			CHECK(peer != INVALID_SOCKET);
@@ -489,8 +487,8 @@ TEST(net_follower_notices_a_leader_that_closes_with_much_left_unread) {
 				closesocket(listener);
 				return;
 			}
-			MainSession leader(windows_platform(), Identity{random_id(windows_platform()), "Raw leader", ""}, MainSession::Admission::welcome, harness::now());
-			const std::uint64_t deadline = harness::now() + 5000;
+			MainSession leader(windows_platform(), Identity{random_id(windows_platform()), "Raw leader", ""}, MainSession::Admit(), harness::now());
+			const std::uint64_t deadline = harness::now() + stretched(5000);
 			while (harness::now() < deadline && follower.established == 0) {
 				const ByteView out = leader.output();
 				if (!out.empty()) {
@@ -559,7 +557,7 @@ TEST(net_main_closes_connections_that_do_not_speak_the_protocol) {
 		Bytes greeting;
 		const std::uint64_t took = time_of([&] { CHECK(harness::raw_closed_within(silent, 5000, greeting)); });
 		CHECK(took >= 500);
-		CHECK(took < 3000);
+		CHECK(took < stretched(3000));
 		CHECK(!greeting.empty());
 		closesocket(silent);
 		harness::note("a connection that said nothing was closed after %llu ms (limit set to 600)", took);
@@ -602,18 +600,18 @@ TEST(net_follower_reports_an_address_where_nothing_answers) {
 	lost.connect_to("10.255.255.1", 47816);
 	CHECK(bench.queue.pump_until([&] { return !lost.ended.empty(); }, 5000));
 	const std::uint64_t took = harness::now() - start;
-	CHECK(took < 2500);
+	CHECK(took < stretched(2500));
 	if (!lost.ended.empty()) harness::note("an address that never answers: \"%s\" after %llu ms (limit set to 400)", lost.ended[0].why.c_str(), took);
 	Follower pending(bench.queue, bench.reactor, harness::client_config("Pending"));
 	pending.connect_to("10.255.255.1", 47816);
 	bench.queue.pump_for(60);
 	const std::uint64_t destroy_took = time_of([&] { pending.destroy(); });
-	CHECK(destroy_took < 500);
+	CHECK(destroy_took < stretched(500));
 	Follower again(bench.queue, bench.reactor, harness::client_config("Again"));
 	again.connect_to("10.255.255.1", 47816);
 	bench.queue.pump_for(60);
-	const std::uint64_t stop_took = time_of([&] { CHECK(bench.reactor.stop(3000)); });
-	CHECK(stop_took < 500);
+	const std::uint64_t stop_took = time_of([&] { CHECK(bench.reactor.stop(stretched(3000))); });
+	CHECK(stop_took < stretched(500));
 	harness::note("with a connection attempt pending: destroying the follower took %llu ms, stopping the thread took %llu ms", destroy_took, stop_took);
 }
 
@@ -743,7 +741,7 @@ TEST(net_finder_destroyed_while_collecting_never_calls_back) {
 	}
 	bench.queue.pump_for(600);
 	CHECK_EQ(never, 0);
-	CHECK(took < 500);
+	CHECK(took < stretched(500));
 }
 
 TEST(net_discovery_ignores_junk_and_answers_at_a_limited_rate) {
@@ -758,9 +756,9 @@ TEST(net_discovery_ignores_junk_and_answers_at_a_limited_rate) {
 	const sockaddr_in to = harness::loopback(station.udp_port);
 	const auto send_to = [&](const Bytes& datagram) { sendto(asker, reinterpret_cast<const char*>(datagram.data()), static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to)); };
 	std::uint64_t last_answer = 0;
-	const auto count_answers = [&](int wait_ms, const DiscoveryNonce* nonce) {
+	const auto count_answers = [&](std::uint32_t wait_ms, const DiscoveryNonce* nonce) {
 		int answers = 0;
-		const std::uint64_t deadline = harness::now() + static_cast<std::uint64_t>(wait_ms);
+		const std::uint64_t deadline = harness::now() + stretched(wait_ms);
 		while (harness::now() < deadline) {
 			Bytes datagram;
 			if (harness::raw_read(asker, datagram, 50) <= 0) continue;
@@ -869,7 +867,7 @@ TEST(net_discovery_answers_another_asker_while_one_floods) {
 	sendto(asker, reinterpret_cast<const char*>(query_datagram.data()), static_cast<int>(query_datagram.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
 	const bool same_second = harness::now() / 1000 == started / 1000;
 	int answers = 0;
-	const std::uint64_t deadline = harness::now() + 500;
+	const std::uint64_t deadline = harness::now() + stretched(500);
 	while (harness::now() < deadline) {
 		Bytes datagram;
 		if (harness::raw_read(asker, datagram, 50) <= 0) continue;
@@ -922,20 +920,7 @@ TEST(net_objects_can_be_destroyed_inside_their_own_callbacks) {
 
 TEST(net_thread_may_stop_before_the_objects_that_use_it) {
 	LIMIT(60);
-	{
-		Bench warm;
-		Station station(warm.queue, warm.reactor, harness::server_config());
-		station.add("Warm", support::sample_entries(10, 1));
-		station.publish();
-		CHECK(station.open());
-		Follower follower(warm.queue, warm.reactor, harness::client_config("Warm"));
-		follower.connect(station.tcp_port);
-		CHECK(warm.queue.pump_until([&] { return !follower.manifests.empty(); }, 5000));
-		Finder finder(warm.reactor, windows_platform());
-		finder.query(station.udp_port, [](std::vector<FoundMain>, std::string) {}, 200, {"127.0.0.1"});
-		warm.queue.pump_for(400);
-		CHECK(warm.reactor.stop(3000));
-	}
+	harness::warm_up();
 	Bench bench;
 	const DWORD handles_before = harness::handle_count();
 	ServerConfig same_ports = harness::server_config();
@@ -954,8 +939,8 @@ TEST(net_thread_may_stop_before_the_objects_that_use_it) {
 		finder.query(station.udp_port, [&never](std::vector<FoundMain>, std::string) { ++never; }, 5000, {"127.0.0.1"});
 		follower.client->request(id);
 		bench.queue.pump_for(10);
-		const std::uint64_t took = time_of([&] { CHECK(bench.reactor.stop(3000)); });
-		CHECK(took < 500);
+		const std::uint64_t took = time_of([&] { CHECK(bench.reactor.stop(stretched(3000))); });
+		CHECK(took < stretched(500));
 		follower.client->request(id);
 		follower.connect(station.tcp_port);
 		follower.disconnect();
@@ -977,7 +962,7 @@ TEST(net_thread_may_stop_before_the_objects_that_use_it) {
 		CHECK(later.joined.empty());
 		CHECK(later.left.empty());
 	}
-	CHECK(bench.reactor.stop(3000));
+	CHECK(bench.reactor.stop(stretched(3000)));
 	const DWORD handles_after = harness::handle_count();
 	CHECK(handles_after <= handles_before + 6);
 	harness::note("handles %lu before and %lu after", handles_before, handles_after);
@@ -1000,7 +985,7 @@ TEST(net_sixteen_idle_followers_cost_almost_no_processor_time) {
 	const std::uint64_t before = processor_time_us();
 	Sleep(4000);
 	const std::uint64_t used = processor_time_us() - before;
-	CHECK(used < 100000);
+	CHECK(used < stretched(100000));
 	bench.queue.pump();
 	CHECK(station.left.empty());
 	harness::note("a main with 16 idle followers, all in this process, used %llu microseconds of processor time in 4 seconds", used);
@@ -1019,7 +1004,7 @@ TEST(net_everything_stops_quickly_whatever_it_is_doing) {
 		CHECK(station->open());
 		record("stop while only listening", time_of([&] {
 			station.reset();
-			CHECK(bench->reactor.stop(3000));
+			CHECK(bench->reactor.stop(stretched(3000)));
 		}));
 	}
 	{
@@ -1037,7 +1022,7 @@ TEST(net_everything_stops_quickly_whatever_it_is_doing) {
 		record("stop with 16 followers connected", time_of([&] {
 			followers.clear();
 			station.reset();
-			CHECK(bench->reactor.stop(3000));
+			CHECK(bench->reactor.stop(stretched(3000)));
 		}));
 	}
 	{
@@ -1055,7 +1040,7 @@ TEST(net_everything_stops_quickly_whatever_it_is_doing) {
 		record("stop in the middle of a 400,000 entry transfer, follower first", time_of([&] {
 			follower.reset();
 			station.reset();
-			CHECK(bench->reactor.stop(3000));
+			CHECK(bench->reactor.stop(stretched(3000)));
 		}));
 	}
 	{
@@ -1072,7 +1057,7 @@ TEST(net_everything_stops_quickly_whatever_it_is_doing) {
 		bench->queue.pump_for(300);
 		record("stop while a follower that stopped reading holds a transfer", time_of([&] {
 			station.reset();
-			CHECK(bench->reactor.stop(3000));
+			CHECK(bench->reactor.stop(stretched(3000)));
 		}));
 	}
 	{
@@ -1085,10 +1070,10 @@ TEST(net_everything_stops_quickly_whatever_it_is_doing) {
 		record("stop while connecting to an address that never answers and searching", time_of([&] {
 			finder.reset();
 			follower.reset();
-			CHECK(bench->reactor.stop(3000));
+			CHECK(bench->reactor.stop(stretched(3000)));
 		}));
 	}
-	CHECK(slowest < 1500);
+	CHECK(slowest < stretched(1500));
 }
 
 TEST(net_repeated_connections_leak_no_handles) {
@@ -1226,8 +1211,8 @@ TEST(net_main_caps_the_wrong_key_pause_and_keeps_a_bounded_table_of_paused_addre
 	Bench bench;
 	ServerConfig config = quick_server("orange");
 	config.pause_after_wrong_key = true;
-	config.first_key_pause_ms = 300;
-	config.longest_key_pause_ms = 1200;
+	config.first_key_pause_ms = stretched(300);
+	config.longest_key_pause_ms = stretched(1200);
 	config.most_paused_addresses = 3;
 	Station station(bench.queue, bench.reactor, config);
 	CHECK(station.open());
@@ -1239,22 +1224,22 @@ TEST(net_main_caps_the_wrong_key_pause_and_keeps_a_bounded_table_of_paused_addre
 	const char* const capped = "127.0.0.11";
 	CHECK_EQ(knock(port, "apple", capped), std::string("refused key"));
 	std::uint64_t paused_at = harness::now();
-	wait_until(paused_at + 400);
+	wait_until(paused_at + stretched(400));
 	CHECK_EQ(knock(port, "apple", capped), std::string("refused key"));
 	paused_at = harness::now();
-	wait_until(paused_at + 450);
+	wait_until(paused_at + stretched(450));
 	CHECK_EQ(knock(port, "orange", capped), std::string("turned away"));
-	wait_until(paused_at + 700);
+	wait_until(paused_at + stretched(700));
 	CHECK_EQ(knock(port, "apple", capped), std::string("refused key"));
 	paused_at = harness::now();
-	wait_until(paused_at + 1000);
+	wait_until(paused_at + stretched(1000));
 	CHECK_EQ(knock(port, "orange", capped), std::string("turned away"));
-	wait_until(paused_at + 1300);
+	wait_until(paused_at + stretched(1300));
 	CHECK_EQ(knock(port, "apple", capped), std::string("refused key"));
 	paused_at = harness::now();
-	wait_until(paused_at + 1000);
+	wait_until(paused_at + stretched(1000));
 	CHECK_EQ(knock(port, "orange", capped), std::string("turned away"));
-	wait_until(paused_at + 1400);
+	wait_until(paused_at + stretched(1400));
 	CHECK_EQ(knock(port, "orange", capped), std::string("welcomed"));
 	const char* const first = "127.0.0.21";
 	const char* const second = "127.0.0.22";
@@ -1268,8 +1253,8 @@ TEST(net_main_caps_the_wrong_key_pause_and_keeps_a_bounded_table_of_paused_addre
 	CHECK_EQ(knock(port, "orange", fourth), std::string("welcomed"));
 	CHECK_EQ(knock(port, "orange", first), std::string("turned away"));
 	CHECK_EQ(knock(port, "orange", third), std::string("turned away"));
-	CHECK(harness::now() < paused_at + 250);
-	wait_until(paused_at + 400);
+	CHECK(harness::now() < paused_at + stretched(250));
+	wait_until(paused_at + stretched(400));
 	CHECK_EQ(knock(port, "apple", fourth), std::string("refused key"));
 	CHECK_EQ(knock(port, "orange", fourth), std::string("turned away"));
 	CHECK_EQ(knock(port, "orange", second), std::string("welcomed"));
@@ -1387,7 +1372,7 @@ TEST(net_resolver_looks_up_names_and_reports_unknown_ones) {
 	CHECK(!error.empty());
 	harness::note("an unknown name was reported after %llu ms: %s", took, error.c_str());
 	std::size_t handles = 99;
-	CHECK(bench.reactor.run_and_wait([&] { handles = bench.reactor.watched_handles(); }, 3000));
+	CHECK(bench.reactor.run_and_wait([&] { handles = bench.reactor.watched_handles(); }, stretched(3000)));
 	CHECK_EQ(handles, std::size_t{0});
 }
 
@@ -1414,12 +1399,12 @@ TEST(net_resolver_drops_a_lookup_when_destroyed_or_replaced) {
 		Resolver resolver(bench.reactor);
 		resolver.lookup("unison-destroyed-lookup.invalid", 1, [&](std::optional<sockaddr_in>, std::string) { ++late; });
 	});
-	CHECK(took < 3000);
+	CHECK(took < stretched(3000));
 	bench.queue.pump_for(500);
 	CHECK_EQ(stale, 0);
 	CHECK_EQ(late, 0);
 	std::size_t handles = 99;
-	CHECK(bench.reactor.run_and_wait([&] { handles = bench.reactor.watched_handles(); }, 3000));
+	CHECK(bench.reactor.run_and_wait([&] { handles = bench.reactor.watched_handles(); }, stretched(3000)));
 	CHECK_EQ(handles, std::size_t{0});
 	harness::note("a lookup dropped by destroying its resolver took %llu ms to let go", took);
 }
@@ -1477,4 +1462,131 @@ TEST(net_silent_connections_make_room_for_a_follower) {
 		closesocket(one);
 	}
 	CHECK_EQ(closed, std::size_t{1});
+}
+
+TEST(net_two_running_followers_with_one_identity_leave_the_first_alone) {
+	LIMIT(60);
+	Bench bench;
+	ServerConfig config = harness::server_config();
+	config.timings.probe_ms = stretched(300);
+	Station station(bench.queue, bench.reactor, config);
+	CHECK(station.open());
+	const ClientConfig shared = harness::client_config("One identity");
+	Follower first(bench.queue, bench.reactor, shared);
+	Follower second(bench.queue, bench.reactor, shared);
+	first.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return first.established == 1; }, 5000));
+	for (std::size_t attempt = 1; attempt <= 4; ++attempt) {
+		second.connect(station.tcp_port);
+		CHECK(bench.queue.pump_until([&] { return second.ended.size() == attempt; }, 5000));
+		bench.queue.pump_for(stretched(400));
+	}
+	CHECK_EQ(second.established, 0);
+	for (const ClientEnded& ended : second.ended) CHECK(ended.reason == CloseReason::refused_same_identity && ended.was_reached && !ended.was_established);
+	CHECK_EQ(first.established, 1);
+	CHECK(first.ended.empty());
+	CHECK_EQ(station.followers_now(), std::size_t{1});
+	first.disconnect();
+	CHECK(bench.queue.pump_until([&] { return station.followers_now() == 0; }, 5000));
+	second.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return second.established == 1; }, 5000));
+}
+
+TEST(net_a_follower_whose_old_connection_died_gets_its_place_back_in_a_full_leader) {
+	LIMIT(60);
+	Bench bench;
+	ServerConfig config = harness::server_config();
+	config.most_followers = 1;
+	config.timings.probe_ms = stretched(300);
+	Station station(bench.queue, bench.reactor, config);
+	CHECK(station.open());
+	const ClientConfig same = harness::client_config("The only follower");
+	RawFollower dead(station.tcp_port, {}, nullptr, same.identity.id);
+	CHECK(dead.establish(3000));
+	CHECK(bench.queue.pump_until([&] { return station.followers_now() == 1; }, 3000));
+	Follower back(bench.queue, bench.reactor, same);
+	back.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return !back.ended.empty(); }, 5000));
+	if (!back.ended.empty()) CHECK(back.ended.front().reason == CloseReason::refused_same_identity);
+	bench.queue.pump_for(stretched(400));
+	back.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return back.established == 1; }, 5000));
+	CHECK(bench.queue.pump_until([&] { return station.followers_now() == 1; }, 3000));
+	Follower other(bench.queue, bench.reactor, harness::client_config("Another"));
+	other.connect(station.tcp_port);
+	CHECK(bench.queue.pump_until([&] { return !other.ended.empty(); }, 5000));
+	if (!other.ended.empty()) CHECK(other.ended.front().reason == CloseReason::refused_full);
+}
+
+TEST(net_playlists_asked_for_together_are_all_sent_without_waiting) {
+	LIMIT(60);
+	Bench bench;
+	Station station(bench.queue, bench.reactor, harness::server_config());
+	std::vector<Id> ids;
+	for (std::uint32_t i = 0; i < 4; ++i) ids.push_back(station.add("Playlist " + std::to_string(i), support::sample_entries(50, i + 1)));
+	station.publish();
+	CHECK(station.open());
+	RawFollower follower(station.tcp_port);
+	CHECK(follower.establish(3000));
+	Bytes requests;
+	for (const Id& id : ids) CHECK(encode_frame(Get{id}, requests));
+	CHECK(harness::raw_send(follower.socket, requests));
+	FrameReader reader;
+	std::set<Id> arrived;
+	const std::uint64_t deadline = harness::now() + stretched(3000);
+	while (arrived.size() < ids.size() && harness::now() < deadline) {
+		bench.queue.pump();
+		Bytes data;
+		if (harness::raw_read(follower.socket, data, 20) > 0) reader.feed(data);
+		std::uint8_t type = 0;
+		Bytes payload;
+		while (reader.next(type, payload) == FrameReader::Status::frame) {
+			const auto message = decode_message(type, payload);
+			const PlaylistPart* part = message ? std::get_if<PlaylistPart>(&*message) : nullptr;
+			if (part && part->last) arrived.insert(part->id);
+		}
+	}
+	CHECK_EQ(arrived.size(), ids.size());
+}
+
+TEST(net_typed_addresses_are_read_as_meant) {
+	struct Case {
+		const char* text;
+		const char* wanted;
+	};
+	const Case cases[] = {
+		{"192.168.1.10", "address 192.168.1.10:47816"},
+		{"192.168.1.10:5000", "address 192.168.1.10:5000"},
+		{"192.168.1.10:65535", "address 192.168.1.10:65535"},
+		{"192.168.1.10:65536", "refused"},
+		{"192.168.1.10:0", "refused"},
+		{"192.168.1.10:", "refused"},
+		{"192.168.1.10:x", "refused"},
+		{"192.168.1.10:1:2", "refused"},
+		{"192.168.1.10/24", "refused"},
+		{"http://192.168.1.10", "refused"},
+		{"192.168.1.300", "refused"},
+		{"192.168.1", "refused"},
+		{"192.168.1.10.", "refused"},
+		{"10", "refused"},
+		{"10:5000", "refused"},
+		{"studio-pc", "name studio-pc:47816"},
+		{"studio-pc:5000", "name studio-pc:5000"},
+		{"studio-pc.lan.", "name studio-pc.lan.:47816"},
+		{"3com", "name 3com:47816"},
+		{"studio pc", "refused"},
+		{"-pc", "refused"},
+		{"pc-", "refused"},
+		{".pc", "refused"},
+		{":5000", "refused"},
+		{"fe80::1", "refused"},
+		{"[fe80::1]:5000", "refused"},
+		{"", "refused"},
+	};
+	for (const Case& item : cases) {
+		std::string read = "refused";
+		if (const auto target = read_target(item.text, 47816)) read = target->address ? "address " + describe_address(*target->address) : "name " + target->host + ":" + std::to_string(target->port);
+		CHECK_EQ(read, std::string(item.wanted));
+	}
+	CHECK(!read_target(std::string(254, 'a'), 47816).has_value());
 }

@@ -27,6 +27,7 @@
 namespace {
 
 constexpr GUID guid_element = {0xc604665b, 0x6ba2, 0x4176, {0x83, 0x61, 0x48, 0x33, 0xb1, 0x55, 0x4e, 0x34}};
+constexpr GUID guid_drop_target = {0x2f0c8a17, 0x9d4e, 0x4b63, {0xa8, 0x15, 0x7c, 0x39, 0xe2, 0x6b, 0x04, 0xd1}};
 
 constexpr std::size_t kColumns = 5;
 constexpr std::size_t kName = 0;
@@ -35,10 +36,12 @@ constexpr std::size_t kDuration = 2;
 constexpr std::size_t kSize = 3;
 constexpr std::size_t kSync = 4;
 const char* const kColumnNames[kColumns] = {"Playlist name", "Items", "Duration", "Total size", "Sync"};
-constexpr float kDefaultWidths[kColumns] = {200.0f, 50.0f, 75.0f, 75.0f, 75.0f};
 constexpr DWORD kColumnFormats[kColumns] = {HDF_LEFT, HDF_RIGHT, HDF_RIGHT, HDF_RIGHT, HDF_LEFT};
 constexpr std::uint8_t kConfigVersion = 1;
 constexpr UINT_PTR kTotalsTimer = 1;
+constexpr UINT kTotalsAfterMs = 400;
+constexpr UINT_PTR kReasonTimer = 2;
+constexpr UINT kReasonShownMs = 8000;
 constexpr UINT kOff = MF_GRAYED | MF_DISABLED;
 constexpr UINT kMsgRename = WM_USER + 50;
 
@@ -65,6 +68,30 @@ bool holds_files(pfc::com_ptr_t<IDataObject> data) {
 	DWORD effect = DROPEFFECT_NONE;
 	bool native = false;
 	return SUCCEEDED(ole_interaction::get()->check_dataobject(data, effect, native)) && effect != DROPEFFECT_NONE;
+}
+
+using PlaylistMark = service_ptr_t<service_base>;
+
+PlaylistMark mark_playlist(std::size_t playlist) {
+	auto manager = playlist_manager_v2::get();
+	PlaylistMark mark;
+	if (playlist >= manager->get_playlist_count()) return mark;
+	if (!manager->playlist_get_runtime_property(playlist, guid_drop_target, mark)) {
+		mark = fb2k::makeString("");
+		manager->playlist_set_runtime_property(playlist, guid_drop_target, mark);
+	}
+	return mark;
+}
+
+std::size_t find_marked(const PlaylistMark& mark) {
+	if (mark.is_empty()) return SIZE_MAX;
+	auto manager = playlist_manager_v2::get();
+	const std::size_t count = manager->get_playlist_count();
+	for (std::size_t i = 0; i < count; ++i) {
+		PlaylistMark found;
+		if (manager->playlist_get_runtime_property(i, guid_drop_target, found) && found == mark) return i;
+	}
+	return SIZE_MAX;
 }
 
 class KeyFilter : public message_filter_impl_base {
@@ -142,12 +169,12 @@ enum class DropMark { none, between, onto };
 
 class ManagerList : public CListControlFb2kColorsUIElem<CListControlOwnerData> {
 public:
-	using Tooltip = std::function<bool(std::size_t, std::size_t, pfc::string_base&)>;
+	using Reason = std::function<std::string(std::size_t, std::size_t)>;
 	using Accept = std::function<DWORD(IDataObject*, DropMark&)>;
 	using Drop = std::function<void(IDataObject*, CPoint)>;
 
-	ManagerList(ui_element_instance_callback::ptr callback, IListControlOwnerDataSource* source, Tooltip tooltip)
-		: CListControlFb2kColorsUIElem<CListControlOwnerData>(callback, source), m_tooltip(std::move(tooltip)) {}
+	ManagerList(ui_element_instance_callback::ptr callback, IListControlOwnerDataSource* source, Reason reason)
+		: CListControlFb2kColorsUIElem<CListControlOwnerData>(callback, source), m_reason(std::move(reason)) {}
 
 	void take_drops(Accept accept, Drop drop) {
 		m_accept = std::move(accept);
@@ -167,12 +194,30 @@ protected:
 	bool GetTooltipData(CPoint point, pfc::string_base& text, CRect& rect, CFontHandle& font) const override {
 		std::size_t item = SIZE_MAX;
 		std::size_t sub = SIZE_MAX;
-		if (GetItemAtPointAbsEx(point, item, sub) && m_tooltip && m_tooltip(item, sub, text)) {
-			rect = GetSubItemRectAbs(item, sub);
-			font = GetFont();
-			return true;
+		if (GetItemAtPointAbsEx(point, item, sub)) {
+			const std::string reason = m_reason(item, sub);
+			if (!reason.empty()) {
+				text = reason.c_str();
+				rect = GetSubItemRectAbs(item, sub);
+				font = GetFont();
+				return true;
+			}
 		}
 		return CListControlFb2kColorsUIElem<CListControlOwnerData>::GetTooltipData(point, text, rect, font);
+	}
+
+	bool AccGetItemDescription(std::size_t item, pfc::string_base& out) const override {
+		pfc::string8 text;
+		CListControlFb2kColorsUIElem<CListControlOwnerData>::AccGetItemDescription(item, text);
+		for (std::size_t sub = 0; sub < GetColumnCount(); ++sub) {
+			const std::string reason = m_reason(item, sub);
+			if (reason.empty()) continue;
+			if (!text.is_empty()) text << "; ";
+			text << reason.c_str();
+		}
+		if (text.is_empty()) return false;
+		out = text;
+		return true;
 	}
 
 private:
@@ -267,7 +312,7 @@ private:
 		}
 	}
 
-	Tooltip m_tooltip;
+	const Reason m_reason;
 	Accept m_accept;
 	Drop m_drop;
 	pfc::com_ptr_t<Target> m_target;
@@ -284,9 +329,9 @@ public:
 	ManagerPanel(ui_element_config::ptr config, ui_element_instance_callback_ptr callback)
 		: playlist_callback_impl_base(kPlaylistFlags),
 		  m_callback(callback),
-		  m_config(config),
 		  m_layout(read_layout(config)),
-		  m_list(callback, this, [this](std::size_t item, std::size_t sub, pfc::string_base& out) { return tooltip(item, sub, out); }) {}
+		  m_list(callback, this, [this](std::size_t item, std::size_t sub) { return column_kind(sub) == kSync ? unison::sync_status::describe(item).sentence : std::string(); }),
+		  m_statusListener([this] { status_changed(); }) {}
 
 	BEGIN_MSG_MAP_EX(ManagerPanel)
 		MSG_WM_CREATE(OnCreate)
@@ -301,14 +346,12 @@ public:
 	void initialize_window(HWND parent) { WIN32_OP(Create(parent, nullptr, nullptr, WS_CHILD | WS_CLIPCHILDREN) != NULL); }
 	HWND get_wnd() override { return *this; }
 	void set_configuration(ui_element_config::ptr config) override {
-		m_config = config;
 		m_layout = read_layout(config);
 		if (m_list.m_hWnd) rebuild_columns(false);
 	}
 	ui_element_config::ptr get_configuration() override {
 		capture_widths();
-		m_config = write_layout(m_layout);
-		return m_config;
+		return write_layout(m_layout);
 	}
 	static GUID g_get_guid() { return guid_element; }
 	static GUID g_get_subclass() { return ui_element_subclass_utility; }
@@ -316,10 +359,7 @@ public:
 	static ui_element_config::ptr g_get_default_configuration() { return write_layout(Layout()); }
 	static const char* g_get_description() { return "Lists the playlists like the Playlist Manager, with a column for what Unison does with each one."; }
 
-	void notify(const GUID& what, t_size param1, const void* param2, t_size param2size) override {
-		(void)param1;
-		(void)param2;
-		(void)param2size;
+	void notify(const GUID& what, t_size, const void*, t_size) override {
 		if (what == ui_element_notify_colors_changed) m_list.ui_colors_changed();
 		if (what == ui_element_notify_font_changed) m_list.SetFont(m_callback->query_font_ex(ui_font_lists));
 	}
@@ -338,6 +378,7 @@ private:
 		IdCopy,
 		IdPaste,
 		IdRevert,
+		IdDetach,
 		IdColumnBase = 100,
 		IdRestoreBase = 200,
 		IdRestoreLast = 999,
@@ -352,7 +393,6 @@ private:
 		m_list.SetFont(m_callback->query_font_ex(ui_font_lists));
 		rebuild_columns();
 		reload();
-		SetTimer(kTotalsTimer, 400);
 		m_keys = std::make_unique<KeyFilter>([this](const MSG& message) { return filter_key(message); });
 		return 0;
 	}
@@ -362,7 +402,7 @@ private:
 		m_clipboard.release();
 		m_keys.reset();
 		m_list.forget_drops();
-		KillTimer(kTotalsTimer);
+		m_statusText.release();
 		SetMsgHandled(FALSE);
 	}
 
@@ -385,19 +425,29 @@ private:
 	}
 
 	void OnTimer(UINT_PTR id) {
-		if (id != kTotalsTimer) {
-			SetMsgHandled(FALSE);
-			return;
-		}
-		const unsigned revision = unison::sync_status::revision();
-		bool changed = revision != m_statusRevision;
-		m_statusRevision = revision;
-		if (m_totalsStale) {
-			m_totalsStale = false;
-			for (auto& totals : m_totals) totals.valid = false;
-			changed = true;
-		}
-		if (changed) m_list.ReloadItems(pfc::bit_array_true());
+		KillTimer(id);
+		if (id == kReasonTimer) m_statusText.release();
+		if (id != kTotalsTimer) return;
+		m_totalsStale = false;
+		for (auto& totals : m_totals) totals.valid = false;
+		m_list.ReloadItems(pfc::bit_array_true());
+	}
+
+	void status_changed() {
+		if (!m_list.m_hWnd) return;
+		m_statusText.release();
+		m_list.ReloadItems(pfc::bit_array_true());
+	}
+
+	void show_reason() {
+		m_statusText.release();
+		if (!m_layout.shown[kSync] || ::GetFocus() != m_list.m_hWnd) return;
+		const std::size_t row = selected_single();
+		if (row == SIZE_MAX) return;
+		const auto status = unison::sync_status::describe(row);
+		if (status.ordinary || !ui_control::get()->override_status_text_create(m_statusText)) return;
+		m_statusText->override_text(status.sentence.c_str());
+		SetTimer(kReasonTimer, kReasonShownMs);
 	}
 
 	void rebuild_columns(bool keep_live_widths = true) {
@@ -432,14 +482,6 @@ private:
 		if (m_totals.size() != playlist_manager::get()->get_playlist_count()) m_totals.assign(playlist_manager::get()->get_playlist_count(), Totals());
 		if (!m_totals[item].valid) m_totals[item] = measure(item);
 		return m_totals[item];
-	}
-
-	bool tooltip(std::size_t item, std::size_t sub, pfc::string_base& out) {
-		if (column_kind(sub) != kSync || item >= playlist_manager::get()->get_playlist_count()) return false;
-		const auto status = unison::sync_status::describe(item);
-		if (status.sentence.empty()) return false;
-		out = status.sentence.c_str();
-		return true;
 	}
 
 	size_t listGetItemCount(ctx_t) override { return playlist_manager::get()->get_playlist_count(); }
@@ -513,6 +555,9 @@ private:
 	}
 
 	bool listEditCanAdvanceHere(ctx_t, size_t, size_t, uint32_t) override { return false; }
+
+	void listFocusChanged(ctx_t) override { show_reason(); }
+	void listSelChanged(ctx_t) override { show_reason(); }
 
 	bool listKeyDown(ctx_t, UINT key, UINT, UINT) override { return own_key(key); }
 
@@ -619,12 +664,12 @@ private:
 		playlist_manager::get()->remove_playlists(mask);
 	}
 
-	void revert_selected() {
+	std::vector<std::size_t> selected_rows() {
 		const std::size_t count = playlist_manager::get()->get_playlist_count();
 		const auto mask = m_list.GetSelectionMask();
-		std::vector<std::size_t> chosen;
-		for (std::size_t i = mask.find_first(true, 0, count); i < count; i = mask.find_next(true, i, count)) chosen.push_back(i);
-		unison::follower_role::revert_to_leader(chosen);
+		std::vector<std::size_t> rows;
+		for (std::size_t i = mask.find_first(true, 0, count); i < count; i = mask.find_next(true, i, count)) rows.push_back(i);
+		return rows;
 	}
 
 	void create_new() {
@@ -672,12 +717,11 @@ private:
 
 	void add_files(pfc::com_ptr_t<IDataObject> data, std::size_t target) {
 		if (!holds_files(data)) return;
-		const std::size_t count = playlist_manager::get()->get_playlist_count();
-		auto done = process_locations_notify::create([target, count](metadb_handle_list_cref items) {
+		auto done = process_locations_notify::create([mark = mark_playlist(target)](metadb_handle_list_cref items) {
 			if (items.get_count() == 0) return;
 			auto manager = playlist_manager::get();
-			std::size_t index = target;
-			if (index == SIZE_MAX || index >= manager->get_playlist_count() || manager->get_playlist_count() != count) index = manager->create_playlist_autoname(SIZE_MAX);
+			std::size_t index = find_marked(mark);
+			if (index == SIZE_MAX) index = manager->create_playlist_autoname(SIZE_MAX);
 			if (index != SIZE_MAX) manager->playlist_add_items(index, items, pfc::bit_array_false());
 		});
 		playlist_incoming_item_filter_v2::get()->process_dropped_files_async(data.get_ptr(), playlist_incoming_item_filter_v2::op_flag_delay_ui, *this, done);
@@ -729,7 +773,12 @@ private:
 					return;
 				}
 			}
-			if (point == CPoint(-1, -1)) point = m_list.GetContextMenuPoint(point);
+			point = m_list.GetContextMenuPoint(point);
+			if (point == CPoint(-1, -1)) {
+				CRect list;
+				m_list.GetWindowRect(&list);
+				point = list.TopLeft();
+			}
 			item_menu(point);
 		});
 	}
@@ -757,10 +806,8 @@ private:
 		const int command = menu.TrackPopupMenu(TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD, point.x, point.y, *this);
 		if (command <= IdColumnBase || command >= IdColumnBase + static_cast<int>(kColumns)) return;
 		const std::size_t which = static_cast<std::size_t>(command - IdColumnBase);
-		capture_widths();
 		m_layout.shown[which] = !m_layout.shown[which];
 		rebuild_columns();
-		m_config = write_layout(m_layout);
 	}
 
 	void item_menu(CPoint point) {
@@ -773,8 +820,9 @@ private:
 		const bool pasteable = clipboard_pasteable();
 		const bool autoplaylist = single != SIZE_MAX && autoplaylist_manager::get()->is_client_present(single);
 		const bool follower = unison::follower_role::running();
-		bool revertible = false;
-		for (std::size_t i = mask.find_first(true, 0, count); follower && !revertible && i < count; i = mask.find_next(true, i, count)) revertible = unison::follower_role::can_revert(i);
+		const std::vector<std::size_t> rows = follower ? selected_rows() : std::vector<std::size_t>();
+		const bool revertible = std::any_of(rows.begin(), rows.end(), &unison::follower_role::can_revert);
+		const bool mirrored = std::any_of(rows.begin(), rows.end(), &unison::follower_role::is_mirror);
 
 		CMenu menu;
 		WIN32_OP_D(menu.CreatePopupMenu());
@@ -786,6 +834,7 @@ private:
 		if (follower) {
 			menu.AppendMenu(MF_SEPARATOR);
 			menu.AppendMenu(MF_STRING | (revertible ? 0 : kOff), IdRevert, L"Revert to leader");
+			menu.AppendMenu(MF_STRING | (mirrored ? 0 : kOff), IdDetach, L"Detach from leader");
 		}
 		if (autoplaylist) {
 			menu.AppendMenu(MF_SEPARATOR);
@@ -892,7 +941,10 @@ private:
 			paste(paste_target());
 			break;
 		case IdRevert:
-			revert_selected();
+			unison::follower_role::revert_to_leader(selected_rows());
+			break;
+		case IdDetach:
+			unison::follower_role::detach(selected_rows());
 			break;
 		default:
 			break;
@@ -913,12 +965,14 @@ private:
 	}
 
 	void on_playlist_created(t_size playlist, const char*, t_size) override {
+		m_list.TableEdit_Abort(false);
 		if (m_renameIndex != SIZE_MAX && playlist <= m_renameIndex) ++m_renameIndex;
 		if (playlist <= m_totals.size()) m_totals.insert(m_totals.begin() + static_cast<std::ptrdiff_t>(playlist), Totals());
 		if (m_list.m_hWnd) m_list.OnItemsInserted(playlist, 1, false);
 	}
 
 	void on_playlists_reorder(const t_size* order, t_size count) override {
+		m_list.TableEdit_Abort(false);
 		if (m_renameIndex != SIZE_MAX) {
 			std::size_t moved = SIZE_MAX;
 			for (std::size_t i = 0; i < count; ++i) {
@@ -932,6 +986,7 @@ private:
 	}
 
 	void on_playlists_removed(const bit_array& mask, t_size before, t_size) override {
+		m_list.TableEdit_Abort(false);
 		if (m_renameIndex != SIZE_MAX) {
 			if (m_renameIndex >= before || mask[m_renameIndex]) {
 				m_renameIndex = SIZE_MAX;
@@ -949,7 +1004,9 @@ private:
 	}
 
 	void on_changed_sorted(metadb_handle_list_cref, bool) override {
-		if (m_layout.shown[kDuration] || m_layout.shown[kSize]) m_totalsStale = true;
+		if (m_totalsStale || !m_list.m_hWnd || !(m_layout.shown[kDuration] || m_layout.shown[kSize])) return;
+		m_totalsStale = true;
+		SetTimer(kTotalsTimer, kTotalsAfterMs);
 	}
 
 	void changed(std::size_t playlist) {
@@ -958,17 +1015,17 @@ private:
 	}
 
 	const ui_element_instance_callback_ptr m_callback;
-	ui_element_config::ptr m_config;
 	Layout m_layout;
 	std::vector<std::size_t> m_shown;
 	std::vector<Totals> m_totals;
 	bool m_totalsStale = false;
 	bool m_ownChange = false;
-	unsigned m_statusRevision = 0;
 	std::size_t m_renameIndex = SIZE_MAX;
 	pfc::com_ptr_t<IDataObject> m_clipboard;
 	std::unique_ptr<KeyFilter> m_keys;
+	service_ptr_t<ui_status_text_override> m_statusText;
 	ManagerList m_list;
+	const unison::sync_status::Listener m_statusListener;
 
 protected:
 	friend class ImplementBumpableElem<ManagerPanel>;

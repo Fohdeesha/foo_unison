@@ -3,7 +3,6 @@
 #include <process.h>
 
 #include <algorithm>
-#include <string_view>
 
 namespace unison::net {
 
@@ -44,22 +43,6 @@ std::string describe_address(const sockaddr_in& address) {
 	return std::string(text) + ":" + std::to_string(ntohs(address.sin_port));
 }
 
-bool parse_address(const std::string& text, std::uint16_t default_port, sockaddr_in& address) {
-	const std::size_t colon = text.rfind(':');
-	const std::string host = colon == std::string::npos ? text : text.substr(0, colon);
-	unsigned long port = default_port;
-	if (colon != std::string::npos) {
-		const std::string digits = text.substr(colon + 1);
-		if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) return false;
-		port = std::stoul(digits);
-		if (port < 1 || port > 65535) return false;
-	}
-	address = {};
-	address.sin_family = AF_INET;
-	address.sin_port = htons(static_cast<u_short>(port));
-	return inet_pton(AF_INET, host.c_str(), &address.sin_addr) == 1;
-}
-
 void keep_private(SOCKET socket) {
 	if (socket != INVALID_SOCKET) SetHandleInformation(reinterpret_cast<HANDLE>(socket), HANDLE_FLAG_INHERIT, 0);
 }
@@ -70,27 +53,6 @@ SOCKET make_socket(int type, int protocol) {
 	made = WSASocketW(AF_INET, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED);
 	keep_private(made);
 	return made;
-}
-
-bool split_host(const std::string& text, std::uint16_t default_port, std::string& host, std::uint16_t& port) {
-	const std::size_t colon = text.find(':');
-	if (colon != text.rfind(':')) return false;
-	host = colon == std::string::npos ? text : text.substr(0, colon);
-	unsigned long number = default_port;
-	if (colon != std::string::npos) {
-		const std::string digits = text.substr(colon + 1);
-		if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) return false;
-		number = std::stoul(digits);
-		if (number < 1 || number > 65535) return false;
-	}
-	if (host.empty() || host.size() > 253) return false;
-	for (const char c : host) {
-		const unsigned char byte = static_cast<unsigned char>(c);
-		if (byte <= 0x20 || byte == 0x7F || std::string_view("/\\@,;\"'<>[]{}|").find(c) != std::string_view::npos) return false;
-	}
-	if (host.front() == '.' || host.front() == '-' || host.back() == '-') return false;
-	port = static_cast<std::uint16_t>(number);
-	return true;
 }
 
 Reactor::Reactor(Poster post_to_main) : m_post(std::move(post_to_main)), m_wake(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}

@@ -7,6 +7,7 @@
 #include "core/platform.h"
 
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@ inline constexpr std::uint64_t kHandshakeTimeoutMs = 10000;
 inline constexpr std::uint64_t kPingAfterMs = 30000;
 inline constexpr std::uint64_t kSilenceTimeoutMs = 90000;
 inline constexpr std::uint64_t kTransferStallMs = 60000;
+inline constexpr std::uint64_t kProbeAnswerMs = 2000;
 inline constexpr std::size_t kMaxQueuedRequests = 8;
 inline constexpr std::size_t kMaxQueuedOutput = std::size_t{2} << 20;
 inline constexpr std::uint32_t kMaxParts = 65536;
@@ -28,6 +30,7 @@ struct SessionTimings {
 	std::uint64_t ping_after_ms = kPingAfterMs;
 	std::uint64_t silence_ms = kSilenceTimeoutMs;
 	std::uint64_t stall_ms = kTransferStallMs;
+	std::uint64_t probe_ms = kProbeAnswerMs;
 };
 
 struct Identity {
@@ -40,8 +43,8 @@ enum class CloseReason {
 	none,
 	refused_version,
 	refused_key,
-	refused_not_serving,
 	refused_full,
+	refused_same_identity,
 	version_mismatch,
 	other_main,
 	main_failed_key_check,
@@ -61,6 +64,7 @@ public:
 	bool empty() const { return m_sent == m_data.size(); }
 	std::size_t size() const { return m_data.size() - m_sent; }
 	bool add(const Message& message);
+	bool add(const Manifest& manifest);
 
 private:
 	Bytes m_data;
@@ -74,7 +78,6 @@ struct PlaylistWanted {
 struct FollowerAccepted {
 	Id follower_id;
 	std::string name;
-	std::uint8_t minor = 0;
 };
 
 struct SessionClosed {
@@ -86,18 +89,18 @@ using MainEvent = std::variant<PlaylistWanted, FollowerAccepted, SessionClosed>;
 
 class MainSession {
 public:
-	enum class Admission { welcome, full, not_serving };
+	enum class Verdict { welcome, full, same_identity };
+	using Admit = std::function<Verdict(const Id& follower_id)>;
 
-	MainSession(Platform& platform, Identity identity, Admission admission, std::uint64_t now_ms, const SessionTimings& timings = SessionTimings());
+	MainSession(Platform& platform, Identity identity, Admit admit, std::uint64_t now_ms, const SessionTimings& timings = SessionTimings());
 
 	void receive(ByteView data, std::uint64_t now_ms);
 	void tick(std::uint64_t now_ms);
 	void offer_manifest(std::shared_ptr<const Manifest> manifest);
-	void provide_playlist(const Id& id, std::vector<Entry> entries);
-	void provide_shared_playlist(const Id& id, std::shared_ptr<const std::vector<Entry>> entries);
+	void provide_playlist(const Id& id, std::shared_ptr<const PlaylistContent> content);
 	void playlist_missing(const Id& id);
 	void say_bye();
-	void set_room(bool has_room) { m_room = has_room; }
+	bool probe_says_gone(std::uint64_t now_ms);
 
 	ByteView output();
 	void consumed(std::size_t count);
@@ -108,7 +111,6 @@ public:
 	bool accepted() const { return m_state == State::serving; }
 	bool closed() const { return m_state == State::closed; }
 	const Id& follower_id() const { return m_follower_id; }
-	const std::string& follower_name() const { return m_follower_name; }
 	std::uint64_t last_received() const { return m_last_received; }
 
 private:
@@ -116,8 +118,7 @@ private:
 
 	struct Transfer {
 		Id id;
-		ContentHash hash;
-		std::shared_ptr<const std::vector<Entry>> entries;
+		std::shared_ptr<const PlaylistContent> content;
 		std::size_t next_entry = 0;
 		std::uint32_t part_index = 0;
 		EntryEncoder encoder;
@@ -133,17 +134,17 @@ private:
 
 	Platform& m_platform;
 	Identity m_identity;
+	Admit m_admit;
 	State m_state = State::awaiting_hello;
 	Nonce m_nonce{};
 	Id m_follower_id;
-	std::string m_follower_name;
 	FrameReader m_reader;
 	OutputQueue m_output;
 	std::vector<MainEvent> m_events;
 	std::shared_ptr<const Manifest> m_pending_manifest;
 	std::deque<Id> m_requests;
 	bool m_waiting_for_host = false;
-	bool m_room = true;
+	std::optional<std::uint64_t> m_probed;
 	std::optional<Transfer> m_transfer;
 	std::uint64_t m_started = 0;
 	std::uint64_t m_last_received = 0;
@@ -155,8 +156,6 @@ private:
 struct Established {
 	Id main_id;
 	std::string main_name;
-	std::uint8_t minor = 0;
-	bool key_required = false;
 };
 
 struct ManifestReceived {
@@ -194,8 +193,6 @@ public:
 	bool closed() const { return m_state == State::closed; }
 	bool busy() const { return m_request.has_value(); }
 	const Id& main_id() const { return m_main_id; }
-	std::uint8_t main_major() const { return m_main_major; }
-	std::uint8_t main_minor() const { return m_main_minor; }
 
 private:
 	enum class State { awaiting_challenge, awaiting_welcome, established, closed };
@@ -211,7 +208,7 @@ private:
 		std::uint64_t last_progress = 0;
 	};
 
-	void handle(const Message& message, std::uint64_t now_ms);
+	void handle(Message& message, std::uint64_t now_ms);
 	void on_challenge(const Challenge& challenge, std::uint64_t now_ms);
 	void on_welcome(const Welcome& welcome);
 	void on_part(const PlaylistPart& part, std::uint64_t now_ms);
@@ -225,9 +222,6 @@ private:
 	Nonce m_nonce{};
 	Nonce m_main_nonce{};
 	Id m_main_id;
-	std::uint8_t m_main_major = 0;
-	std::uint8_t m_main_minor = 0;
-	bool m_key_required = false;
 	FrameReader m_reader;
 	OutputQueue m_output;
 	std::vector<FollowerEvent> m_events;

@@ -1,6 +1,7 @@
 #include "core/mirror.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace unison {
 
@@ -13,6 +14,7 @@ constexpr std::uint8_t kKeptOutMerged = 1;
 constexpr std::uint8_t kTagOwnOrder = 1;
 constexpr std::uint8_t kTagHasShown = 2;
 constexpr std::uint8_t kTagRefresh = 4;
+constexpr std::uint8_t kTagReset = 8;
 constexpr std::uint8_t kTagNeedsContent = 1;
 constexpr std::uint8_t kTagHasSplit = 2;
 constexpr std::size_t kDeletionCountThreshold = 5;
@@ -28,7 +30,7 @@ std::string_view trimmed(std::string_view text) {
 
 Bytes encode_tag(const MirrorTag& tag) {
 	ByteWriter writer;
-	const bool extended = !tag.local.empty() || tag.shown_hash.has_value() || tag.refresh;
+	const bool extended = !tag.local.empty() || tag.shown_hash.has_value() || tag.refresh || tag.reset;
 	const bool anchored = std::any_of(tag.local.kept_out.begin(), tag.local.kept_out.end(), [](const KeptOut& item) { return item.after != 0 || item.merged; });
 	writer.u8(anchored ? kTagVersionAnchored : extended ? kTagVersionLocal : kTagVersion);
 	writer.raw(tag.main_id.view());
@@ -47,6 +49,7 @@ Bytes encode_tag(const MirrorTag& tag) {
 	if (tag.local.own_order) more |= kTagOwnOrder;
 	if (tag.shown_hash) more |= kTagHasShown;
 	if (tag.refresh) more |= kTagRefresh;
+	if (tag.reset) more |= kTagReset;
 	writer.u8(more);
 	if (tag.shown_hash) writer.raw(tag.shown_hash->view());
 	writer.u32(static_cast<std::uint32_t>(tag.local.kept_out.size()));
@@ -83,9 +86,10 @@ std::optional<MirrorTag> decode_tag(ByteView data) {
 	if (version >= kTagVersionLocal) {
 		const bool anchored = version == kTagVersionAnchored;
 		std::uint8_t more = 0;
-		if (!reader.u8(more) || (more & ~(kTagOwnOrder | kTagHasShown | kTagRefresh)) != 0) return std::nullopt;
+		if (!reader.u8(more) || (more & ~(kTagOwnOrder | kTagHasShown | kTagRefresh | kTagReset)) != 0) return std::nullopt;
 		tag.local.own_order = (more & kTagOwnOrder) != 0;
 		tag.refresh = (more & kTagRefresh) != 0;
+		tag.reset = (more & kTagReset) != 0;
 		if (more & kTagHasShown) {
 			ContentHash shown;
 			if (!reader.fill(shown.bytes)) return std::nullopt;
@@ -148,17 +152,84 @@ std::string local_copy_name(std::string_view base, const std::vector<std::string
 	return candidate;
 }
 
-ContentDifference difference(std::span<const Entry> current, std::span<const Entry> wanted) {
+TrackChange plan_change(std::span<const Entry> current, std::span<const std::uint64_t> current_keys, std::span<const Entry> wanted, std::span<const std::uint64_t> wanted_keys) {
 	const std::size_t shortest = (std::min)(current.size(), wanted.size());
 	std::size_t head = 0;
 	while (head < shortest && current[head] == wanted[head]) ++head;
 	std::size_t tail = 0;
 	while (tail < shortest - head && current[current.size() - 1 - tail] == wanted[wanted.size() - 1 - tail]) ++tail;
-	ContentDifference result;
-	result.first = head;
-	result.removed = current.size() - head - tail;
-	result.inserted = wanted.size() - head - tail;
-	return result;
+	const std::size_t current_end = current.size() - tail;
+	const std::size_t wanted_end = wanted.size() - tail;
+
+	TrackChange change;
+	std::vector<std::size_t> source(wanted_end - head, SIZE_MAX);
+	std::vector<char> stays(current_end - head, 0);
+	if (head < current_end && head < wanted_end) {
+		std::unordered_map<std::uint64_t, std::size_t> first;
+		std::vector<std::size_t> next(current_end - head, SIZE_MAX);
+		first.reserve(current_end - head);
+		for (std::size_t row = current_end; row > head; --row) {
+			const auto [found, added] = first.try_emplace(current_keys[row - 1], row - 1);
+			if (added) continue;
+			next[row - 1 - head] = found->second;
+			found->second = row - 1;
+		}
+		for (std::size_t place = head; place < wanted_end; ++place) {
+			const auto found = first.find(wanted_keys[place]);
+			if (found == first.end() || found->second == SIZE_MAX) continue;
+			const std::size_t row = found->second;
+			if (!(current[row] == wanted[place])) continue;
+			found->second = next[row - head];
+			source[place - head] = row;
+			stays[row - head] = 1;
+		}
+	}
+	std::vector<std::size_t> left_before(current_end - head, 0);
+	std::size_t gone = 0;
+	for (std::size_t row = head; row < current_end; ++row) {
+		left_before[row - head] = row - gone;
+		if (stays[row - head]) continue;
+		change.removed.push_back(row);
+		++gone;
+	}
+	bool moved = false;
+	std::size_t last = 0;
+	std::size_t runs = 0;
+	for (std::size_t place = head; place < wanted_end; ++place) {
+		const std::size_t row = source[place - head];
+		if (row == SIZE_MAX) {
+			if (change.inserted.empty() || change.inserted.back() + 1 != place) ++runs;
+			change.inserted.push_back(place);
+			continue;
+		}
+		if (row < last) moved = true;
+		last = row;
+	}
+	if (!moved && runs <= kMostInsertedRuns) return change;
+	const std::size_t rows = current.size() - gone;
+	std::size_t added = 0;
+	change.order.reserve(wanted.size());
+	for (std::size_t place = 0; place < wanted.size(); ++place) {
+		if (place < head) change.order.push_back(place);
+		else if (place >= wanted_end) change.order.push_back(rows - (wanted.size() - place));
+		else if (source[place - head] == SIZE_MAX) change.order.push_back(rows + added++);
+		else change.order.push_back(left_before[source[place - head] - head]);
+	}
+	return change;
+}
+
+std::vector<TrackRun> inserted_runs(const TrackChange& change, std::size_t rows_before) {
+	std::vector<TrackRun> runs;
+	if (change.inserted.empty()) return runs;
+	if (!change.order.empty()) {
+		runs.push_back(TrackRun{rows_before - change.removed.size(), change.inserted.size()});
+		return runs;
+	}
+	for (const std::size_t place : change.inserted) {
+		if (!runs.empty() && runs.back().at + runs.back().count == place) ++runs.back().count;
+		else runs.push_back(TrackRun{place, 1});
+	}
+	return runs;
 }
 
 bool deletions_need_a_question(std::size_t missing, std::size_t mirrors) {

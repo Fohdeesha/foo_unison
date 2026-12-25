@@ -133,6 +133,10 @@ std::vector<Entry> FollowerSide::entries(std::size_t index) {
 	return read_entries(index);
 }
 
+bool FollowerSide::redo_available(std::size_t index) {
+	return playlist_manager::get()->playlist_is_redo_available(index);
+}
+
 std::optional<std::size_t> FollowerSide::create(std::string_view name, std::size_t position) {
 	auto manager = playlist_manager::get();
 	OwnChange guard;
@@ -172,29 +176,43 @@ bool FollowerSide::remove(std::size_t index) {
 	return manager->remove_playlist_switch(index);
 }
 
-bool FollowerSide::prepare(std::span<const Entry> entries) {
+void FollowerSide::prepare(std::span<const Entry> entries) {
 	auto database = metadb::get();
 	for (const Entry& entry : entries) {
 		m_prepared.add_item(database->handle_create(entry.path.c_str(), entry.subsong));
 	}
-	return true;
 }
 
 void FollowerSide::discard_prepared() {
 	m_prepared.remove_all();
 }
 
-ReplaceResult FollowerSide::replace_range(std::size_t index, std::size_t first, std::size_t removed) {
+ReplaceResult FollowerSide::change_tracks(std::size_t index, const TrackChange& change) {
 	auto manager = playlist_manager::get();
 	metadb_handle_list items;
 	items.move_from(m_prepared);
 	m_prepared.remove_all();
-	if (index >= manager->get_playlist_count() || first + removed > manager->playlist_get_item_count(index)) return ReplaceResult::refused_unchanged;
+	if (index >= manager->get_playlist_count() || items.get_count() != change.inserted.size()) return ReplaceResult::refused_unchanged;
+	const std::size_t rows = manager->playlist_get_item_count(index);
+	if (!change.removed.empty() && change.removed.back() >= rows) return ReplaceResult::refused_unchanged;
 	OwnChange guard;
-	const bool adding = items.get_count() > 0;
-	if (adding && manager->playlist_insert_items(index, first + removed, items, pfc::bit_array_false()) == SIZE_MAX) return ReplaceResult::refused_unchanged;
-	if (removed > 0 && !manager->playlist_remove_items(index, pfc::bit_array_range(first, removed))) return adding ? ReplaceResult::failed_changed : ReplaceResult::refused_unchanged;
-	if (adding) m_inserted.add_items(items);
+	ReplaceResult if_stopped = ReplaceResult::refused_unchanged;
+	if (!change.removed.empty()) {
+		pfc::bit_array_bittable removed(rows);
+		for (const std::size_t row : change.removed) removed.set(row, true);
+		if (!manager->playlist_remove_items(index, removed)) return if_stopped;
+		if_stopped = ReplaceResult::failed_changed;
+	}
+	std::size_t next = 0;
+	for (const TrackRun& run : inserted_runs(change, rows)) {
+		metadb_handle_list part;
+		for (std::size_t i = 0; i < run.count; ++i) part.add_item(items[next + i]);
+		if (manager->playlist_insert_items(index, run.at, part, pfc::bit_array_false()) == SIZE_MAX) return if_stopped;
+		if_stopped = ReplaceResult::failed_changed;
+		next += run.count;
+	}
+	if (!change.order.empty() && !manager->playlist_reorder_items(index, change.order.data(), change.order.size())) return if_stopped;
+	m_inserted.add_items(items);
 	return ReplaceResult::done;
 }
 

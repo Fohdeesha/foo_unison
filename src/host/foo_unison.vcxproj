@@ -44,7 +44,10 @@
     </ClCompile>
     <ClCompile Include="autosave.cpp" />
     <ClCompile Include="backups.cpp" />
-    <ClCompile Include="decisions.cpp" />
+    <ClCompile Include="decisions.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="dialogs.cpp" />
     <ClCompile Include="follower_role.cpp" />
     <ClCompile Include="log.cpp" />
     <ClCompile Include="main.cpp" />
@@ -57,7 +60,13 @@
     </ClCompile>
     <ClCompile Include="playlists.cpp" />
     <ClCompile Include="preferences.cpp" />
+    <ClCompile Include="restore.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="roles.cpp" />
+    <ClCompile Include="row_list.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="runtime.cpp" />
     <ClCompile Include="settings.cpp" />
     <ClCompile Include="sync_status.cpp" />
@@ -67,6 +76,7 @@
     <ClInclude Include="autosave.h" />
     <ClInclude Include="backups.h" />
     <ClInclude Include="decisions.h" />
+    <ClInclude Include="dialogs.h" />
     <ClInclude Include="follower_role.h" />
     <ClInclude Include="log.h" />
     <ClInclude Include="main_role.h" />
@@ -74,7 +84,9 @@
     <ClInclude Include="platform_win.h" />
     <ClInclude Include="playlists.h" />
     <ClInclude Include="resource.h" />
+    <ClInclude Include="restore.h" />
     <ClInclude Include="roles.h" />
+    <ClInclude Include="row_list.h" />
     <ClInclude Include="runtime.h" />
     <ClInclude Include="settings.h" />
     <ClInclude Include="sync_status.h" />

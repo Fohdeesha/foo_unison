@@ -10,19 +10,13 @@
 
 using namespace unison;
 using fakes::LocalList;
+using fakes::own_list;
 using fakes::World;
 
 namespace {
 
 std::vector<Entry> tracks(std::size_t count, std::uint64_t seed) {
 	return support::sample_entries(count, seed);
-}
-
-LocalList own(const std::string& name, std::vector<Entry> entries) {
-	LocalList list;
-	list.name = name;
-	list.entries = std::move(entries);
-	return list;
 }
 
 void sync(World& world, int playlists) {
@@ -63,8 +57,8 @@ void expect_in_step(World& world, int copies = 0) {
 
 TEST(follower_first_sync_adds_mirrors_at_the_end_and_leaves_own_playlists_alone) {
 	World world;
-	world.follower_side.playlists.push_back(own("Mine", tracks(5, 50)));
-	world.follower_side.playlists.push_back(own("Selection", tracks(2, 51)));
+	world.follower_side.playlists.push_back(own_list("Mine", tracks(5, 50)));
+	world.follower_side.playlists.push_back(own_list("Selection", tracks(2, 51)));
 	world.follower_side.active_index = 0;
 	world.main_add("Rock", tracks(30, 1));
 	world.main_add("Empty", {});
@@ -208,8 +202,8 @@ TEST(follower_a_deleted_playlist_is_deleted_and_can_be_restored_as_an_ordinary_o
 
 TEST(follower_adopts_an_identical_playlist_of_the_same_name) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", tracks(30, 1)));
-	world.follower_side.playlists.push_back(own("Other", tracks(3, 9)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(30, 1)));
+	world.follower_side.playlists.push_back(own_list("Other", tracks(3, 9)));
 	world.main_add("Rock", tracks(30, 1));
 	world.connect();
 	world.settle();
@@ -224,7 +218,7 @@ TEST(follower_adopts_an_identical_playlist_of_the_same_name) {
 
 TEST(follower_a_clash_waits_for_a_decision_and_touches_nothing) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", tracks(10, 77)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(10, 77)));
 	world.main_add("Rock", tracks(30, 1));
 	world.main_add("Jazz", tracks(5, 2));
 	world.connect();
@@ -255,8 +249,8 @@ TEST(follower_a_clash_waits_for_a_decision_and_touches_nothing) {
 
 TEST(follower_clash_keep_mine_as_local) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", tracks(10, 77)));
-	world.follower_side.playlists.push_back(own("Rock (local)", tracks(1, 78)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(10, 77)));
+	world.follower_side.playlists.push_back(own_list("Rock (local)", tracks(1, 78)));
 	world.main_add("Rock", tracks(30, 1));
 	world.connect();
 	world.settle();
@@ -276,7 +270,7 @@ TEST(follower_clash_keep_mine_as_local) {
 
 TEST(follower_clash_replace_mine) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", tracks(10, 77)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(10, 77)));
 	world.main_add("Rock", tracks(30, 1));
 	world.connect();
 	world.settle();
@@ -292,7 +286,7 @@ TEST(follower_clash_replace_mine) {
 
 TEST(follower_clash_do_not_mirror_and_mirror_again) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", tracks(10, 77)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(10, 77)));
 	world.main_add("Rock", tracks(30, 1));
 	world.connect();
 	world.settle();
@@ -318,9 +312,9 @@ TEST(follower_clash_do_not_mirror_and_mirror_again) {
 
 TEST(follower_locked_or_generated_playlists_of_the_same_name_are_left_alone) {
 	World world;
-	LocalList locked = own("Rock", tracks(4, 70));
+	LocalList locked = own_list("Rock", tracks(4, 70));
 	locked.locked = true;
-	LocalList smart = own("Jazz", tracks(4, 71));
+	LocalList smart = own_list("Jazz", tracks(4, 71));
 	smart.autoplaylist = true;
 	smart.locked = true;
 	world.follower_side.playlists.push_back(locked);
@@ -339,8 +333,8 @@ TEST(follower_locked_or_generated_playlists_of_the_same_name_are_left_alone) {
 
 TEST(follower_two_playlists_with_one_name_pair_in_order) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(5, 1)));
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 2)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(5, 1)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 2)));
 	world.main_add("Same", tracks(5, 1));
 	world.main_add("Same", tracks(6, 2));
 	world.main_add("Same", tracks(7, 3));
@@ -356,8 +350,8 @@ TEST(follower_two_playlists_with_one_name_pair_in_order) {
 
 TEST(follower_two_clashes_with_one_name_keep_their_own_partners) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(5, 81)));
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 82)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(5, 81)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 82)));
 	world.main_add("Same", tracks(15, 1));
 	world.main_add("Same", tracks(16, 2));
 	world.connect();
@@ -379,8 +373,8 @@ TEST(follower_two_clashes_with_one_name_keep_their_own_partners) {
 
 TEST(follower_same_named_playlists_pair_by_content_before_position) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(5, 91)));
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 92)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(5, 91)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 92)));
 	world.main_add("Same", tracks(6, 92));
 	world.main_add("Same", tracks(5, 91));
 	world.connect();
@@ -397,8 +391,8 @@ TEST(follower_same_named_playlists_pair_by_content_before_position) {
 
 TEST(follower_the_same_named_playlist_with_the_leaders_tracks_becomes_the_mirror) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(5, 96)));
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 97)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(5, 96)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 97)));
 	world.main_add("Same", tracks(6, 97));
 	world.connect();
 	world.settle();
@@ -412,8 +406,8 @@ TEST(follower_the_same_named_playlist_with_the_leaders_tracks_becomes_the_mirror
 
 TEST(follower_a_same_named_playlist_without_a_partner_leaves_another_ones_partner) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(5, 93)));
-	world.follower_side.playlists.push_back(own("Same", tracks(7, 94)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(5, 93)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(7, 94)));
 	world.main_add("Same", tracks(9, 95));
 	world.main_add("Same", tracks(5, 93));
 	world.connect();
@@ -455,7 +449,7 @@ TEST(follower_ignored_names_are_never_adopted_changed_or_deleted) {
 	World second;
 	second.settings.ignore_names = {"Private"};
 	second.reconfigure();
-	second.follower_side.playlists.push_back(own("PRIVATE", tracks(3, 1)));
+	second.follower_side.playlists.push_back(own_list("PRIVATE", tracks(3, 1)));
 	second.main_add("private", tracks(9, 9));
 	second.main_add("Public", tracks(2, 2));
 	second.connect();
@@ -543,7 +537,7 @@ TEST(follower_an_edit_made_offline_is_split_once_and_put_back_after_connecting) 
 	CHECK(world.follower_side.find("List 1 (local)")->entries == edited);
 	world.follower_engine.verify_all();
 	world.settle();
-	world.follower_engine.mirror_touched(*world.main_side.find("List 1")->id);
+	world.follower_engine.playlist_edited(*world.follower_side.index_of("List 1"));
 	world.settle();
 	CHECK_EQ(world.follower_side.copies, 1);
 
@@ -837,12 +831,12 @@ TEST(follower_a_large_playlist_is_applied_in_bounded_steps) {
 }
 
 TEST(follower_refusals_from_foobar2000_are_survived_and_retried) {
-	for (int kind = 0; kind < 6; ++kind) {
+	for (int kind = 0; kind < 5; ++kind) {
 		World world;
 		split_everything(world);
-	sync(world, 4);
+		sync(world, 4);
 		fakes::FollowerSide& side = world.follower_side;
-		bool& flag = kind == 0 ? side.refuse_create : kind == 1 ? side.refuse_rename : kind == 2 ? side.refuse_replace : kind == 3 ? side.refuse_remove : kind == 4 ? side.refuse_prepare : side.refuse_copy;
+		bool& flag = kind == 0 ? side.refuse_create : kind == 1 ? side.refuse_rename : kind == 2 ? side.refuse_replace : kind == 3 ? side.refuse_remove : side.refuse_copy;
 		flag = true;
 		world.main_add("New", tracks(5, 40));
 		world.main_side.find("List 1")->name = "Renamed";
@@ -859,9 +853,9 @@ TEST(follower_refusals_from_foobar2000_are_survived_and_retried) {
 		}
 		world.settle();
 		CHECK(side.violations.empty());
-		const std::size_t expected_sizes[] = {4, 5, 5, 6, 5, 4};
+		const std::size_t expected_sizes[] = {4, 5, 5, 6, 4};
 		CHECK_EQ(side.playlists.size(), expected_sizes[kind]);
-		CHECK_EQ(side.copies, kind == 5 ? 0 : 1);
+		CHECK_EQ(side.copies, kind == 4 ? 0 : 1);
 		CHECK(world.follower_engine.take_retry_wanted());
 		flag = false;
 		world.follower_engine.retry_timer_fired();
@@ -900,12 +894,18 @@ TEST(follower_a_connection_lost_in_the_middle_leaves_mirrors_whole) {
 	auto& list = *world.main_side.find("List 1");
 	list.entries = tracks(9000, 44);
 	world.main_changed("List 1");
-	for (int i = 0; i < 12; ++i) world.turn();
+	const int asked = world.fetches;
+	const int prepared = world.follower_side.prepares;
+	while (world.follower_side.prepares == prepared && world.turn()) {
+	}
+	CHECK_EQ(world.fetches, asked + 1);
+	CHECK_EQ(world.follower_side.prepares, prepared + 1);
+	const LocalList* mirror = mirror_of(world, "List 1");
+	CHECK(mirror && mirror->entries == tracks(21, 2));
 	world.disconnect();
 	world.run();
-	const LocalList* mirror = mirror_of(world, "List 1");
-	CHECK(mirror != nullptr);
-	if (mirror) CHECK(mirror->entries == tracks(21, 2) || mirror->entries == tracks(9000, 44));
+	mirror = mirror_of(world, "List 1");
+	CHECK(mirror && mirror->entries == tracks(9000, 44));
 	CHECK(world.follower_side.violations.empty());
 	world.connect();
 	world.settle();
@@ -916,8 +916,14 @@ TEST(follower_a_playlist_that_vanishes_between_list_and_fetch) {
 	World world;
 	sync(world, 2);
 	world.main_add("Short lived", tracks(5, 5));
-	for (int i = 0; i < 40 && world.fetches == 2; ++i) world.turn();
+	while (world.fetches == 2 && world.turn()) {
+	}
+	CHECK_EQ(world.fetches, 3);
 	world.main_side.playlists.pop_back();
+	while (!world.follower_engine.settled() && world.turn()) {
+	}
+	CHECK_EQ(world.playlists_gone, 1);
+	CHECK(world.follower_side.find("Short lived") != nullptr);
 	world.main_structure_changed();
 	world.settle();
 	world.approve_deletions = true;
@@ -953,8 +959,8 @@ TEST(follower_random_changes_on_the_main_side_always_end_in_step) {
 	support::Random random(2026);
 	World world;
 	world.approve_deletions = true;
-	world.follower_side.playlists.push_back(own("Mine A", tracks(4, 90)));
-	world.follower_side.playlists.push_back(own("Mine B", tracks(6, 91)));
+	world.follower_side.playlists.push_back(own_list("Mine A", tracks(4, 90)));
+	world.follower_side.playlists.push_back(own_list("Mine B", tracks(6, 91)));
 	world.connect();
 	int serial = 0;
 	for (int round = 0; round < 400; ++round) {
@@ -1149,7 +1155,7 @@ TEST(follower_a_half_done_change_is_finished_and_not_taken_for_an_edit) {
 	world.main_changed("List 1");
 	world.settle();
 	CHECK(world.follower_side.find("List 1")->tag->needs_content);
-	CHECK(world.follower_side.find("List 1")->entries.size() > std::size_t{20});
+	CHECK_EQ(world.follower_side.find("List 1")->entries.size(), std::size_t{20});
 	world.follower_side.break_replace = false;
 	world.follower_engine.retry_timer_fired();
 	world.settle();
@@ -1178,21 +1184,20 @@ TEST(follower_an_edit_found_at_connect_that_cannot_be_split_is_tried_again) {
 	CHECK(world.follower_side.find("List 1 (local)")->entries == edited);
 }
 
-TEST(follower_replace_mine_refuses_a_playlist_that_changed_since_the_question) {
+TEST(follower_replace_mine_takes_a_playlist_that_changed_since_the_question_after_a_backup_of_it) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", tracks(10, 77)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(10, 77)));
 	world.main_add("Rock", tracks(30, 1));
 	world.connect();
 	world.settle();
 	const Id id = world.follower_engine.clashes().at(0).id;
 	world.follower_side.find("Rock")->entries.push_back({"file://added since the question", 0});
-	CHECK(!world.follower_engine.resolve_clash(id, ClashChoice::replace_mine));
+	CHECK(world.follower_engine.resolve_clash(id, ClashChoice::replace_mine));
 	world.settle();
-	CHECK_EQ(world.follower_side.find("Rock")->entries.size(), std::size_t{11});
-	CHECK(!world.follower_side.find("Rock")->tag.has_value());
-	CHECK_EQ(world.follower_engine.clashes().size(), std::size_t{1});
-	CHECK_EQ(world.follower_engine.clashes().at(0).local_entries, std::size_t{11});
-	CHECK(world.follower_side.violations.empty());
+	expect_in_step(world);
+	CHECK(world.follower_engine.clashes().empty());
+	CHECK_EQ(world.follower_side.backups_of(BackupReason::taking_over), std::size_t{1});
+	CHECK_EQ(world.follower_side.backups.back().playlists.front().entries.size(), std::size_t{11});
 }
 
 TEST(follower_an_answer_covers_only_the_deletions_that_were_shown) {
@@ -1350,8 +1355,8 @@ TEST(follower_a_playlist_the_main_cannot_send_is_not_created_here) {
 
 TEST(follower_an_empty_playlist_of_the_same_name_becomes_the_mirror) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", {}));
-	world.follower_side.playlists.push_back(own("Jazz", tracks(2, 9)));
+	world.follower_side.playlists.push_back(own_list("Rock", {}));
+	world.follower_side.playlists.push_back(own_list("Jazz", tracks(2, 9)));
 	world.main_add("Rock", tracks(4, 1));
 	world.main_add("Jazz", tracks(5, 2));
 	world.connect();
@@ -1389,10 +1394,10 @@ bool backup_holds(const fakes::Backup* backup, const std::string& name, const st
 
 TEST(follower_that_starts_following_saves_every_playlist_before_changing_anything) {
 	World world;
-	world.follower_side.playlists.push_back(own("Mine", tracks(5, 50)));
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 2)));
-	world.follower_side.playlists.push_back(own("Rock", tracks(7, 77)));
-	world.follower_side.playlists.push_back(own("Empty here", {}));
+	world.follower_side.playlists.push_back(own_list("Mine", tracks(5, 50)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 2)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(7, 77)));
+	world.follower_side.playlists.push_back(own_list("Empty here", {}));
 	world.main_add("Rock", tracks(30, 1));
 	world.main_add("Same", tracks(6, 2));
 	world.main_add("Jazz", tracks(8, 3));
@@ -1411,7 +1416,6 @@ TEST(follower_that_starts_following_saves_every_playlist_before_changing_anythin
 	CHECK(backup_holds(first, "Rock", tracks(7, 77)));
 	CHECK(backup_holds(first, "Empty here", {}));
 	CHECK(world.follower_engine.waiting_for_first_backup());
-	CHECK(world.follower_engine.saving_backup());
 	CHECK(!world.follower_engine.settled());
 	CHECK(!world.follower_engine.has_work());
 	CHECK(!world.follower_engine.take_first_backup_written());
@@ -1441,7 +1445,7 @@ TEST(follower_that_starts_following_saves_every_playlist_before_changing_anythin
 TEST(follower_whose_first_backup_cannot_be_saved_changes_nothing_and_tries_again) {
 	for (const bool refuse : {false, true}) {
 		World world;
-		world.follower_side.playlists.push_back(own("Same", tracks(6, 2)));
+		world.follower_side.playlists.push_back(own_list("Same", tracks(6, 2)));
 		world.main_add("Same", tracks(6, 2));
 		world.main_add("Jazz", tracks(8, 3));
 		world.follower_side.first_backup_expected = true;
@@ -1554,8 +1558,8 @@ TEST(follower_keeps_mirrors_whose_backup_failed_and_deletes_them_later_without_a
 
 TEST(follower_saves_its_own_playlists_before_taking_them_over) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 2)));
-	world.follower_side.playlists.push_back(own("Empty here", {}));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 2)));
+	world.follower_side.playlists.push_back(own_list("Empty here", {}));
 	world.main_add("Same", tracks(6, 2));
 	world.main_add("Empty here", tracks(4, 1));
 	world.follower_side.hold_backups = true;
@@ -1580,7 +1584,7 @@ TEST(follower_saves_its_own_playlists_before_taking_them_over) {
 
 TEST(follower_replace_mine_saves_the_playlist_before_replacing_it) {
 	World world;
-	world.follower_side.playlists.push_back(own("Rock", tracks(10, 77)));
+	world.follower_side.playlists.push_back(own_list("Rock", tracks(10, 77)));
 	world.main_add("Rock", tracks(30, 1));
 	world.connect();
 	world.settle();
@@ -1603,7 +1607,7 @@ TEST(follower_replace_mine_saves_the_playlist_before_replacing_it) {
 
 TEST(follower_does_not_take_over_a_playlist_changed_while_its_backup_was_saved) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 2)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 2)));
 	world.main_add("Same", tracks(6, 2));
 	world.follower_side.hold_backups = true;
 	world.connect();
@@ -1622,7 +1626,7 @@ TEST(follower_does_not_take_over_a_playlist_changed_while_its_backup_was_saved) 
 
 TEST(follower_leaves_its_playlists_alone_when_their_backup_fails_and_takes_them_over_later) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 2)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 2)));
 	world.main_add("Same", tracks(6, 2));
 	world.follower_side.fail_backups = true;
 	world.connect();
@@ -1630,7 +1634,7 @@ TEST(follower_leaves_its_playlists_alone_when_their_backup_fails_and_takes_them_
 	CHECK(!world.follower_side.find("Same")->tag.has_value());
 	CHECK_EQ(world.follower_side.count_named("Same"), 1);
 	CHECK_EQ(world.follower_side.changes(), 0);
-	CHECK_EQ(log_lines_with(world, "not taken over as a mirror"), std::size_t{1});
+	CHECK_EQ(log_lines_with(world, "not taken over yet"), std::size_t{1});
 	CHECK(world.follower_engine.take_retry_wanted());
 	world.follower_side.fail_backups = false;
 	world.follower_engine.retry_timer_fired();
@@ -1642,9 +1646,9 @@ TEST(follower_leaves_its_playlists_alone_when_their_backup_fails_and_takes_them_
 
 TEST(follower_two_playlists_of_one_name_taken_over_pair_in_order_after_one_backup) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(5, 1)));
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 2)));
-	world.follower_side.playlists.push_back(own("Same", tracks(9, 9)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(5, 1)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 2)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(9, 9)));
 	world.main_add("Same", tracks(5, 1));
 	world.main_add("Same", tracks(6, 2));
 	world.main_add("Same", tracks(7, 3));
@@ -1713,7 +1717,7 @@ TEST(follower_saves_a_mirror_again_when_it_changed_since_its_last_backup) {
 
 TEST(follower_saves_its_playlist_only_once_while_foobar_refuses_to_mark_it) {
 	World world;
-	world.follower_side.playlists.push_back(own("Same", tracks(6, 2)));
+	world.follower_side.playlists.push_back(own_list("Same", tracks(6, 2)));
 	world.main_add("Same", tracks(6, 2));
 	world.follower_side.refuse_tag = true;
 	world.connect();

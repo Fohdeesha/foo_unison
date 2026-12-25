@@ -37,11 +37,11 @@ void erase_kept_out(std::vector<KeptOut>& list, std::uint64_t key, std::size_t h
 	}
 }
 
-std::uint64_t before_in(std::span<const std::uint64_t> keys, std::size_t position, const Counts& skipped) {
+std::uint64_t before_in(std::span<const std::uint64_t> keys, std::size_t position, const std::vector<bool>& skipped) {
 	std::size_t i = position;
 	while (i > 0) {
 		--i;
-		if (of(skipped, keys[i]) == 0) return keys[i];
+		if (!skipped[i]) return keys[i];
 	}
 	return kTopAnchor;
 }
@@ -74,19 +74,38 @@ Counts kept_in_counts(const LocalChanges& local) {
 	return counts;
 }
 
-std::vector<KeptIn> place_kept_in(std::span<const std::uint64_t> now, const Counts& local_counts) {
-	const Counts total = count(now);
-	Counts seen;
-	std::vector<KeptIn> placed;
-	std::uint64_t anchor = 0;
-	for (const std::uint64_t key : now) {
-		const std::size_t index = seen[key]++;
-		const std::size_t all = of(total, key);
-		const std::size_t locals = (std::min)(of(local_counts, key), all);
-		if (locals > 0 && index >= all - locals) placed.push_back(KeptIn{key, anchor});
-		else anchor = key;
+void mark_last(std::span<const std::uint64_t> keys, std::uint64_t key, std::size_t how_many, std::vector<bool>& marks) {
+	for (std::size_t i = keys.size(); i > 0 && how_many > 0; --i) {
+		if (keys[i - 1] != key || marks[i - 1]) continue;
+		marks[i - 1] = true;
+		--how_many;
 	}
-	return placed;
+}
+
+std::vector<bool> own_rows(std::span<const std::uint64_t> keys, std::vector<KeptIn> records) {
+	std::vector<bool> own(keys.size(), false);
+	std::uint64_t anchor = 0;
+	for (std::size_t i = 0; i < keys.size(); ++i) {
+		const auto here = std::find(records.begin(), records.end(), KeptIn{keys[i], anchor});
+		if (here == records.end()) {
+			anchor = keys[i];
+			continue;
+		}
+		records.erase(here);
+		own[i] = true;
+	}
+	for (const KeptIn& record : records) mark_last(keys, record.key, 1, own);
+	return own;
+}
+
+std::vector<KeptIn> records_of(std::span<const std::uint64_t> keys, const std::vector<bool>& own) {
+	std::vector<KeptIn> records;
+	for (std::size_t i = 0; i < keys.size(); ++i) {
+		if (!own[i]) continue;
+		const std::uint64_t anchor = before_in(keys, i, own);
+		records.push_back(KeptIn{keys[i], anchor == kTopAnchor ? 0 : anchor});
+	}
+	return records;
 }
 
 LocalEdit compare_with_shown(std::span<const std::uint64_t> shown, std::span<const std::uint64_t> now) {
@@ -151,51 +170,82 @@ std::vector<std::pair<std::uint64_t, std::optional<std::size_t>>> in_walk_order(
 	return result;
 }
 
-LocalEdit compare_with_shown(std::span<const std::uint64_t> shown, std::span<const std::uint64_t> now, const LocalChanges& local) {
-	LocalEdit edit = compare_with_shown(shown, now);
-	if (edit.added.empty() || local.kept_out.empty()) return edit;
-	const Counts own = kept_in_counts(local);
-	Counts skipped = own;
-	for (const std::uint64_t key : edit.added) ++skipped[key];
-	std::vector<KeptOut> open = local.kept_out;
-	const std::vector<KeptOut> original = local.kept_out;
+struct Step {
+	std::vector<bool> own_before;
+	std::vector<bool> own_after;
+	std::vector<KeptOut> out;
+	std::size_t cancels = 0;
+	bool elsewhere = false;
+};
+
+Step take(const LocalChanges& local, const LocalEdit& edit, std::span<const std::uint64_t> shown, std::span<const std::uint64_t> now, bool with_removals) {
+	Step step;
+	step.out = local.kept_out;
+	step.own_before = own_rows(shown, local.kept_in);
+	step.own_after.assign(now.size(), false);
+	std::vector<KeptIn> left = local.kept_in;
+	std::vector<KeptOut> newly_out;
+	if (!edit.reordered) {
+		for (const std::size_t row : edit.removed_at) {
+			std::size_t mine = row;
+			while (mine > 0 && !step.own_before[mine] && shown[mine - 1] == shown[row]) --mine;
+			if (!step.own_before[mine]) continue;
+			step.own_before[mine] = false;
+			step.own_before[row] = true;
+		}
+	}
+	for (const auto& [key, position] : in_walk_order(edit.removed, edit.removed_at, shown)) {
+		const auto mine = std::find_if(left.begin(), left.end(), [key = key](const KeptIn& item) { return item.key == key; });
+		const bool own = edit.reordered ? mine != left.end() : static_cast<bool>(step.own_before[*position]);
+		if (own && edit.reordered) left.erase(mine);
+		if (!own) newly_out.push_back(KeptOut{key, position ? before_in(shown, *position, step.own_before) : 0, false});
+	}
+	if (with_removals) step.out.insert(step.out.end(), newly_out.begin(), newly_out.end());
+	if (edit.reordered) {
+		for (const KeptIn& record : left) mark_last(now, record.key, 1, step.own_after);
+	} else {
+		std::vector<bool> rows;
+		for (std::size_t i = 0; i < shown.size(); ++i) {
+			if (std::find(edit.removed_at.begin(), edit.removed_at.end(), i) == edit.removed_at.end()) rows.push_back(step.own_before[i]);
+		}
+		std::size_t next = 0;
+		for (std::size_t j = 0; j < now.size(); ++j) {
+			if (std::find(edit.added_at.begin(), edit.added_at.end(), j) == edit.added_at.end()) step.own_after[j] = rows[next++];
+		}
+	}
+	const std::vector<bool> near = step.own_after;
+	std::vector<bool> far = near;
+	for (const std::size_t row : edit.added_at) far[row] = true;
+	const std::vector<KeptOut> original = step.out;
 	for (const auto& [key, position] : in_walk_order(edit.added, edit.added_at, now)) {
 		bool moved = false;
-		const std::optional<std::uint64_t> near = position ? std::optional<std::uint64_t>(before_in(now, *position, own)) : std::nullopt;
-		const std::optional<std::uint64_t> far = position ? std::optional<std::uint64_t>(before_in(now, *position, skipped)) : std::nullopt;
-		const auto found = cancelled(open, original, key, near, far, moved);
-		if (found == open.end()) continue;
-		open.erase(found);
-		++edit.cancels;
-		if (moved) edit.reordered = true;
+		const auto found = cancelled(step.out, original, key, position ? std::optional<std::uint64_t>(before_in(now, *position, near)) : std::nullopt, position ? std::optional<std::uint64_t>(before_in(now, *position, far)) : std::nullopt, moved);
+		if (found != step.out.end()) {
+			step.out.erase(found);
+			++step.cancels;
+			if (moved) step.elsewhere = true;
+		} else if (edit.reordered) {
+			mark_last(now, key, 1, step.own_after);
+		} else {
+			step.own_after[*position] = true;
+		}
 	}
+	return step;
+}
+
+LocalEdit compare_with_shown(std::span<const std::uint64_t> shown, std::span<const std::uint64_t> now, const LocalChanges& local) {
+	LocalEdit edit = compare_with_shown(shown, now);
+	const Step step = take(local, edit, shown, now, false);
+	edit.cancels = step.cancels;
+	edit.returned_elsewhere = step.elsewhere;
 	return edit;
 }
 
 void absorb(LocalChanges& local, const LocalEdit& edit, std::span<const std::uint64_t> shown, std::span<const std::uint64_t> now) {
-	if (edit.reordered) local.own_order = true;
-	const Counts own = kept_in_counts(local);
-	for (const auto& [key, position] : in_walk_order(edit.removed, edit.removed_at, shown)) {
-		const auto mine = std::find_if(local.kept_in.begin(), local.kept_in.end(), [key](const KeptIn& item) { return item.key == key; });
-		if (mine != local.kept_in.end()) {
-			local.kept_in.erase(mine);
-			continue;
-		}
-		local.kept_out.push_back(KeptOut{key, position ? before_in(shown, *position, own) : 0, false});
-	}
-	Counts local_counts = kept_in_counts(local);
-	Counts skipped = own;
-	for (const std::uint64_t key : edit.added) ++skipped[key];
-	const std::vector<KeptOut> original = local.kept_out;
-	for (const auto& [key, position] : in_walk_order(edit.added, edit.added_at, now)) {
-		bool moved = false;
-		const std::optional<std::uint64_t> near = position ? std::optional<std::uint64_t>(before_in(now, *position, own)) : std::nullopt;
-		const std::optional<std::uint64_t> far = position ? std::optional<std::uint64_t>(before_in(now, *position, skipped)) : std::nullopt;
-		const auto found = cancelled(local.kept_out, original, key, near, far, moved);
-		if (found != local.kept_out.end()) local.kept_out.erase(found);
-		else ++local_counts[key];
-	}
-	local.kept_in = place_kept_in(now, local_counts);
+	const Step step = take(local, edit, shown, now, true);
+	if (edit.moves()) local.own_order = true;
+	local.kept_out = step.out;
+	local.kept_in = records_of(now, step.own_after);
 }
 
 std::vector<Entry> merge_with_leader(std::span<const Entry> current, std::span<const Entry> leader, LocalChanges& local) {
@@ -287,6 +337,7 @@ std::vector<Entry> merge_with_leader(std::span<const Entry> current, std::span<c
 		std::unordered_map<std::uint64_t, std::size_t> first_at;
 		for (std::size_t i = base_keys.size(); i > 0; --i) first_at[base_keys[i - 1]] = i - 1;
 		std::map<long long, std::vector<Entry>> after;
+		std::map<long long, std::vector<KeptIn>> records_after;
 		for (const KeptIn& item : local.kept_in) {
 			long long position = static_cast<long long>(base.size()) - 1;
 			if (item.after == 0) {
@@ -296,7 +347,10 @@ std::vector<Entry> merge_with_leader(std::span<const Entry> current, std::span<c
 				if (found != first_at.end()) position = static_cast<long long>(found->second);
 			}
 			after[position].push_back(*local_entry.at(item.key));
+			records_after[position].push_back(item);
 		}
+		local.kept_in.clear();
+		for (const auto& [position, records] : records_after) local.kept_in.insert(local.kept_in.end(), records.begin(), records.end());
 		std::vector<Entry> result;
 		if (const auto start = after.find(-1); start != after.end()) result.insert(result.end(), start->second.begin(), start->second.end());
 		for (std::size_t i = 0; i < base.size(); ++i) {
@@ -405,7 +459,7 @@ std::vector<Entry> random_edit(support::Random& random, std::vector<Entry> list)
 }
 
 bool same_edit(const LocalEdit& a, const LocalEdit& b) {
-	return a.reordered == b.reordered && a.removed == b.removed && a.added == b.added && a.removed_at == b.removed_at && a.added_at == b.added_at && a.cancels == b.cancels;
+	return a.moves() == b.moves() && a.removed == b.removed && a.added == b.added && a.removed_at == b.removed_at && a.added_at == b.added_at && a.cancels == b.cancels;
 }
 
 }
@@ -452,7 +506,7 @@ TEST(the_faster_local_change_code_gives_the_same_results_as_the_plain_one) {
 		if (std::any_of(local.kept_out.begin(), local.kept_out.end(), [](const KeptOut& item) { return item.after > kTopAnchor; })) ++anchored;
 		if (std::any_of(merged.kept_out.begin(), merged.kept_out.end(), [](const KeptOut& item) { return item.merged; })) ++merged_records;
 		LocalChanges plain = local;
-		CHECK(merge_with_leader(current, next, plain) == result);
+		CHECK(support::merged(current, next, plain) == result);
 		++compared;
 	}
 	CHECK_EQ(compared, 20000);

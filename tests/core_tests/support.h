@@ -1,9 +1,11 @@
 #pragma once
 
 #include "core/bytes.h"
+#include "core/local_changes.h"
 #include "core/model.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,5 +37,7 @@ unison::Bytes hex(const std::string& text);
 unison::Id id_of(std::uint8_t fill);
 unison::ContentHash hash_of(std::uint8_t fill);
 std::vector<unison::Entry> sample_entries(std::size_t count, std::uint64_t seed = 1);
+std::shared_ptr<const unison::PlaylistContent> content_of(std::vector<unison::Entry> entries);
+std::vector<unison::Entry> merged(const std::vector<unison::Entry>& current, const std::vector<unison::Entry>& leader, unison::LocalChanges& local);
 
 }

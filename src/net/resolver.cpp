@@ -1,6 +1,7 @@
 #include "net/resolver.h"
 
 #include <cstring>
+#include <string_view>
 
 namespace unison::net {
 
@@ -57,6 +58,33 @@ struct Pending {
 	}
 };
 
+}
+
+std::optional<Target> read_target(const std::string& text, std::uint16_t default_port) {
+	const std::size_t colon = text.find(':');
+	Target target{text.substr(0, colon), default_port, std::nullopt};
+	if (colon != std::string::npos) {
+		const std::string digits = text.substr(colon + 1);
+		if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+		const unsigned long port = std::stoul(digits);
+		if (port < 1 || port > 65535) return std::nullopt;
+		target.port = static_cast<std::uint16_t>(port);
+	}
+	sockaddr_in address = {};
+	address.sin_family = AF_INET;
+	address.sin_port = htons(target.port);
+	if (inet_pton(AF_INET, target.host.c_str(), &address.sin_addr) == 1) {
+		target.address = address;
+		return target;
+	}
+	const std::string& host = target.host;
+	if (host.size() > 253 || host.find_first_not_of("0123456789.") == std::string::npos) return std::nullopt;
+	for (const char c : host) {
+		const unsigned char byte = static_cast<unsigned char>(c);
+		if (byte <= 0x20 || byte == 0x7F || std::string_view("/\\@,;\"'<>[]{}|").find(c) != std::string_view::npos) return std::nullopt;
+	}
+	if (host.front() == '.' || host.front() == '-' || host.back() == '-') return std::nullopt;
+	return target;
 }
 
 bool names_supported() {
