@@ -19,7 +19,7 @@ function Enter-Role($rig, [int]$role, [int]$port, [string]$address) {
 
 function Wait-Synced($main, $follower, [double]$seconds) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $shared = @(Get-Lists $main)
+    $shared = Get-Lists $main
     $difference = 'not compared'
     while ($watch.Elapsed.TotalSeconds -lt $seconds) {
         $difference = Get-RigFollowerDifference -Shared $shared -Own $follower.Own -Lists (Get-Lists $follower) -OwnMayBeAdopted
