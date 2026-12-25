@@ -197,6 +197,7 @@ function Get-YieldRest {
 function Enter-Locks($names, $purpose, $waitMinutes) {
     $deadline = (Get-Date).AddMinutes($waitMinutes)
     $told = ''
+    New-Item -ItemType Directory -Force $script:locks | Out-Null
     for (;;) {
         $rest = Get-YieldRest
         if ($rest -gt 0) {

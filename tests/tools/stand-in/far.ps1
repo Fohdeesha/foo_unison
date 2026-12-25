@@ -43,8 +43,8 @@ function Get-ScheduledTask {
 }
 
 function New-Object {
-    param($ComObject)
-    if ($ComObject -ne 'Schedule.Service') { throw "no stand-in for $ComObject" }
+    param($TypeName, $ArgumentList, $ComObject)
+    if ($ComObject -ne 'Schedule.Service') { return Microsoft.PowerShell.Utility\New-Object @PSBoundParameters }
     $task = [pscustomobject]@{ State = [int](Read-State 'task-state'); LastTaskResult = 1 }
     $folder = [pscustomobject]@{ Task = $task } | Add-Member -PassThru ScriptMethod GetTask { param($name) $this.Task }
     return [pscustomobject]@{ Folder = $folder } | Add-Member -PassThru ScriptMethod Connect {} | Add-Member -PassThru ScriptMethod GetFolder { param($path) $this.Folder }

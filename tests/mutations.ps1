@@ -130,7 +130,7 @@ $baselineProblems = @{}
 $results = @()
 Write-Host '==== baseline: every rig and every case''s filter on the unchanged sources'
 $builds = @()
-if ($units.Count -gt 0) { $builds += , @($Platform, (@($units | ForEach-Object { $suites[$_.suite].only } | Sort-Object -Unique) -join '+')) }
+if ($units.Count -gt 0) { $builds += , @($Platform, (@(@('unison_core') + @($units | ForEach-Object { $suites[$_.suite].only }) | Sort-Object -Unique) -join '+')) }
 if ($rigs.Count -gt 0) { $builds += , @($bothPlatforms, 'unison_core+unison_net+foo_unison+foo_unison_testdriver') }
 foreach ($one in $builds) {
     $built = Invoke-Build $one[0] $one[1]

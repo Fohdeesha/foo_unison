@@ -1074,7 +1074,8 @@ Scenarios:
     there, which stay exactly as they were.
 26. The Decisions window (`waiting.ps1`): what differs in each row, a double click, size and place, the chosen row
     and the scroll position while playlists come and go, several at once, all at once with its question, and an answer
-    given while the leader is closed that outlives Apply and a restart.
+    given while the leader is closed that outlives Apply and a restart. The list has the focus when the window opens, and
+    in Restore backup too.
 27. Finding the leader (`search.ps1`): Follower applied before any leader is there; the leader moves to another port,
     wants a key, and moves again without one; addresses that are none; two leaders; the discovery port changed on a
     running leader.

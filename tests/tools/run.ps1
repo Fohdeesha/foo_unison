@@ -220,6 +220,14 @@ $checks = @(
         }
     },
     @{
+        name = 'a lock folder that cannot be made is not taken for a held lock'
+        old = @{ file = 'tools\common.psm1'; find = '    New-Item -ItemType Directory -Force $script:locks | Out-Null'; replace = '' }
+        run = {
+            $result = Invoke-Tool 'tools\vm.ps1' "$vmTool -Clean -LockFolder '$world\no:folder'".Replace("-LockFolder $locks ", '')
+            Expect ($result.Code -eq 1 -and $result.Text -notlike '*is held*') "exit $($result.Code) without a word about a holder"
+        }
+    },
+    @{
         name = 'F111 a long holder line is cut to 200 characters'
         old = @{ file = 'tools\common.psm1'; find = '[Math]::Min(200, $line.Trim().Length)'; replace = '$line.Trim().Length' }
         run = {
@@ -583,6 +591,19 @@ $checks = @(
             foreach ($program in 'core_tests', 'net_tests') { Copy-Item (New-TestProgram) (New-Item -ItemType Directory -Force "$repo\build\bin\x64").FullName; Move-Item "$repo\build\bin\x64\one-test.exe" "$repo\build\bin\x64\$program.exe" -Force }
             $result = Invoke-Tool 'tests\mutations.ps1' ''
             Expect ($result.Text -match '(?s)mutation results.+ one  \[reactor_one\].+ two  \[engine_two\]') 'the net case comes first'
+        }
+    },
+    @{
+        name = 'net cases alone build the core library they need first'
+        old = @{ file = 'tests\mutations.ps1'; find = "@('unison_core') + "; replace = '' }
+        run = {
+            Set-Text "$repo\src\one.cpp" 'a'
+            Copy-Item (New-TestProgram) (New-Item -ItemType Directory -Force "$repo\build\bin\x64").FullName
+            Move-Item "$repo\build\bin\x64\one-test.exe" "$repo\build\bin\x64\net_tests.exe" -Force
+            Set-Text "$repo\tools\build.ps1" "param(`$Platforms, `$Only, [switch]`$SkipTests)`nAdd-Content '$world\built.txt' `$Only"
+            [void](Invoke-Tool 'tests\mutations.ps1' '-Only net')
+            $built = @(Get-Content "$world\built.txt")
+            Expect ($built.Count -gt 1 -and $built[0] -like '*unison_core*' -and $built[1] -notlike '*unison_core*') "it built $($built -join ', then ')"
         }
     },
     @{
