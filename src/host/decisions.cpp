@@ -91,7 +91,8 @@ private:
 		modeless_dialog_manager::g_add(m_hWnd);
 		m_listener = std::make_unique<sync_status::Listener>([this] { guarded([this] { refresh(); }); });
 		guarded([this] { refresh(); });
-		return TRUE;
+		::SetFocus(m_clash_list.window());
+		return FALSE;
 	}
 
 	void OnSize(UINT, CSize) {

@@ -44,7 +44,8 @@ private:
 		if (m_backups.empty()) set_text(m_hWnd, IDC_RESTORE_RESULT, "There is no backup yet.");
 		else if (settings::sync().role == settings::Role::main) set_text(m_hWnd, IDC_RESTORE_RESULT, "This PC is the leader, so its followers get these playlists too.");
 		enable_restore();
-		return TRUE;
+		::SetFocus(m_list.window());
+		return FALSE;
 	}
 
 	LRESULT OnSelection(NMHDR*) {
