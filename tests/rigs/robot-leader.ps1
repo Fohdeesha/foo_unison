@@ -6,100 +6,47 @@ param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$Install = 'C:\Program Files (x86)\foobar2000',
     [int]$Port = 47816,
-    [int]$Followers = 3
+    [int]$Followers = 3,
+    [string]$FollowerAddress = '192.168.1.93'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
 Import-Module (Join-Path $PSScriptRoot 'Rig.psm1') -Force
-Start-RigRun $Out
+Start-RigRun $Out -PortName 'robot' -Peers @($FollowerAddress)
 
-$idRole = 1101
-$idPort = 1103
-$idStatus = 1106
-$profileDir = Join-Path $env:APPDATA 'foobar2000'
-
-function Note($text) { Write-Rig "note: $text" }
-
-function Wait-Until {
-    param([scriptblock]$Condition, [double]$TimeoutSeconds = 15)
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
-        if (& $Condition) { return $true }
-        Start-Sleep -Milliseconds 250
-    }
-    return $false
+function Write-Lists([string]$file, $lists) {
+    [IO.File]::WriteAllText((Join-Path $Out $file), (@($lists | ForEach-Object { $_.Name + "`n" + ($_.Entries -join "`n") }) -join "`n--`n"), (New-Object Text.UTF8Encoding $false))
 }
 
-function Read-Lists([string[]]$lines) {
-    $lists = New-Object System.Collections.Generic.List[object]
-    $current = $null
-    foreach ($line in $lines) {
-        if ($line.StartsWith("P`t")) {
-            $parts = $line -split "`t"
-            $current = [pscustomobject]@{ Name = $parts[2]; Count = [int]$parts[3]; Entries = New-Object System.Collections.Generic.List[string] }
-            $lists.Add($current)
-        } elseif ($line.StartsWith("E`t") -and $current) {
-            $current.Entries.Add($line)
-        }
-    }
-    return , $lists.ToArray()
-}
-
-function Get-Lists($rig) {
-    $lines = Invoke-Driver $rig 'dump' @() 120
-    return , (Read-Lists $lines)
-}
-
-function Get-Signature($lists) {
-    return (@($lists | ForEach-Object { $_.Name + "`n" + ($_.Entries -join "`n") }) -join "`n--`n")
-}
-
-$rig = [pscustomobject]@{
-    Name = 'robot-production'
-    Dir = $Install
-    Exe = Join-Path $Install 'foobar2000.exe'
-    Profile = $profileDir
-    Driver = Join-Path $profileDir 'unison-testdriver'
-    Platform = 'Win32'
-    Process = $null
-    Counter = 0
-}
+$rig = New-InstalledRig 'robot-production' $Install
 
 try {
     Assert-Rig (Test-Path $rig.Exe) "the installed foobar2000 is at $($rig.Exe)"
     if (Get-Process foobar2000 -ErrorAction SilentlyContinue) { throw 'foobar2000 is running, so nothing is installed' }
-    $driverFolder = Join-Path $profileDir 'user-components\foo_unison_testdriver'
+    $driverFolder = Join-Path $rig.Profile 'user-components\foo_unison_testdriver'
     New-Item -ItemType Directory -Force $driverFolder | Out-Null
     Copy-Item $Driver (Join-Path $driverFolder 'foo_unison_testdriver.dll') -Force
 
     Write-Rig '---- installing the package through foobar2000''s own component installer'
     $first = Start-Process $rig.Exe -ArgumentList '/addcomponent', "`"$Package`"" -WorkingDirectory $rig.Dir -PassThru
     $firstId = $first.Id
-    $installer = Wait-Until { @(Get-Process foobar2000 -ErrorAction SilentlyContinue).Count -gt 0 -and [RigWindows]::FindAnyWindow('foobar2000 Component Installer') -ne [IntPtr]::Zero } 40
+    $installer = Wait-RigUntil { @(Get-Process foobar2000 -ErrorAction SilentlyContinue).Count -gt 0 -and [RigWindows]::FindAnyWindow($titleInstaller) -ne [IntPtr]::Zero } 40
     Assert-Rig $installer 'foobar2000 asked whether to install the component'
     Save-RigScreenshot (Join-Path $Out 'leader-1-installer.png')
-    Assert-Rig ([RigWindows]::ClickAnyButton('foobar2000 Component Installer', 'Yes')) 'answered Yes'
-    $applied = Wait-Until { [RigWindows]::ClickAnyButton('Preferences: Components', 'Apply') } 20
+    Assert-Rig ([RigWindows]::ClickAnyButton($titleInstaller, 'Yes')) 'answered Yes'
+    $applied = Wait-RigUntil { [RigWindows]::ClickAnyButton($titleComponents, 'Apply') } 20
     Assert-Rig $applied 'the Components page offered Apply, pressed'
     Start-Sleep -Seconds 1
     Save-RigScreenshot (Join-Path $Out 'leader-2-applied.png')
     foreach ($title in @('Restart', 'foobar2000')) {
         if ([RigWindows]::ClickAnyButton($title, 'OK') -or [RigWindows]::ClickAnyButton($title, 'Yes')) { Note "restart prompt '$title' confirmed" }
     }
-    $ready = Join-Path $rig.Driver 'ready'
-    $restarted = Wait-Until {
-        if (-not (Test-Path $ready)) { return $false }
-        $text = ''
-        try { $text = [IO.File]::ReadAllText($ready).Trim() } catch { return $false }
-        return ($text -ne '' -and $text -ne "$firstId" -and $null -ne (Get-Process -Id ([int]$text) -ErrorAction SilentlyContinue))
-    } 60
+    $restarted = Wait-RigRestarted $rig $firstId 60
     Assert-Rig $restarted "foobar2000 restarted with the component and the test driver (first process $firstId)"
     if (-not $restarted) { throw 'foobar2000 did not come back after installing the component' }
-    $rig.Process = Get-Process -Id ([int][IO.File]::ReadAllText($ready).Trim())
-    $null = $rig.Process.Handle
-    Start-Sleep -Seconds 2
+    Start-Sleep -Seconds 1
     $components = Invoke-Driver $rig 'components'
     $mine = @($components | Where-Object { $_ -like "foo_unison`t*" })
     Note "component: $($mine -join ' ' -replace "`t", ' ')"
@@ -110,17 +57,16 @@ try {
     $entryCount = 0
     foreach ($list in $before) { $entryCount += $list.Count }
     Note "this foobar2000 holds $($before.Count) playlists with $entryCount entries"
-    [IO.File]::WriteAllText((Join-Path $Out 'leader-before.txt'), (Get-Signature $before), (New-Object Text.UTF8Encoding $false))
+    Write-Lists 'leader-before.txt' $before
     [IO.File]::WriteAllLines((Join-Path $Out 'leader-names.txt'), [string[]]@($before | ForEach-Object { $_.Name }), (New-Object Text.UTF8Encoding $false))
 
     Write-Rig '---- Leader'
-    Assert-Rig (Open-UnisonPage $rig) 'the Unison page opens'
     [void](Invoke-Driver $rig 'stall' @('start'))
-    Assert-Rig ((Set-PageChoice $rig $idRole 1) -and (Set-PageText $rig $idPort "$Port") -and (Push-RigApply $rig)) 'Leader applied'
-    Assert-Rig (Wait-Until { (Get-PageText $rig $idStatus) -like "Listening on port $Port.*" } 20) "listening: '$(Get-PageText $rig $idStatus)'"
+    Set-Leader $rig $Port 'Robot leader'
+    Assert-Rig (Open-UnisonPage $rig) 'the page opens for the followers'
     Save-RigScreenshot (Join-Path $Out 'leader-3-page.png')
-    $joined = Wait-Until { (Get-PageText $rig $idStatus) -like "*Followers connected: $Followers*" } 240
-    Note "page: $(Get-PageText $rig $idStatus)"
+    $joined = Wait-RigUntil { (Get-Status $rig) -like ($say.Followers -f $Followers) } 240
+    Note "page: $(Get-Status $rig)"
     Assert-Rig $joined "$Followers followers connected"
     Start-Sleep -Seconds 20
     $first = (Invoke-Driver $rig 'stall' @('read'))[0] -replace "`t", ' '
@@ -130,11 +76,10 @@ try {
     Start-Sleep -Seconds 40
 
     Write-Rig '---- a test playlist made, changed, renamed and deleted here'
-    $index = (Invoke-Driver $rig 'create' @('Unison test'))[0]
-    [void](Invoke-Driver $rig 'additems' @("$index", 'end', "0`tfile://D:\Music\Unison test\01.flac", "0`tfile://D:\Music\Unison test\02.flac", "0`tfile://D:\Music\Unison test\03.flac"))
+    $index = Add-Playlist $rig 'Unison test' @(1..3 | ForEach-Object { 'file://D:\Music\Unison test\{0:D2}.flac' -f $_ })
     Note 'made Unison test with 3 tracks'
     Start-Sleep -Seconds 30
-    [void](Invoke-Driver $rig 'additems' @("$index", 'end', "0`tfile://D:\Music\Unison test\04.flac"))
+    Add-Items $rig $index @('file://D:\Music\Unison test\04.flac')
     Note 'appended track 04'
     Start-Sleep -Seconds 30
     [void](Invoke-Driver $rig 'rename' @("$index", 'Unison test renamed'))
@@ -147,20 +92,17 @@ try {
     $stall = (Invoke-Driver $rig 'stall' @('stop'))[0] -replace "`t", ' '
     Note "longest pause of the main thread while the test playlist was made, changed, renamed and deleted: $stall"
     $after = Get-Lists $rig
-    $same = (Get-Signature $after) -ceq (Get-Signature $before)
-    Assert-Rig $same 'every playlist of this foobar2000 is exactly as before (names, order, entries)'
-    if (-not $same) { [IO.File]::WriteAllText((Join-Path $Out 'leader-after.txt'), (Get-Signature $after), (New-Object Text.UTF8Encoding $false)) }
-    foreach ($line in (Invoke-Driver $rig 'console' @())) { if ($line -match 'Unison') { Note "console: $line" } }
+    $difference = Compare-RigLists $before $after -InOrder
+    Assert-Rig ($difference -eq '') "every playlist of this foobar2000 is exactly as before (names, order, entries)$(Show-Difference $difference)"
+    if ($difference) { Write-Lists 'leader-after.txt' $after }
+    foreach ($line in (Get-ConsoleLines $rig '*Unison*')) { Note "console: $line" }
 
-    Assert-Rig (Open-UnisonPage $rig) 'the page opens again'
-    Assert-Rig ((Set-PageChoice $rig $idRole 0) -and (Push-RigApply $rig)) 'Off applied'
-    Assert-Rig (Close-UnisonPage $rig) 'the page closes'
+    Set-RoleOff $rig
     $stopped = Stop-Rig $rig
     Assert-Rig $stopped.Clean "foobar2000 closes cleanly ($($stopped.Milliseconds) ms)"
 } catch {
     Assert-Rig $false "robot leader stopped: $($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
     Save-RigScreenshot (Join-Path $Out 'leader-stopped.png')
-    if ($rig.Process -and -not $rig.Process.HasExited) { [void](Stop-Rig $rig) }
 } finally {
     Complete-RigRun $Out
 }

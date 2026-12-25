@@ -1,11 +1,18 @@
 #include <SDK/foobar2000.h>
 
+#include <Psapi.h>
+#include <ShObjIdl_core.h>
+#include <ShlObj_core.h>
+
 #include <algorithm>
+#include <atomic>
+#include <cstdarg>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +37,9 @@ UINT_PTR g_poll_timer = 0;
 UINT_PTR g_modal_timer = 0;
 SRWLOCK g_console_lock = SRWLOCK_INIT;
 std::vector<std::string> g_console_lines;
+HANDLE g_console_file = INVALID_HANDLE_VALUE;
+HANDLE g_fault_file = INVALID_HANDLE_VALUE;
+std::atomic<bool> g_quitting = false;
 UINT_PTR g_stall_timer = 0;
 double g_stall_last = 0;
 double g_stall_longest = 0;
@@ -37,23 +47,6 @@ long long g_stall_ticks = 0;
 bool g_busy = false;
 int g_modal_depth = 0;
 std::vector<std::string> g_events;
-std::vector<std::string> g_startup;
-bool g_polled_once = false;
-cfg_string g_probe_setting(GUID{0x2d1b7c44, 0x91e3, 0x4f0a, {0xb6, 0x52, 0x0e, 0x7d, 0x13, 0xa9, 0x48, 0xc1}}, "");
-
-void sample_playlists(const char* when) {
-	auto manager = playlist_manager::get();
-	const size_t count = manager->get_playlist_count();
-	for (size_t i = 0; i < count; ++i) {
-		pfc::string8 name;
-		manager->playlist_get_name(i, name);
-		metadb_handle_list items;
-		manager->playlist_get_all_items(i, items);
-		std::string line = std::string(when) + "\t" + std::to_string(i) + "\t" + name.get_ptr() + "\tcount " + std::to_string(manager->playlist_get_item_count(i)) + "\titems " + std::to_string(items.get_count());
-		if (items.get_count() > 0) line += "\tfirst " + std::string(items[0]->get_path());
-		g_startup.push_back(line);
-	}
-}
 
 std::wstring wide(const std::string& text) {
 	if (text.empty()) return {};
@@ -147,6 +140,18 @@ size_t playlist_arg(const Args& args, size_t index) {
 	const size_t playlist = index_arg(args, index);
 	if (playlist >= playlist_manager::get()->get_playlist_count()) throw std::runtime_error("no playlist " + arg(args, index));
 	return playlist;
+}
+
+void select_items(size_t playlist, const Args& args, size_t first) {
+	auto manager = playlist_manager::get();
+	pfc::bit_array_bittable chosen(manager->playlist_get_item_count(playlist));
+	for (size_t i = first; i < args.size(); ++i) {
+		const size_t item = index_arg(args, i);
+		if (item >= manager->playlist_get_item_count(playlist)) throw std::runtime_error("item index out of range");
+		chosen.set(item, true);
+	}
+	manager->playlist_set_selection(playlist, pfc::bit_array_true(), chosen);
+	if (args.size() > first) manager->playlist_set_focus_item(playlist, index_arg(args, first));
 }
 
 GUID guid_arg(const Args& args, size_t index) {
@@ -332,67 +337,56 @@ std::filesystem::path profile_folder() {
 	return std::filesystem::path(wide(profile));
 }
 
-std::vector<std::string> g_menu_calls;
-
-std::string caller_name(const GUID& caller) {
-	if (caller == contextmenu_item::caller_playlist_manager) return "playlist manager";
-	if (caller == contextmenu_item::caller_active_playlist_selection) return "active playlist selection";
-	if (caller == contextmenu_item::caller_active_playlist) return "active playlist";
-	if (caller == contextmenu_item::caller_now_playing) return "now playing";
-	if (caller == contextmenu_item::caller_keyboard_shortcut_list) return "keyboard shortcut list";
-	if (caller == contextmenu_item::caller_media_library_viewer) return "media library viewer";
-	if (caller == contextmenu_item::caller_undefined) return "undefined";
-	return pfc::print_guid(caller).get_ptr();
+t_uint32 lock_mask(const std::string& text) {
+	static const std::map<std::string, t_uint32> names = {
+		{"add", playlist_lock::filter_add},
+		{"remove", playlist_lock::filter_remove},
+		{"reorder", playlist_lock::filter_reorder},
+		{"replace", playlist_lock::filter_replace},
+		{"rename", playlist_lock::filter_rename},
+		{"removeplaylist", playlist_lock::filter_remove_playlist},
+		{"default", playlist_lock::filter_default_action},
+	};
+	t_uint32 mask = 0;
+	size_t position = 0;
+	while (position < text.size()) {
+		size_t end = text.find('+', position);
+		if (end == std::string::npos) end = text.size();
+		const auto found = names.find(text.substr(position, end - position));
+		if (found == names.end()) throw std::runtime_error("no such lock filter: " + text.substr(position, end - position));
+		mask |= found->second;
+		position = end + 1;
+	}
+	return mask;
 }
-
-class probe_menu : public contextmenu_item_simple {
-public:
-	unsigned get_num_items() override { return 1; }
-	void get_item_name(unsigned, pfc::string_base& out) override { out = "Unison test driver probe"; }
-	void context_command(unsigned, metadb_handle_list_cref, const GUID&) override {}
-	bool context_get_display(unsigned, metadb_handle_list_cref data, pfc::string_base& out, unsigned& flags, const GUID& caller) override {
-		auto manager = playlist_manager::get();
-		pfc::string8 active = "none";
-		const size_t index = manager->get_active_playlist();
-		if (index != SIZE_MAX) manager->playlist_get_name(index, active);
-		const std::string text = "Probe: " + caller_name(caller) + ", " + number(static_cast<long long>(data.get_count())) + " tracks, active " + active.get_ptr();
-		if (g_menu_calls.size() < 1000) g_menu_calls.push_back(text);
-		out = text.c_str();
-		flags = 0;
-		return true;
-	}
-	GUID get_item_guid(unsigned) override { return GUID{0x6c1f3e2a, 0x84b7, 0x4d19, {0xa2, 0x5e, 0x0f, 0x93, 0x71, 0xc4, 0x2d, 0x88}}; }
-	bool get_item_description(unsigned, pfc::string_base& out) override {
-		out = "Shows where the menu was opened from.";
-		return true;
-	}
-};
-
-contextmenu_item_factory_t<probe_menu> g_probe_menu;
 
 class probe_lock : public playlist_lock {
 public:
-	explicit probe_lock(std::string name) : m_name(std::move(name)) {}
-	bool query_items_add(t_size, const pfc::list_base_const_t<metadb_handle_ptr>&, const bit_array&) override { return true; }
-	bool query_items_reorder(const t_size*, t_size) override { return true; }
-	bool query_items_remove(const bit_array&, bool) override { return true; }
-	bool query_item_replace(t_size, const metadb_handle_ptr&, const metadb_handle_ptr&) override { return true; }
-	bool query_playlist_rename(const char*, t_size) override { return true; }
-	bool query_playlist_remove() override { return true; }
+	probe_lock(std::string name, t_uint32 mask) : m_name(std::move(name)), m_mask(mask) {}
+	bool query_items_add(t_size, const pfc::list_base_const_t<metadb_handle_ptr>&, const bit_array&) override { return allows(filter_add); }
+	bool query_items_reorder(const t_size*, t_size) override { return allows(filter_reorder); }
+	bool query_items_remove(const bit_array&, bool forced) override { return forced || allows(filter_remove); }
+	bool query_item_replace(t_size, const metadb_handle_ptr&, const metadb_handle_ptr&) override { return allows(filter_replace); }
+	bool query_playlist_rename(const char*, t_size) override { return allows(filter_rename); }
+	bool query_playlist_remove() override { return allows(filter_remove_playlist); }
 	bool execute_default_action(t_size) override { return false; }
 	void on_playlist_index_change(t_size) override {}
 	void on_playlist_remove() override {}
-	void get_lock_name(pfc::string_base& out) override {
-		++m_name_queries;
-		out = m_name.c_str();
-	}
+	void get_lock_name(pfc::string_base& out) override { out = m_name.c_str(); }
 	void show_ui() override {}
-	t_uint32 get_filter_mask() override { return 0; }
-	int name_queries() const { return m_name_queries; }
+	t_uint32 get_filter_mask() override { return m_mask; }
+	int refusals() const { return m_refusals; }
 
 private:
+	bool allows(t_uint32 filter) {
+		if ((m_mask & filter) == 0) return true;
+		++m_refusals;
+		return false;
+	}
+
 	std::string m_name;
-	int m_name_queries = 0;
+	t_uint32 m_mask;
+	int m_refusals = 0;
 };
 
 std::vector<service_ptr_t<probe_lock>> g_probe_locks;
@@ -534,10 +528,6 @@ std::map<std::string, Handler> make_handlers() {
 		const size_t index = manager->create_playlist_ex(arg(args, 1).c_str(), SIZE_MAX, SIZE_MAX, items, &reader, fb2k::noAbort);
 		if (index == SIZE_MAX) throw std::runtime_error("create_playlist_ex refused");
 		out += number(static_cast<long long>(index)) + "\tsideinfo_bytes\t" + number(static_cast<long long>(side.get_size())) + "\n";
-	};
-
-	handlers["startup"] = [](const Args&, std::string& out) {
-		for (const std::string& line : g_startup) out += line + "\n";
 	};
 
 	handlers["info"] = [](const Args&, std::string& out) {
@@ -714,60 +704,8 @@ std::map<std::string, Handler> make_handlers() {
 		out += playlist_manager_v2::get()->playlist_remove_property(playlist_arg(args, 0), guid_arg(args, 1)) ? "removed\n" : "absent\n";
 	};
 
-	handlers["addhex"] = [](const Args& args, std::string& out) {
-		const size_t playlist = playlist_arg(args, 0);
-		const t_uint32 subsong = static_cast<t_uint32>(std::stoul(arg(args, 1)));
-		metadb_handle_list list;
-		auto database = metadb::get();
-		for (size_t i = 2; i < args.size(); ++i) {
-			const pfc::array_t<t_uint8> bytes = unhex(args[i]);
-			const std::string path(reinterpret_cast<const char*>(bytes.get_ptr()), bytes.get_size());
-			list.add_item(database->handle_create(path.c_str(), subsong));
-		}
-		auto manager = playlist_manager::get();
-		if (manager->playlist_insert_items(playlist, manager->playlist_get_item_count(playlist), list, pfc::bit_array_false()) == SIZE_MAX) throw std::runtime_error("playlist_insert_items refused");
-		out += "inserted\t" + number(static_cast<long long>(list.get_count())) + "\n";
-	};
-
-	handlers["dumphex"] = [](const Args& args, std::string& out) {
-		metadb_handle_list items;
-		playlist_manager::get()->playlist_get_all_items(playlist_arg(args, 0), items);
-		for (size_t i = 0; i < items.get_count(); ++i) {
-			const char* path = items[i]->get_path();
-			out += "H\t" + number(items[i]->get_subsong_index()) + "\t" + hex(reinterpret_cast<const t_uint8*>(path), strlen(path)) + "\n";
-		}
-	};
-
-	handlers["cfgset"] = [](const Args& args, std::string&) {
-		g_probe_setting = arg(args, 0).c_str();
-	};
-
-	handlers["cfgget"] = [](const Args&, std::string& out) {
-		out += std::string("value\t") + g_probe_setting.get_ptr() + "\n";
-	};
-
-	handlers["storeset"] = [](const Args& args, std::string& out) {
-		auto store = fb2k::configStore::tryGet();
-		if (!store.is_valid()) {
-			out += "absent\n";
-			return;
-		}
-		const double start = now_ms();
-		store->setConfigString(arg(args, 0).c_str(), arg(args, 1).c_str());
-		out += "set\tms\t" + milliseconds(now_ms() - start) + "\n";
-	};
-
-	handlers["storeget"] = [](const Args& args, std::string& out) {
-		auto store = fb2k::configStore::tryGet();
-		if (!store.is_valid()) {
-			out += "absent\n";
-			return;
-		}
-		out += std::string("value\t") + store->getConfigString(arg(args, 0).c_str(), "")->c_str() + "\n";
-	};
-
 	handlers["probelock"] = [](const Args& args, std::string& out) {
-		auto lock = fb2k::service_new<probe_lock>(arg(args, 1));
+		auto lock = fb2k::service_new<probe_lock>(arg(args, 1), args.size() > 2 ? lock_mask(args[2]) : 0);
 		const bool installed = playlist_manager::get()->playlist_lock_install(playlist_arg(args, 0), lock);
 		if (installed) g_probe_locks.push_back(lock);
 		out += installed ? "installed\n" : "refused\n";
@@ -776,16 +714,13 @@ std::map<std::string, Handler> make_handlers() {
 	handlers["probeunlock"] = [](const Args& args, std::string& out) {
 		const size_t playlist = playlist_arg(args, 0);
 		int removed = 0;
+		int refusals = 0;
 		for (auto& lock : g_probe_locks) {
-			if (lock.is_valid() && playlist_manager::get()->playlist_lock_uninstall(playlist, lock)) ++removed;
+			if (!lock.is_valid() || !playlist_manager::get()->playlist_lock_uninstall(playlist, lock)) continue;
+			++removed;
+			refusals += lock->refusals();
 		}
-		out += "removed\t" + number(removed) + "\n";
-	};
-
-	handlers["menucalls"] = [](const Args&, std::string& out) {
-		for (const std::string& line : g_menu_calls) out += "M\t" + line + "\n";
-		g_menu_calls.clear();
-		for (const auto& lock : g_probe_locks) out += "L\t" + number(lock->name_queries()) + "\n";
+		out += "removed\t" + number(removed) + "\nrefusals\t" + number(refusals) + "\n";
 	};
 
 	handlers["saveconfig"] = [](const Args&, std::string& out) {
@@ -832,6 +767,102 @@ std::map<std::string, Handler> make_handlers() {
 	handlers["play"] = [](const Args& args, std::string& out) {
 		const bool started = playlist_manager::get()->playlist_execute_default_action(playlist_arg(args, 0), index_arg(args, 1));
 		out += std::string("started\t") + (started ? "1" : "0") + "\n";
+	};
+
+	handlers["next"] = [](const Args&, std::string&) {
+		playback_control::get()->next();
+	};
+
+	handlers["playingitem"] = [](const Args&, std::string& out) {
+		size_t playlist = SIZE_MAX;
+		size_t item = SIZE_MAX;
+		const bool known = playlist_manager::get()->get_playing_item_location(&playlist, &item);
+		out += "playlist\t" + (known ? number(static_cast<long long>(playlist)) : std::string("none")) + "\n";
+		out += "item\t" + (known ? number(static_cast<long long>(item)) : std::string("none")) + "\n";
+		metadb_handle_ptr now;
+		out += std::string("path\t") + (playback_control::get()->get_now_playing(now) ? escape(now->get_path()) : std::string("none")) + "\n";
+	};
+
+	handlers["nulloutput"] = [](const Args&, std::string& out) {
+		outputCoreConfig_t config = output_manager_v2::get()->getCoreConfig();
+		config.m_output = output_id_null;
+		config.m_device = pfc::guid_null;
+		output_manager_v2::get()->setCoreConfig(config);
+		out += "set\n";
+	};
+
+	handlers["select"] = [](const Args& args, std::string&) {
+		select_items(playlist_arg(args, 0), args, 1);
+	};
+
+	handlers["selected"] = [](const Args& args, std::string& out) {
+		const size_t playlist = playlist_arg(args, 0);
+		auto manager = playlist_manager::get();
+		const size_t focus = manager->playlist_get_focus_item(playlist);
+		out += "focus\t" + (focus == SIZE_MAX ? std::string("none") : number(static_cast<long long>(focus))) + "\n";
+		std::string selected;
+		const size_t count = manager->playlist_get_item_count(playlist);
+		for (size_t i = 0; i < count; ++i) if (manager->playlist_is_item_selected(playlist, i)) selected += (selected.empty() ? "" : ",") + number(static_cast<long long>(i));
+		out += "selected\t" + (selected.empty() ? std::string("none") : selected) + "\n";
+	};
+
+	handlers["byhand"] = [](const Args& args, std::string& out) {
+		const size_t playlist = playlist_arg(args, 0);
+		const std::string& what = arg(args, 1);
+		auto manager = playlist_manager::get();
+		manager->set_active_playlist(playlist);
+		if (what == "undo" || what == "redo") {
+			const auto flags = [manager, playlist] { return std::make_pair(manager->playlist_is_undo_available(playlist), manager->playlist_is_redo_available(playlist)); };
+			const auto before = flags();
+			GUID command = {};
+			if (!mainmenu_commands::g_find_by_name(what == "undo" ? "Undo" : "Redo", command)) throw std::runtime_error("the menu has no such command: " + what);
+			if (!standard_commands::run_main(command)) throw std::runtime_error("the menu command did not run: " + what);
+			const auto after = flags();
+			out += std::string("before\tundo ") + (before.first ? "1" : "0") + " redo " + (before.second ? "1" : "0") + "\n";
+			out += std::string("after\tundo ") + (after.first ? "1" : "0") + " redo " + (after.second ? "1" : "0") + "\n";
+			if (before == after) throw std::runtime_error("the menu command changed nothing: " + what + ", undo " + (after.first ? "1" : "0") + ", redo " + (after.second ? "1" : "0"));
+			return;
+		}
+		select_items(playlist, args, 2);
+		manager->playlist_undo_backup(playlist);
+		if (what == "remove") manager->playlist_remove_selection(playlist, false);
+		else if (what == "up") manager->playlist_move_selection(playlist, -1);
+		else if (what == "down") manager->playlist_move_selection(playlist, 1);
+		else throw std::runtime_error("no such edit: " + what);
+		out += "done\n";
+	};
+
+	handlers["dropfiles"] = [](const Args& args, std::string& out) {
+		const HWND window = reinterpret_cast<HWND>(static_cast<uintptr_t>(index_arg(args, 0)));
+		HWND holder = window;
+		auto* target = static_cast<IDropTarget*>(GetPropW(holder, L"OleDropTargetInterface"));
+		while (!target && holder) {
+			holder = GetParent(holder);
+			if (holder) target = static_cast<IDropTarget*>(GetPropW(holder, L"OleDropTargetInterface"));
+		}
+		if (!target) throw std::runtime_error("that window takes no drops");
+		pfc::com_ptr_t<IShellItem> item;
+		pfc::com_ptr_t<IDataObject> data;
+		const pfc::stringcvt::string_wide_from_utf8 path(arg(args, 3).c_str());
+		if (FAILED(SHCreateItemFromParsingName(path.get_ptr(), nullptr, IID_PPV_ARGS(item.receive_ptr())))) throw std::runtime_error("no such file or folder");
+		if (FAILED(item->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(data.receive_ptr())))) throw std::runtime_error("no data object for it");
+		const POINTL point = {static_cast<LONG>(index_arg(args, 1)), static_cast<LONG>(index_arg(args, 2))};
+		DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+		if (FAILED(target->DragEnter(data.get_ptr(), MK_LBUTTON, point, &effect))) throw std::runtime_error("DragEnter failed");
+		target->DragOver(MK_LBUTTON, point, &effect);
+		const DWORD offered = effect;
+		effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+		const HRESULT result = target->Drop(data.get_ptr(), 0, point, &effect);
+		out += "offered\t" + number(static_cast<long long>(offered)) + "\nresult\t" + number(static_cast<long long>(result)) + "\neffect\t" + number(static_cast<long long>(effect)) + "\n";
+	};
+
+	handlers["infoloaded"] = [](const Args& args, std::string& out) {
+		metadb_handle_list items;
+		playlist_manager::get()->playlist_get_all_items(playlist_arg(args, 0), items);
+		size_t loaded = 0;
+		for (size_t i = 0; i < items.get_count(); ++i) if (items[i]->is_info_loaded()) ++loaded;
+		out += "items\t" + number(static_cast<long long>(items.get_count())) + "\n";
+		out += "loaded\t" + number(static_cast<long long>(loaded)) + "\n";
 	};
 
 	handlers["stop"] = [](const Args&, std::string&) {
@@ -911,17 +942,19 @@ std::map<std::string, Handler> make_handlers() {
 			if (entry->get_guid() != wanted) continue;
 			advconfig_entry_checkbox::ptr box;
 			advconfig_entry_string::ptr text;
+			const bool writing = args.size() > 1;
 			if (entry->cast(box)) {
-				box->set_state(arg(args, 1) == "1");
+				if (writing) box->set_state(args[1] == "1");
+				out += std::string("value\t") + (box->get_state() ? "1" : "0") + "\n";
 			} else if (entry->cast(text)) {
-				text->set_state(arg(args, 1).c_str());
+				if (writing) text->set_state(args[1].c_str());
 				pfc::string8 now;
 				text->get_state(now);
 				out += std::string("value\t") + now.get_ptr() + "\n";
 			} else {
 				throw std::runtime_error("that advanced setting is neither a checkbox nor a text field");
 			}
-			out += "set\n";
+			if (writing) out += "set\n";
 			return;
 		}
 		throw std::runtime_error("no such advanced setting");
@@ -994,25 +1027,128 @@ std::string run_command(const std::string& text) {
 	return "ok\t" + milliseconds(now_ms() - start) + "\n" + body;
 }
 
+void append_console(const std::string& line) {
+	if (g_console_file == INVALID_HANDLE_VALUE) return;
+	const std::string text = line + "\n";
+	DWORD written = 0;
+	WriteFile(g_console_file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+}
+
+constexpr DWORD kCppException = 0xE06D7363;
+constexpr DWORD kNoFaults[] = {0x406D1388, 0x40010006, 0x4001000A};
+constexpr int kMostFaults = 40;
+constexpr std::size_t kStackRead = 16384;
+constexpr int kMostPlaces = 90;
+
+struct FaultText {
+	char text[24000];
+	int used = 0;
+
+	void add(const char* format, ...) {
+		va_list values;
+		va_start(values, format);
+		const int written = _vsnprintf_s(text + used, sizeof(text) - used, _TRUNCATE, format, values);
+		va_end(values);
+		used = written < 0 ? static_cast<int>(strlen(text)) : used + written;
+	}
+
+	bool add_place(const void* address, bool only_code) {
+		MEMORY_BASIC_INFORMATION about = {};
+		if (VirtualQuery(address, &about, sizeof(about)) == 0 || about.State != MEM_COMMIT || about.Type != MEM_IMAGE) return false;
+		if (only_code && !(about.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) return false;
+		wchar_t path[MAX_PATH] = {};
+		K32GetMappedFileNameW(GetCurrentProcess(), const_cast<void*>(address), path, MAX_PATH);
+		const wchar_t* const name = wcsrchr(path, L'\\');
+		add("\t%ls+%zX", name ? name + 1 : path, reinterpret_cast<std::size_t>(address) - reinterpret_cast<std::size_t>(about.AllocationBase));
+		return true;
+	}
+};
+
+const char* thrown_type(const EXCEPTION_RECORD& thrown) {
+	if (thrown.NumberParameters < 3 || thrown.ExceptionInformation[2] == 0) return "(thrown again)";
+	const std::size_t base = thrown.NumberParameters > 3 ? static_cast<std::size_t>(thrown.ExceptionInformation[3]) : 0;
+	const auto at = [base](int offset) { return reinterpret_cast<const int*>(base + static_cast<unsigned>(offset)); };
+	const int* const info = reinterpret_cast<const int*>(thrown.ExceptionInformation[2]);
+	const int* const types = at(info[3]);
+	const int* const first = at(types[1]);
+	return reinterpret_cast<const char*>(at(first[1])) + 2 * sizeof(void*);
+}
+
+LONG CALLBACK on_fault(EXCEPTION_POINTERS* fault) {
+	const DWORD code = fault->ExceptionRecord->ExceptionCode;
+	static std::atomic<int> noted = 0;
+	const bool closing = core_api::is_shutting_down();
+	const bool ordinary = code == kCppException && !closing;
+	if (g_fault_file == INVALID_HANDLE_VALUE || ordinary || std::find(std::begin(kNoFaults), std::end(kNoFaults), code) != std::end(kNoFaults) || noted.fetch_add(1) >= kMostFaults) return EXCEPTION_CONTINUE_SEARCH;
+	static FaultText out;
+	static SRWLOCK lock = SRWLOCK_INIT;
+	AcquireSRWLockExclusive(&lock);
+	SYSTEMTIME now = {};
+	GetLocalTime(&now);
+	out.used = 0;
+	out.add("%02u:%02u:%02u.%03u process %lu thread %lu%s: %08lX at", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentProcessId(), GetCurrentThreadId(), g_quitting ? ", after on_quit" : closing ? ", closing" : "", code);
+	if (!out.add_place(fault->ExceptionRecord->ExceptionAddress, false)) out.add("\t%p", fault->ExceptionRecord->ExceptionAddress);
+	for (DWORD i = 0; i < fault->ExceptionRecord->NumberParameters && i < 4; ++i) out.add(" [%zX]", static_cast<std::size_t>(fault->ExceptionRecord->ExceptionInformation[i]));
+	if (code == kCppException) out.add("\t%s", thrown_type(*fault->ExceptionRecord));
+	out.add("\n");
+#ifdef _WIN64
+	const std::size_t top = static_cast<std::size_t>(fault->ContextRecord->Rsp);
+#else
+	const std::size_t top = static_cast<std::size_t>(fault->ContextRecord->Esp);
+#endif
+	MEMORY_BASIC_INFORMATION stack = {};
+	if (VirtualQuery(reinterpret_cast<const void*>(top), &stack, sizeof(stack)) != 0 && stack.State == MEM_COMMIT) {
+		const std::size_t end = (std::min<std::size_t>)(reinterpret_cast<std::size_t>(stack.BaseAddress) + stack.RegionSize, top + kStackRead);
+		int places = 0;
+		for (std::size_t at = top; at + sizeof(void*) <= end && places < kMostPlaces; at += sizeof(void*)) {
+			if (!out.add_place(*reinterpret_cast<const void* const*>(at), true)) continue;
+			out.add("\n");
+			++places;
+		}
+	}
+	DWORD written = 0;
+	WriteFile(g_fault_file, out.text, static_cast<DWORD>(out.used), &written, nullptr);
+	ReleaseSRWLockExclusive(&lock);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void record_faults() {
+	g_fault_file = CreateFileW((g_folder / L"faults.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+	HMODULE self = nullptr;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&on_fault), &self);
+	AddVectoredExceptionHandler(1, &on_fault);
+}
+
+void open_console_file() {
+	AcquireSRWLockExclusive(&g_console_lock);
+	g_console_file = CreateFileW((g_folder / L"console.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	append_console("S\t" + number(GetCurrentProcessId()));
+	for (const std::string& line : g_console_lines) append_console("L\t" + escape(line.c_str()));
+	ReleaseSRWLockExclusive(&g_console_lock);
+}
+
 void poll() {
 	if (g_busy) return;
 	g_busy = true;
-	if (!g_polled_once) {
-		g_polled_once = true;
-		sample_playlists("first poll");
-	}
 	std::vector<std::filesystem::path> commands;
 	std::error_code error;
 	for (std::filesystem::directory_iterator it(g_folder, error), end; !error && it != end; it.increment(error)) {
 		if (it->path().extension() == L".cmd") commands.push_back(it->path());
 	}
 	std::sort(commands.begin(), commands.end());
+	static std::set<std::filesystem::path> answered;
 	for (const auto& command : commands) {
+		if (answered.count(command)) {
+			std::filesystem::remove(command, error);
+			continue;
+		}
 		std::string text;
 		{
 			std::ifstream file(command, std::ios::binary);
 			text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 		}
+		if (text.empty()) continue;
+		answered.insert(command);
 		const std::string reply = run_command(text);
 		std::filesystem::path partial = command;
 		partial.replace_extension(L".partial");
@@ -1044,13 +1180,14 @@ public:
 		g_folder = std::filesystem::path(wide(profile)) / L"unison-testdriver";
 		std::error_code error;
 		std::filesystem::create_directories(g_folder, error);
+		record_faults();
+		open_console_file();
 		g_poll_timer = SetTimer(nullptr, 0, 100, &on_poll_timer);
-		sample_playlists("on_init");
-		fb2k::inMainThread([] { sample_playlists("after on_init"); });
 		std::ofstream ready(g_folder / L"ready", std::ios::binary | std::ios::trunc);
 		ready << GetCurrentProcessId();
 	}
 	void on_quit() override {
+		g_quitting = true;
 		if (g_poll_timer) KillTimer(nullptr, g_poll_timer);
 		g_poll_timer = 0;
 		g_recorder.reset();
@@ -1069,6 +1206,7 @@ public:
 		if (line.find("Unison") == std::string::npos) return;
 		AcquireSRWLockExclusive(&g_console_lock);
 		if (g_console_lines.size() < 20000) g_console_lines.push_back(line);
+		append_console("L\t" + escape(line.c_str()));
 		ReleaseSRWLockExclusive(&g_console_lock);
 	}
 };

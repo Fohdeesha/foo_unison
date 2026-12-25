@@ -43,6 +43,7 @@ public:
 	std::size_t pump();
 	bool pump_until(const std::function<bool()>& done, std::uint64_t timeout_ms);
 	void pump_for(std::uint64_t ms);
+	bool wait_for_waiting(std::size_t count, std::uint64_t timeout_ms) const;
 	bool on_main() const { return GetCurrentThreadId() == m_thread; }
 
 private:

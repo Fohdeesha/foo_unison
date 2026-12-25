@@ -8,14 +8,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
-$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Import-Module (Join-Path $PSScriptRoot 'Rig.psm1') -Force
 Start-RigRun $Out
 
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-
-$cache = Join-Path $root 'cache'
-$bin = Join-Path $root 'build\bin'
 $music = Join-Path $root 'manager-music'
 
 $probeCode = @'
@@ -328,13 +323,6 @@ public static class ManagerProbe {
 '@
 if (-not ('ManagerProbe' -as [type])) { Add-Type -TypeDefinition $probeCode -ReferencedAssemblies System.Windows.Forms, System.Drawing }
 
-function Note($text) { Write-Rig "note: $text" }
-
-function Save-Screen([string]$name) {
-    Start-Sleep -Milliseconds 500
-    Save-RigScreenshot (Join-Path $Out "$name.png")
-}
-
 function Test-Front([string]$what) {
     if ([ManagerProbe]::TargetInFront()) { return $true }
     if ([ManagerProbe]::Front($script:manager)) { return $true }
@@ -358,8 +346,7 @@ function Invoke-Mouse([scriptblock]$action, [string]$what) {
 }
 
 function Get-State {
-    $lines = Invoke-Driver $script:rig 'list'
-    return ,@($lines | Where-Object { $_.StartsWith("P`t") } | ForEach-Object { $p = $_ -split "`t"; [pscustomobject]@{ Index = [int]$p[1]; Name = $p[2]; Count = [int]$p[3]; Flags = $p[4] } })
+    return ,(Get-Heads $script:rig)
 }
 
 function Format-State($state) {
@@ -384,19 +371,12 @@ function Set-Active([int]$index) {
 }
 
 function Show-Menus([string]$what) {
-    Start-Sleep -Milliseconds 500
+    [void](Wait-RigUntil { [ManagerProbe]::OpenMenus().Count -gt 0 } 3)
+    Start-Sleep -Milliseconds 300
     $items = [ManagerProbe]::OpenMenus()
     if ($items.Count -eq 0) { Note "$($script:label) ${what}: no menu opened" }
     foreach ($item in $items) { Note "$($script:label) ${what}: $item" }
     return ,@($items)
-}
-
-function Close-Menus {
-    for ($i = 0; $i -lt 3; $i++) {
-        if ([ManagerProbe]::OpenMenus().Count -eq 0) { return }
-        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-        Start-Sleep -Milliseconds 250
-    }
 }
 
 function Show-Others([string]$when) {
@@ -498,57 +478,24 @@ function Show-Header([string]$when) {
     return ,@($columns)
 }
 
-function New-Wav([string]$path, [int]$rate, [long]$declared, [int]$written) {
-    $stream = New-Object IO.FileStream($path, [IO.FileMode]::Create)
-    $writer = New-Object IO.BinaryWriter($stream)
-    try {
-        $writer.Write([Text.Encoding]::ASCII.GetBytes('RIFF'))
-        $writer.Write([uint32]([Math]::Min(36 + $declared, [uint32]::MaxValue)))
-        $writer.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt '))
-        $writer.Write([int]16)
-        $writer.Write([int16]1)
-        $writer.Write([int16]1)
-        $writer.Write([int]$rate)
-        $writer.Write([int]$rate)
-        $writer.Write([int16]1)
-        $writer.Write([int16]8)
-        $writer.Write([Text.Encoding]::ASCII.GetBytes('data'))
-        $writer.Write([uint32]([Math]::Min($declared, [uint32]::MaxValue - 36)))
-        $writer.Write((New-Object byte[] $written))
-    } finally {
-        $writer.Dispose()
-    }
-}
-
-function Add-Files([int]$index, [string[]]$files) {
-    $items = @($files | ForEach-Object { "0`tfile://$_" })
-    [void](Invoke-Driver $script:rig 'additems' (@("$index", 'end') + $items))
-}
-
-$definitions = @(
-    @{ name = '1.6.20'; installer = 'foobar2000_v1.6.20.exe'; platform = 'Win32' },
-    @{ name = '2.26.3-x64'; installer = 'foobar2000-x64_v2.26.3.exe'; platform = 'x64' },
-    @{ name = '2.26.3-x86'; installer = 'foobar2000_v2.26.3.exe'; platform = 'Win32' }
-)
-if ($Only) { $definitions = @($definitions | Where-Object { $_.name -eq $Only }) }
+$versions = if ($Only) { @($Only) } else { @('1.6.20', '2.26.3-x64', '2.26.3-x86') }
 
 try {
     New-Item -ItemType Directory -Force $music | Out-Null
     $wav = @{}
-    foreach ($seconds in 1, 59, 3599, 3600) { $wav["s$seconds"] = Join-Path $music "s$seconds.wav"; New-Wav $wav["s$seconds"] 1000 ([long]$seconds * 1000) ($seconds * 1000) }
+    foreach ($seconds in 1, 59, 3599, 3600) { $wav["s$seconds"] = Join-Path $music "s$seconds.wav"; New-Wav $wav["s$seconds"] $seconds }
 
     $targets = if ($Target -eq 'both') { @('builtin', 'unison') } else { @($Target) }
-    foreach ($definition in $definitions) {
+    foreach ($version in $versions) {
         foreach ($kind in $targets) {
-            $script:label = "$($definition.name)-$kind"
+            $script:label = "$version-$kind"
             $label = $script:label
-            $script:menuName = if ($kind -eq 'unison') { 'Unison Playlist Manager' } else { 'Playlist Manager' }
+            $script:menuName = if ($kind -eq 'unison') { $titlePanel } else { $titleBuiltinPanel }
             $script:windowTitle = $script:menuName
             Write-Rig "---- $label"
             [System.Windows.Forms.Clipboard]::Clear()
-            $script:rig = New-Rig -Root (Join-Path $root 'rigs') -Name "manager-$label" -Installer (Join-Path $cache $definition.installer) -Platform $definition.platform
-            Add-RigComponent $script:rig (Join-Path $bin "$($definition.platform)\foo_unison_testdriver.dll")
-            if ($kind -eq 'unison') { Add-RigComponent $script:rig (Join-Path $bin "$($definition.platform)\foo_unison.dll") }
+            $script:rig = New-Rig "manager-$label" $version
+            if ($kind -eq 'unison') { Add-Unison $script:rig }
             try {
                 Assert-Rig ((Start-Rig $script:rig) -ge 0) "$label started"
                 Assert-Rig (Close-RigFirstRunDialog $script:rig) "${label}: closed the first-run appearance dialog"
@@ -575,9 +522,7 @@ try {
                 foreach ($name in $plan.Keys) {
                     $index = [int](Invoke-Driver $script:rig 'create' @($name))[0]
                     if ($plan[$name].Count -eq 0) { continue }
-                    $list = Join-Path $music "$name.txt"
-                    [IO.File]::WriteAllLines($list, [string[]]@($plan[$name] | ForEach-Object { "file://$_" }), (New-Object Text.UTF8Encoding $false))
-                    [void](Invoke-Driver $script:rig 'additemsfile' @("$index", 'end', $list) 120)
+                    [void](Add-Paths $script:rig $index @($plan[$name] | ForEach-Object { "file://$_" }))
                 }
                 $state = Get-State
                 $byName = @{}
@@ -594,7 +539,7 @@ try {
                 if ($script:manager -eq [IntPtr]::Zero) { continue }
                 Note "${label}: opened at $([ManagerProbe]::Bounds($script:manager) -join ',')"
                 foreach ($line in [ManagerProbe]::Children($script:manager)) { Note "${label} child: $line" }
-                $script:listClass = if ($definition.name -eq '1.6.20' -and $kind -eq 'builtin') { '{4B94B650-C2D8-40de-A0AD-E8FADF62D56C}' } else { 'libPPUI:CListControl' }
+                $script:listClass = if ($version -eq '1.6.20' -and $kind -eq 'builtin') { '{4B94B650-C2D8-40de-A0AD-E8FADF62D56C}' } else { 'libPPUI:CListControl' }
                 Use-Manager
                 if (-not (Test-Front 'the whole probe')) { Save-Screen "$label-not-in-front"; continue }
                 $columns = Show-Header 'at first'
@@ -639,12 +584,13 @@ try {
                 foreach ($guess in 19, 18, 20, 17, 21, 22, 16, 23, 24) {
                     $script:rowHeight = $guess
                     $ok = $true
+                    Close-Menus
                     foreach ($row in 3, 10) {
                         Set-Active 0
                         if (-not (Invoke-Mouse { [ManagerProbe]::RightClick((Get-RowX), (Get-RowY $row)) } "right-click row $row")) { $ok = $false; break }
-                        $menuItems = @([ManagerProbe]::OpenMenus())
-                        if ($menuItems.Count -eq 0) { $ok = $false; break }
+                        if (-not (Wait-RigUntil { [ManagerProbe]::OpenMenus().Count -gt 0 } 3)) { $ok = $false; break }
                         [void](Send-Keys '{DOWN}{ENTER}' 'the first item of the row menu')
+                        [void](Wait-RigUntil { (Get-Active) -eq $state[$row].Name } 2)
                         $active = Get-Active
                         if ($active -ne $state[$row].Name) { $ok = $false; Close-Menus; break }
                     }
@@ -652,6 +598,7 @@ try {
                     $script:rowHeight = 0
                 }
                 Note "${label}: rows begin at y $($script:firstRow), $($script:rowHeight) pixels each (0 = not found)"
+                Assert-Rig ($script:rowHeight -gt 0) "${label}: the rows of the list were found, so the steps below can be done"
                 if ($script:rowHeight -eq 0) { Save-Screen "$label-no-rows"; continue }
 
                 Write-Rig '---- menus'
@@ -796,14 +743,13 @@ try {
                 Save-Screen "$label-07-new"
                 Close-Edit
                 [void](Show-State 'after Ctrl+N with Gamma selected, and Esc')
-                $leaderIdGuid = '647A018B-05AA-4232-A7B3-6BD03BBD55EB'
                 $holders = {
                     param([string]$name)
                     $found = @((Get-State) | Where-Object { $_.Name -ceq $name })
-                    $with = @($found | Where-Object { (Invoke-Driver $script:rig 'getprop' @("$($_.Index)", $leaderIdGuid))[0] -like 'present*' })
+                    $with = @($found | Where-Object { (Invoke-Driver $script:rig 'getprop' @("$($_.Index)", $leaderIdProperty))[0] -like 'present*' })
                     return "$($with.Count) of $($found.Count)"
                 }
-                [void](Invoke-Driver $script:rig 'setprop' @("$($byName['Beta'])", $leaderIdGuid, '00112233445566778899aabbccddeeff'))
+                [void](Invoke-Driver $script:rig 'setprop' @("$($byName['Beta'])", $leaderIdProperty, '00112233445566778899aabbccddeeff'))
                 [void](Invoke-Mouse { [ManagerProbe]::Click((Get-RowX), (Get-RowY $byName['Beta'])) } 'click Beta')
                 [System.Windows.Forms.Clipboard]::Clear()
                 [void](Send-Keys '^c' 'Ctrl+C on Beta')
@@ -817,7 +763,7 @@ try {
                 $state = Get-State
                 $last = $state.Count - 1
                 $cutName = @($state | Where-Object { $_.Index -eq $byName['Delta'] })[0].Name
-                [void](Invoke-Driver $script:rig 'setprop' @("$($byName['Delta'])", $leaderIdGuid, 'ffeeddccbbaa99887766554433221100'))
+                [void](Invoke-Driver $script:rig 'setprop' @("$($byName['Delta'])", $leaderIdProperty, 'ffeeddccbbaa99887766554433221100'))
                 [void](Invoke-Mouse { [ManagerProbe]::Click((Get-RowX), (Get-RowY $byName['Delta'])) } 'click Delta')
                 [void](Send-Keys '^x' 'Ctrl+X on Delta')
                 [void](Show-State 'after Ctrl+X on Delta')
@@ -897,7 +843,7 @@ try {
                 $sourceRow = @($state | Where-Object { $_.Name -ceq 'Delta' })[0]
                 $intoRow = @($state | Where-Object { $_.Name -ceq 'Kappa' })[0]
                 Set-Active $sourceRow.Index
-                $mainTitle = "foobar2000 v$($definition.name -replace '-x(64|86)$', '')"
+                $mainTitle = "foobar2000 v$($version -replace '-x(64|86)$', '')"
                 $main = [ManagerProbe]::FindTop([uint32]$script:rig.Process.Id, $mainTitle)
                 if ($main -eq [IntPtr]::Zero) {
                     Note "${label}: no main window titled '$mainTitle'"
@@ -918,7 +864,7 @@ try {
                 Use-Manager
                 $state = Get-State
                 [void](Invoke-Driver $script:rig 'rename' @("$($state.Count - 1)", 'A long playlist name that does not fit in the name column of this window at all, not even close'))
-                Add-Files 1 @($wav['s59'])
+                Add-Items $script:rig 1 @("file://$($wav['s59'])")
                 [void](Invoke-Driver $script:rig 'setplaying' @('2'))
                 Set-Active 3
                 Start-Sleep -Milliseconds 800
@@ -979,24 +925,24 @@ try {
     }
     if ($Target -eq 'both') {
         $logLines = @(Get-Content (Join-Path $Out 'rig.log') -Encoding UTF8)
-        foreach ($definition in $definitions) {
+        foreach ($version in $versions) {
             $sides = @{}
             foreach ($kind in 'builtin', 'unison') {
-                $prefix = "note: $($definition.name)-$kind"
+                $prefix = "note: $version-$kind"
                 $sides[$kind] = @($logLines | ForEach-Object {
                     $at = $_.IndexOf($prefix)
                     if ($at -lt 0) { return }
                     $text = $_.Substring($at + $prefix.Length)
-                    $text = $text -replace 'Unison Playlist Manager', 'Playlist Manager'
+                    $text = $text -replace $titlePanel, $titleBuiltinPanel
                     if ($text -match '\bSync\b' -or $text -like ' child: *') { return }
                     $text = $text -replace 'rect=\S+', 'rect=*' -replace '\b0x[0-9A-Fa-f]+\b', '#' -replace '\b[0-9A-F]{5,}\b', '#' -replace '\d+(\.\d+)? ms\b', '* ms' -replace 'at -?\d+,-?\d+,-?\d+,-?\d+', 'at *'
                     $text
                 })
             }
             $difference = @(Compare-Object $sides['builtin'] $sides['unison'] -SyncWindow 0 -CaseSensitive)
-            $file = Join-Path $Out "$($definition.name)-differences.txt"
+            $file = Join-Path $Out "$version-differences.txt"
             [IO.File]::WriteAllLines($file, [string[]]@($difference | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }), (New-Object Text.UTF8Encoding $false))
-            Assert-Rig ($sides['builtin'].Count -gt 20 -and $difference.Count -eq 0) "$($definition.name): the Unison Playlist Manager did what the built-in one did in every recorded step ($($sides['builtin'].Count) and $($sides['unison'].Count) notes, $($difference.Count) lines differ; $file)"
+            Assert-Rig ($sides['builtin'].Count -gt 20 -and $difference.Count -eq 0) "${version}: the Unison Playlist Manager did what the built-in one did in every recorded step ($($sides['builtin'].Count) and $($sides['unison'].Count) notes, $($difference.Count) lines differ; $file)"
         }
     }
 } catch {

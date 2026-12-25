@@ -6,22 +6,11 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
-$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Import-Module (Join-Path $PSScriptRoot 'Rig.psm1') -Force
 Start-RigRun $Out
 
 $propertyA = '7BE79936-C23C-436A-A0AC-4A34D72588D3'
 $propertyB = '067D54F6-5A30-4E38-BF64-FEEBCB0EBE29'
-
-function Note($text) { Write-Rig "note: $text" }
-
-function Get-Value($lines, $key) {
-    foreach ($line in $lines) {
-        $parts = $line -split "`t"
-        if ($parts[0] -eq $key) { return $parts[1] }
-    }
-    return $null
-}
 
 function Find-Playlist($rig, $name, $guids) {
     $lines = Invoke-Driver $rig 'list' $guids
@@ -41,12 +30,6 @@ function Find-Playlist($rig, $name, $guids) {
     return $found
 }
 
-function Restart-AfterKill($rig) {
-    Stop-RigHard $rig
-    Start-Sleep -Milliseconds 500
-    return (Start-Rig $rig)
-}
-
 function Test-Properties($rig, $isV2) {
     Write-Rig "  -- properties, save and kill ($($rig.Name))"
     $index = (Invoke-Driver $rig 'create' @('prop-test'))[0]
@@ -56,27 +39,27 @@ function Test-Properties($rig, $isV2) {
     [void](Invoke-Driver $rig 'events' @('on'))
     [void](Invoke-Driver $rig 'setprop' @($index, $propertyA, 'aabbcc'))
     $events = Invoke-Driver $rig 'events'
-    Note "$($rig.Name): playlist callbacks seen for a property write: $($events.Count) ($($events -join '; '))"
+    Assert-Rig ($events.Count -eq 0) "$($rig.Name): writing a playlist property fires no playlist callback ($($events.Count): $($events -join '; '))"
     [void](Invoke-Driver $rig 'events' @('off'))
 
     if ($isV2) {
         Start-Sleep -Seconds 3
     } else {
         $saved = Invoke-Driver $rig 'saveconfig'
-        Note "$($rig.Name): saveconfig after a property-only change: $($saved -join ' ')"
+        Assert-Rig ((Get-Field $saved 'returned') -eq '1') "$($rig.Name): main_saveconfig saves after a change of a property alone ($($saved -join ' ' -replace "`t", ' '))"
     }
-    Assert-Rig ((Restart-AfterKill $rig) -ge 0) 'restarted after a kill'
+    Assert-Rig ((Restart-Killed $rig) -ge 0) 'restarted after a kill'
     $after = Find-Playlist $rig 'prop-test' @($propertyA, $propertyB)
     Assert-Rig ($null -ne $after -and $after.Count -eq 3) 'the playlist and its 3 entries survived the kill'
     $kept = ($null -ne $after -and $after.Properties[$propertyA] -eq 'aabbcc')
-    Note "$($rig.Name): a property written to an otherwise unchanged playlist survived the kill: $kept"
+    Assert-Rig $kept "$($rig.Name): a property written to an otherwise unchanged playlist survived the kill, $(if ($isV2) { 'saved by foobar2000 itself' } else { 'saved by main_saveconfig' })"
 
     if (-not $isV2 -and $null -ne $after) {
         [void](Invoke-Driver $rig 'setprop' @("$($after.Index)", $propertyB, 'ddeeff'))
-        Assert-Rig ((Restart-AfterKill $rig) -ge 0) 'restarted after a second kill'
+        Assert-Rig ((Restart-Killed $rig) -ge 0) 'restarted after a second kill'
         $control = Find-Playlist $rig 'prop-test' @($propertyA, $propertyB)
         $lost = ($null -ne $control -and -not $control.Properties.ContainsKey($propertyB))
-        Note "$($rig.Name): a property written with no save was lost by the kill: $lost"
+        Assert-Rig $lost "$($rig.Name): a property written with no save after it is lost by a kill, so it was the save that kept the other one"
     }
 }
 
@@ -87,33 +70,31 @@ function Test-Duplicate($rig) {
     $made = Invoke-Driver $rig 'duplicate' @("$($source.Index)", 'prop-copy')
     $copy = Find-Playlist $rig 'prop-copy' @($propertyA)
     Assert-Rig ($null -ne $copy -and $copy.Count -eq 3) 'a copy made with create_playlist_ex holds the 3 entries'
-    Note "$($rig.Name): copy made from the side info ($($made[0] -replace "`t", ' ')) carries the property: $($null -ne $copy -and $copy.Properties.ContainsKey($propertyA))"
+    Assert-Rig ($null -ne $copy -and $copy.Properties[$propertyA] -eq 'aabbcc') "$($rig.Name): a copy made from the side info carries the property ($($made[0] -replace "`t", ' '))"
 
     [void](Invoke-Driver $rig 'remove' @("$($copy.Index)"))
     $recycler = Invoke-Driver $rig 'recycler'
-    Note "$($rig.Name): recycler after remove_playlist: $($recycler.Count) entries ($($recycler -join '; ' -replace "`t", ' '))"
-    if ($recycler.Count -gt 0) {
-        [void](Invoke-Driver $rig 'restore' @('0'))
-        $restored = Find-Playlist $rig 'prop-copy' @($propertyA)
-        Note "$($rig.Name): restored from the recycler: $($null -ne $restored), entries $(if ($restored) { $restored.Count }), property kept: $($null -ne $restored -and $restored.Properties.ContainsKey($propertyA))"
-    }
+    Assert-Rig ($recycler.Count -ge 1 -and ($recycler[0] -split "`t")[2] -eq '3' -and ($recycler[0] -split "`t")[3] -eq 'prop-copy') "$($rig.Name): a removed playlist goes to foobar2000's recycler with its 3 entries ($($recycler -join '; ' -replace "`t", ' '))"
+    if ($recycler.Count -gt 0) { [void](Invoke-Driver $rig 'restore' @('0')) }
+    $restored = Find-Playlist $rig 'prop-copy' @($propertyA)
+    Assert-Rig ($null -ne $restored -and $restored.Count -eq 3) "$($rig.Name): it comes back from the recycler with its 3 entries ($(if ($restored) { $restored.Count } else { 'not there' }))"
+    Assert-Rig ($null -ne $restored -and $restored.Properties[$propertyA] -eq 'aabbcc') "$($rig.Name): and with its property"
 }
 
 function Test-SaveInModal($rig) {
     Write-Rig "  -- save from a timer, with and without a modal box ($($rig.Name))"
     $plain = Invoke-Driver $rig 'saveconfig'
-    Note "$($rig.Name): saveconfig from the timer handler: $($plain -join ' ' -replace "`t", ' ')"
+    Assert-Rig ((Get-Field $plain 'returned') -eq '1') "$($rig.Name): main_saveconfig returns true from a timer handler ($($plain -join ' ' -replace "`t", ' '))"
     foreach ($mode in '', 'scoped') {
         $arguments = @('3000')
         if ($mode) { $arguments += $mode }
         [void](Invoke-Driver $rig 'modalbox' $arguments)
         Start-Sleep -Milliseconds 700
         $inside = Invoke-Driver $rig 'saveconfig'
-        Note "$($rig.Name): saveconfig while a modal box is open ($(if ($mode) { 'with modal_dialog_scope' } else { 'plain MessageBox' })): $($inside -join ' ' -replace "`t", ' ')"
-        Assert-Rig ((Get-Value $inside 'returned') -ne $null) 'saveconfig answered during the modal box'
+        Assert-Rig ((Get-Field $inside 'returned') -eq '1' -and "$inside" -like "*modal_depth`t1*") "$($rig.Name): main_saveconfig returns true while a modal box is open ($(if ($mode) { 'with modal_dialog_scope' } else { 'plain MessageBox' }); $($inside -join ' ' -replace "`t", ' '))"
         Start-Sleep -Seconds 3
         $info = Invoke-Driver $rig 'info'
-        Assert-Rig ((Get-Value $info 'modal_depth') -eq '0') 'the modal box closed'
+        Assert-Rig ((Get-Field $info 'modal_depth') -eq '0') 'the modal box closed'
     }
 }
 
@@ -148,42 +129,15 @@ function Test-LoadInfo($rig, $mode, $musicList, $expectedReal, $mustBeQuiet) {
         Start-Sleep -Milliseconds 150
         foreach ($title in (Get-RigDialogTitles $rig)) { if ($before -notcontains $title) { $seen[$title] = $true } }
         $status = Invoke-Driver $rig 'loadinfo' @('status')
-    } while ((Get-Value $status 'state') -eq 'running' -and $watch.Elapsed.TotalSeconds -lt 120)
-    Assert-Rig ((Get-Value $status 'state') -eq 'done') "mode ${mode}: loading completed"
-    Assert-Rig ([int](Get-Value $status 'loaded') -eq $expectedReal) "mode ${mode}: tags were read for the $expectedReal files that exist ($(Get-Value $status 'loaded'))"
+    } while ((Get-Field $status 'state') -eq 'running' -and $watch.Elapsed.TotalSeconds -lt 120)
+    Assert-Rig ((Get-Field $status 'state') -eq 'done') "mode ${mode}: loading completed"
+    Assert-Rig ([int](Get-Field $status 'loaded') -eq $expectedReal) "mode ${mode}: tags were read for the $expectedReal files that exist ($(Get-Field $status 'loaded'))"
     if ($mustBeQuiet) { Assert-Rig ($seen.Count -eq 0) "mode ${mode}: no window appeared while tags were read ($($seen.Keys -join ', '))" }
     Note "$($rig.Name): tag loading, mode ${mode}: windows seen: [$($seen.Keys -join ', ')]; $($status -join ', ' -replace "`t", '=')"
     [void](Invoke-Driver $rig 'remove' @($index))
 }
 
-function New-Wav($path) {
-    $rate = 8000
-    $samples = 800
-    $stream = New-Object System.IO.MemoryStream
-    $writer = New-Object System.IO.BinaryWriter $stream
-    $writer.Write([Text.Encoding]::ASCII.GetBytes('RIFF'))
-    $writer.Write([int](36 + $samples))
-    $writer.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt '))
-    $writer.Write([int]16)
-    $writer.Write([int16]1)
-    $writer.Write([int16]1)
-    $writer.Write([int]$rate)
-    $writer.Write([int]$rate)
-    $writer.Write([int16]1)
-    $writer.Write([int16]8)
-    $writer.Write([Text.Encoding]::ASCII.GetBytes('data'))
-    $writer.Write([int]$samples)
-    $data = New-Object byte[] $samples
-    for ($i = 0; $i -lt $samples; $i++) { $data[$i] = 128 }
-    $writer.Write($data)
-    $writer.Flush()
-    [IO.File]::WriteAllBytes($path, $stream.ToArray())
-}
-
 try {
-    $cache = Join-Path $root 'cache'
-    $rigRoot = Join-Path $root 'rigs'
-    $bin = Join-Path $root 'build\bin'
     $utf8 = New-Object Text.UTF8Encoding $false
 
     $listFile = Join-Path $Out 'paths-40000.txt'
@@ -196,12 +150,12 @@ try {
 
     $musicLists = @{}
     foreach ($mode in 'default', 'silent', 'spawn') {
-        $music = Join-Path $rigRoot "music-$mode"
+        $music = Join-Path $rigFolder "music-$mode"
         New-Item -ItemType Directory -Force $music | Out-Null
         $musicPaths = New-Object System.Collections.Generic.List[string]
         for ($i = 0; $i -lt 6000; $i++) {
             $file = Join-Path $music ('track {0:D4}.wav' -f $i)
-            if (-not (Test-Path $file)) { New-Wav $file }
+            if (-not (Test-Path $file)) { New-Wav $file 0.1 }
             $musicPaths.Add("file://$file")
         }
         for ($i = 0; $i -lt 500; $i++) { $musicPaths.Add(('file://{0}\missing {1:D4}.wav' -f $music, $i)) }
@@ -210,41 +164,28 @@ try {
     }
     Note 'music: 3 sets of 6,000 small WAV files and 500 missing paths'
 
-    $definitions = @(
-        @{ name = 'checks-1.6.20-x86'; installer = 'foobar2000_v1.6.20.exe'; platform = 'Win32'; v2 = $false },
-        @{ name = 'checks-2.26.3-x86'; installer = 'foobar2000_v2.26.3.exe'; platform = 'Win32'; v2 = $true },
-        @{ name = 'checks-2.26.3-x64'; installer = 'foobar2000-x64_v2.26.3.exe'; platform = 'x64'; v2 = $true }
-    )
     $running = @()
-    foreach ($definition in $definitions) {
-        Write-Rig "---- $($definition.name)"
-        $rig = New-Rig -Root $rigRoot -Name $definition.name -Installer (Join-Path $cache $definition.installer) -Platform $definition.platform
-        Add-RigComponent $rig (Join-Path $bin "$($definition.platform)\foo_unison_testdriver.dll")
-        Assert-Rig ((Start-Rig $rig) -ge 0) 'started'
-        Assert-Rig (Close-RigFirstRunDialog $rig) 'closed the first-run appearance dialog'
+    foreach ($build in $builds.Keys) {
+        Write-Rig "---- checks-$build"
+        $v2 = -not $builds[$build].Old
+        $rig = New-Instance "checks-$build" $build -Plain
         try {
-            Test-Properties $rig $definition.v2
+            Test-Properties $rig $v2
             Test-Duplicate $rig
             Test-SaveInModal $rig
             Test-BigPlaylist $rig $listFile
             Test-LoadInfo $rig 'default' $musicLists['default'] 6000 $false
-            if ($definition.v2) { Test-LoadInfo $rig 'silent' $musicLists['silent'] 6000 $true }
+            if ($v2) { Test-LoadInfo $rig 'silent' $musicLists['silent'] 6000 $true }
             Test-LoadInfo $rig 'spawn' $musicLists['spawn'] 6000 $true
         } catch {
-            Assert-Rig $false "$($definition.name) stopped: $($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
-            Save-RigScreenshot (Join-Path $Out "$($definition.name)-stopped.png")
+            Assert-Rig $false "$($rig.Name) stopped: $($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
+            Save-RigScreenshot (Join-Path $Out "$($rig.Name)-stopped.png")
             Write-RigWindows $rig 'stopped'
         }
         $running += $rig
     }
 
-    foreach ($rig in $running) {
-        $stopped = Stop-Rig $rig
-        Assert-Rig $stopped.Clean "$($rig.Name) closed with exit code $($stopped.ExitCode)"
-        $crashes = Get-RigCrashReports $rig
-        Assert-Rig ($crashes.Count -eq 0) "$($rig.Name): no crash report ($($crashes.Count))"
-        foreach ($crash in $crashes) { Copy-Item $crash.FullName (Join-Path $Out "$($rig.Name)-$($crash.Name)") }
-    }
+    Close-Rigs $running
 } catch {
     Assert-Rig $false "scenario stopped: $($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
 } finally {

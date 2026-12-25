@@ -174,7 +174,8 @@ TEST(reactor_timer_cancelled_after_it_was_handed_over_does_not_run) {
 		int ran = 0;
 		bench.reactor.set_timer(1, 0, [&ran] { ++ran; });
 		bench.reactor.set_timer(2, 0, [&ran] { ++ran; });
-		Sleep(static_cast<DWORD>(5 + round % 10));
+		if (round % 2 == 0) CHECK(bench.queue.wait_for_waiting(2, 3000));
+		else Sleep(static_cast<DWORD>(round % 10));
 		bench.reactor.cancel_timer(1);
 		bench.reactor.set_timer(2, 100000, [&ran] { ran += 100; });
 		bench.queue.pump_for(30);

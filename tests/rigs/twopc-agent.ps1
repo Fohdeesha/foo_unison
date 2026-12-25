@@ -8,22 +8,12 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
 Import-Module (Join-Path $PSScriptRoot 'Rig.psm1') -Force
-Start-RigRun $Out
+Start-RigRun $Out -PortName 'twopc'
 
 $base = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $agentQueue = Join-Path $base 'queue'
 New-Item -ItemType Directory -Force $agentQueue | Out-Null
-$profileDir = Join-Path $env:APPDATA 'foobar2000'
-$rig = [pscustomobject]@{
-    Name = 'installed'
-    Dir = $Install
-    Exe = Join-Path $Install 'foobar2000.exe'
-    Profile = $profileDir
-    Driver = Join-Path $profileDir 'unison-testdriver'
-    Platform = 'Win32'
-    Process = $null
-    Counter = 0
-}
+$rig = New-InstalledRig 'installed' $Install
 
 $code = '[StructLayout(LayoutKind.Sequential)] struct Info { public uint Size; public uint Time; } [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Info info); public static long Seconds() { var info = new Info(); info.Size = 8; if (!GetLastInputInfo(ref info)) return -1; return (long)(unchecked((uint)Environment.TickCount - info.Time) / 1000); }'
 Add-Type -MemberDefinition $code -Name IdleProbe -Namespace UnisonTwoPc

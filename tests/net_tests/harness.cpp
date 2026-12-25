@@ -169,6 +169,18 @@ void MainQueue::pump_for(std::uint64_t ms) {
 	pump_to(now() + ms, [] { return false; });
 }
 
+bool MainQueue::wait_for_waiting(std::size_t count, std::uint64_t timeout_ms) const {
+	const std::uint64_t deadline = now() + timeout_ms * slower();
+	for (;;) {
+		{
+			Hold hold(m_state->lock);
+			if (m_state->tasks.size() >= count) return true;
+		}
+		if (now() >= deadline) return false;
+		Sleep(1);
+	}
+}
+
 Bench::Bench() : reactor(queue.poster()) {
 	std::string error;
 	started = reactor.start(error);

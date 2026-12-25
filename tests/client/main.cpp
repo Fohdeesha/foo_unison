@@ -237,7 +237,7 @@ int fetch(int argc, char** argv) {
 		std::printf("result\trefused\t%s\n", wire.close_text().c_str());
 		return 4;
 	}
-	std::printf("main\t%s\t%s\tkey-required=%d\n", to_hex(established.main_id.view()).c_str(), escape(established.main_name).c_str(), established.key_required ? 1 : 0);
+	std::printf("main\t%s\t%s\n", to_hex(established.main_id.view()).c_str(), escape(established.main_name).c_str());
 	ManifestReceived manifest;
 	if (!wire.wait_for(30000, manifest)) {
 		std::printf("result\tno playlist list\t%s\n", wire.close_text().c_str());

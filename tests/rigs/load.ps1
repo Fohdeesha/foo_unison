@@ -6,15 +6,10 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
-$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Import-Module (Join-Path $PSScriptRoot 'Rig.psm1') -Force
 Start-RigRun $Out
 
 try {
-    $cache = Join-Path $root 'cache'
-    $rigRoot = Join-Path $root 'rigs'
-    $bin = Join-Path $root 'build\bin'
-    $package = Join-Path $root 'build\package\foo_unison.fb2k-component'
     $unpacked = Join-Path $Out 'package'
 
     $header = Get-Content (Join-Path $root 'src\host\version.h') -Raw
@@ -34,45 +29,38 @@ try {
     Assert-Rig (Test-Path $packaged.Win32) 'the package holds foo_unison.dll at its root'
     Assert-Rig (Test-Path $packaged.x64) 'the package holds x64\foo_unison.dll'
 
-    $rigs = @(
-        @{ name = 'fb2k-1.6.20-x86'; installer = 'foobar2000_v1.6.20.exe'; platform = 'Win32'; oldRuntime = $false },
-        @{ name = 'fb2k-2.26.3-x86'; installer = 'foobar2000_v2.26.3.exe'; platform = 'Win32'; oldRuntime = $false },
-        @{ name = 'fb2k-2.26.3-x64'; installer = 'foobar2000-x64_v2.26.3.exe'; platform = 'x64'; oldRuntime = $false },
-        @{ name = 'fb2k-1.6.20-x86-oldrt'; installer = 'foobar2000_v1.6.20.exe'; platform = 'Win32'; oldRuntime = $true }
-    )
-
-    foreach ($definition in $rigs) {
-        Write-Rig "---- $($definition.name)"
-        $rig = New-Rig -Root $rigRoot -Name $definition.name -Installer (Join-Path $cache $definition.installer) -Platform $definition.platform
-        if ($definition.oldRuntime) {
+    $cases = @(@('fb2k-1.6.20-x86', '1.6.20', $false), @('fb2k-2.26.3-x86', '2.26.3-x86', $false), @('fb2k-2.26.3-x64', '2.26.3-x64', $false), @('fb2k-1.6.20-x86-oldrt', '1.6.20', $true))
+    foreach ($case in $cases) {
+        $name, $build, $oldRuntime = $case
+        Write-Rig "---- $name"
+        $rig = New-Rig $name $build
+        if ($oldRuntime) {
             $runtime = Set-RigOldRuntime $rig (Join-Path $cache 'oldrt')
             Assert-Rig ($runtime -like '14.26.*') "the install folder carries the 2020 runtime ($runtime)"
         }
-        Add-RigComponent $rig (Join-Path $bin "$($definition.platform)\foo_unison_testdriver.dll")
 
         $baseline = @()
         foreach ($run in 1, 2, 3) {
             $started = Start-Rig $rig
             Assert-Rig ($started -ge 0) "without the component, run ${run}: started ($started ms)"
-            if ($started -lt 0) { Save-RigScreenshot (Join-Path $Out "$($definition.name)-baseline-$run-stuck.png"); Stop-RigHard $rig; continue }
+            if ($started -lt 0) { Save-RigScreenshot (Join-Path $Out "$name-baseline-$run-stuck.png"); Stop-RigHard $rig; continue }
             if ($run -eq 1) {
                 $components = Invoke-Driver $rig 'components'
-                Assert-Rig (@($components | Where-Object { $_ -like 'foo_unison`t*' }).Count -eq 0) 'without the component, foobar2000 lists no foo_unison'
+                Assert-Rig (@($components | Where-Object { $_ -like "foo_unison`t*" }).Count -eq 0) 'without the component, foobar2000 lists no foo_unison'
             }
             $stopped = Stop-Rig $rig
             Assert-Rig $stopped.Clean "without the component, run ${run}: closed with exit code $($stopped.ExitCode) ($($stopped.Milliseconds) ms)"
             if ($run -gt 1) { $baseline += [pscustomobject]@{ Start = $started; Stop = $stopped.Milliseconds } }
         }
 
-        Add-RigComponent $rig $packaged[$definition.platform]
+        Add-RigComponent $rig $packaged[$rig.Platform]
         $loaded = @()
         foreach ($run in 1, 2, 3) {
             $started = Start-Rig $rig
             Assert-Rig ($started -ge 0) "with the component, run ${run}: started ($started ms)"
             if ($started -lt 0) {
-                Save-RigScreenshot (Join-Path $Out "$($definition.name)-run-$run-stuck.png")
+                Save-RigScreenshot (Join-Path $Out "$name-run-$run-stuck.png")
                 Stop-RigHard $rig
-                foreach ($crash in (Get-RigCrashReports $rig)) { Copy-Item $crash.FullName (Join-Path $Out "$($definition.name)-$($crash.Name)") }
                 continue
             }
             $components = Invoke-Driver $rig 'components'
@@ -80,23 +68,21 @@ try {
             if ($run -eq 1) {
                 $info = Invoke-Driver $rig 'info'
                 $info | ForEach-Object { Write-Rig "    $($_ -replace "`t", ' = ')" }
-                [IO.File]::WriteAllLines((Join-Path $Out "$($definition.name)-components.txt"), $components)
-                [IO.File]::WriteAllLines((Join-Path $Out "$($definition.name)-info.txt"), $info)
-                if ($definition.oldRuntime) {
+                [IO.File]::WriteAllLines((Join-Path $Out "$name-components.txt"), $components)
+                [IO.File]::WriteAllLines((Join-Path $Out "$name-info.txt"), $info)
+                if ($oldRuntime) {
                     Assert-Rig (@($info | Where-Object { $_ -like "msvcp140`t*$($rig.Dir)*14.26.*" }).Count -eq 1) 'the 2020 runtime from the install folder is the one loaded'
                 }
                 Start-Sleep -Seconds 2
-                Save-RigScreenshot (Join-Path $Out "$($definition.name).png")
-                Write-Rig "    windows: $((Get-RigWindows $rig) -join ' | ')"
+                Save-RigScreenshot (Join-Path $Out "$name.png")
+                Write-RigWindows $rig 'started with the component'
             }
             $stopped = Stop-Rig $rig
             Assert-Rig $stopped.Clean "with the component, run ${run}: closed with exit code $($stopped.ExitCode) ($($stopped.Milliseconds) ms)"
             if ($run -gt 1) { $loaded += [pscustomobject]@{ Start = $started; Stop = $stopped.Milliseconds } }
         }
 
-        $crashes = Get-RigCrashReports $rig
-        Assert-Rig ($crashes.Count -eq 0) "no crash report in the profile ($($crashes.Count))"
-        foreach ($crash in $crashes) { Copy-Item $crash.FullName (Join-Path $Out "$($definition.name)-$($crash.Name)") }
+        Assert-NoCrash $rig
 
         if ($baseline.Count -gt 0 -and $loaded.Count -gt 0) {
             $baseStart = ($baseline | Measure-Object Start -Minimum).Minimum
