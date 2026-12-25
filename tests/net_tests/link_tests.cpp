@@ -398,7 +398,9 @@ TEST(net_follower_is_told_when_the_main_stops_in_the_middle_of_a_transfer) {
 TEST(net_main_drops_a_follower_that_asks_and_then_stops_reading) {
 	LIMIT(120);
 	Bench bench;
-	Station station(bench.queue, bench.reactor, quick_server());
+	ServerConfig config = quick_server();
+	config.timings.silence_ms = stretched(10000);
+	Station station(bench.queue, bench.reactor, config);
 	const Id big = station.add("Big", support::sample_entries(400000, 5));
 	const Id modest = station.add("Small", support::sample_entries(500, 6));
 	station.publish();

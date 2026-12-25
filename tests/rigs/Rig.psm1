@@ -1754,7 +1754,12 @@ function Open-UnisonPage {
     param($Rig)
     [void](Invoke-Driver $Rig 'preferences' @($pageGuid))
     $id = [uint32]$Rig.Process.Id
-    return (Wait-RigUntil { [RigWindows]::FindControl($id, $titlePage, $idRole) -ne [IntPtr]::Zero })
+    if (Wait-RigUntil { [RigWindows]::FindControl($id, $titlePage, $idRole) -ne [IntPtr]::Zero }) { return $true }
+    $open = [RigWindows]::Describe($id, $false) -join ' | '
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    [void](Invoke-Driver $Rig 'info' @() 60)
+    Note "$($Rig.Name): no page after 10 s, foobar2000 then answered the driver in $($watch.ElapsedMilliseconds) ms, its windows: $open"
+    return $false
 }
 
 function Close-UnisonPage {
