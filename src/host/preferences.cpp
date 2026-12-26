@@ -119,10 +119,10 @@ private:
 	}
 
 	static void make_exact_copies(HWND window) {
-		if (!ask(window, "Every mirror with changes of yours becomes an exact copy of the leader's playlist again: the leader's order, tracks you removed back, tracks you added gone. Each one is saved to a backup first. Go ahead?")) return;
+		if (!ask(window, "Every mirror with changes of yours goes back to exactly the leader's playlist: the leader's order, tracks you removed back, tracks you added gone. Each one is saved to a backup first. Go ahead?")) return;
 		const std::size_t queued = follower_role::make_exact_copies();
-		if (queued == 0) set_text(window, IDC_OPTION_RESULT, "Every mirror is already an exact copy of the leader's playlist.");
-		else done(window, std::to_string(queued) + (queued == 1 ? " mirror is" : " mirrors are") + " saved to a backup and then made " + (queued == 1 ? "an exact copy" : "exact copies") + " again.");
+		if (queued == 0) set_text(window, IDC_OPTION_RESULT, "No mirror has changes of yours.");
+		else done(window, std::to_string(queued) + (queued == 1 ? " mirror is saved to a backup and then goes back to the leader's playlist." : " mirrors are saved to a backup and then go back to the leader's playlists."));
 	}
 
 	MirrorRules m_rules;

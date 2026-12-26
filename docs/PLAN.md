@@ -587,15 +587,15 @@ as a local copy". As built:
   again. It asks first and says how many mirrors it means; no backup (Jon, 2026-12-24: "Ask first, no backup"). Mirrors
   that are left alone (locked, on this PC's never-sync list) are not counted and not changed. When the leader's order
   turns out to be the mirror's own, or an undo leads back to it, the mirror follows the leader's order again.
-  **Make exact copies again** (Jon: "Two buttons") first saves every mirror with changes to one backup ("before making
-  exact copies"), then clears their records and asks for the leader's content again; a mirror whose tracks changed
-  while that backup was being saved is saved again first. It asks for confirmation first, as it removes tracks the
-  user added.
+  **Revert all to leader** (Jon: "Two buttons"; called "Make exact copies again" up to 0.8.0) first saves every mirror with
+  changes to one backup ("before reverting"), then clears their records and asks for the leader's content again; a mirror
+  whose tracks changed while that backup was being saved is saved again first. It asks for confirmation first, as it
+  removes tracks the user added.
   The wish is written into each mirror's tag (a "reset" mark) before the backup, so an Apply or a restart in between
   does not lose it. A backup that fails takes the marks off again and says so.
 - **Revert to leader** (Jon, 2026-12-14, section 20.4) does the same for the playlists chosen in the Unison Playlist
   Manager only: the mirrors among them with changes of their own (not on the never-sync list) go into the same queue,
-  so they are saved to one backup ("before making exact copies") and then made exact copies; other mirrors keep
+  so they are saved to one backup ("before reverting") and then made exact copies; other mirrors keep
   their changes. No question is asked (Jon: "No question, just do it"). While the leader cannot be reached the
   backup is saved and the records cleared at once, and the leader's content is applied at the next connect.
 - A move made with the mouse in the Default UI playlist view is kept like any other, in a synced mirror, in one
@@ -701,7 +701,7 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
   the same rule. Before playlists of this PC become mirrors (same name and content, empty,
   or Replace mine), those playlists. Before mirrors are deleted because the leader deleted them (with or without
   the question of 8.7), those mirrors; before mirrors take over another playlist of their name (8.2, case 2), those
-  whose tracks will change. Before Make exact copies again or Revert to leader, the mirrors with changes (8.5).
+  whose tracks will change. Before Revert all to leader or Revert to leader, the mirrors with changes (8.5).
 - **Order**: the playlists are read on the main thread (names and track handles), written one backup at a time
   on a worker thread (`runtime::in_background`), and the follower takes no further step until the result is
   handed back to the main thread. A backup still waiting for its turn when its follower stops (the role was
@@ -711,8 +711,8 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
   reason is written to the console when it changes. Deletions and answers the user
   approved stay approved. The write is aborted when foobar2000 closes; nothing it covers has changed then.
 - **Where**: `<profile>\unison-backups\<YYYY-MM-DD HH-MM-SS> <reason>\<playlist name>.fpl`, the reasons being
-  "before following", "before deleting mirrors", "before taking over playlists" and "before making exact copies". Beside
-  the files lies `names.txt`, one line per playlist: its file name, a tab, its real name (with `\\`, `\t`, `\r` and `\n`
+  "before following", "before deleting mirrors", "before taking over playlists" and "before reverting" ("before making
+  exact copies" up to 0.8.0). Beside the files lies `names.txt`, one line per playlist: its file name, a tab, its real name (with `\\`, `\t`, `\r` and `\n`
   for a backslash, a tab and line ends in it), since a file name cannot hold every playlist name. A backup is written into a
   folder whose name ends in `.writing` and renamed when complete, so a folder without that ending is always
   complete; one left by a crash is removed at the next backup. Names are cut to 80 bytes, characters Windows refuses
@@ -722,7 +722,7 @@ playlists etc. maybe we should back them up first?". Question prompt, same day: 
   uses, and load back with File > Load playlist (on 2.x that dialog runs in foobar2000's `fooHelper` process).
 - **How many**: after each backup, folders whose names start with a date and time are grouped by their reason, and
   each reason keeps its newest 30, oldest removed first (Jon, 2026-12-01: "Each kind keeps its own 30"), so
-  deletions by the leader never push out a backup made before taking over a playlist or before making exact copies.
+  deletions by the leader never push out a backup made before taking over a playlist or before reverting.
   The newest "before following" one is always kept (Jon, 2026-11-28: "Always keep it"), now within its own 30, and
   so is the oldest, which holds the playlists as they were before the component changed anything: it is not counted
   in the 30 (Jon, 2026-12-05: "Also keep the oldest"; each Off to Follower makes a new one). The
@@ -814,7 +814,7 @@ the connection and connects again, which brings a fresh manifest, and re-checks 
 told of changes; it does not look for them on a timer.
 
 **Mirror options** separates what holds for changes from now on (three boxes, taken over with OK and Apply) from what
-happens right away (**Use the leader's order**, **Make exact copies again**; both ask first, and say what they did).
+happens right away (**Use the leader's order**, **Revert all to leader**; both ask first, and say what they did).
 
 Console: one line for each connect, disconnect and refusal with its reason, and when a round of work is done, what it
 did: "synced: 1 new playlist, 3 playlists changed" for the leader's changes, "kept: 1 change of yours in a mirror, 1

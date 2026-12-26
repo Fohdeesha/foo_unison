@@ -108,7 +108,7 @@ $reason = @{
     Following = 'before following'
     TakingOver = 'before taking over playlists'
     Deleting = 'before deleting mirrors'
-    Exact = 'before making exact copies'
+    Exact = 'before reverting'
 }
 
 $say = @{
@@ -143,13 +143,13 @@ $say = @{
     AskReplace = 'Replace {0} playlists of yours with the leader''s? *'
     AskSkip = 'Leave {0} playlists of the leader''s out on this PC? *'
     AskLeaderOrder = '{0} back to the leader''s order. *Go ahead?'
-    AskExact = 'Every mirror with changes of yours becomes an exact copy of the leader''s playlist again*Go ahead?'
+    AskExact = 'Every mirror with changes of yours goes back to exactly the leader''s playlist*Go ahead?'
     AskDeleteAny = 'The leader deleted *'
     AskDeleteMany = 'The leader deleted {0} playlists. *'
     AskDeleteManyWhole = 'The leader deleted {0} playlists. Delete them here too? *'
     AskDeleteOne = 'The leader deleted this playlist. Delete it here too? *"{0}"'
     BackInOrder = '*back to the leader''s order*'
-    BackToExact = '*exact cop*'
+    BackToExact = '*saved to a backup and then go* back to the leader''s playlist*'
     TooltipRemoved = '*{0} removed here*'
     TooltipOffline = '*not connected to the leader*{0} removed here*'
     WhyEdited = '*Sync: edited; Mirror of *: {0} removed here*'

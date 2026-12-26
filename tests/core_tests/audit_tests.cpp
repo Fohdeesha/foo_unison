@@ -310,13 +310,13 @@ struct Fuzz {
 		const std::vector<NotWanted> skipped = world.follower_engine.not_wanted();
 		for (const NotWanted& item : skipped) world.follower_engine.mirror_again(item.id);
 		settle_fully(world);
-		if (!check("before making exact copies")) return false;
+		if (!check("before reverting everything")) return false;
 		world.follower_engine.make_exact_copies();
 		settle_fully(world);
-		if (!check("after making exact copies", true)) return false;
+		if (!check("after reverting everything", true)) return false;
 		const std::string difference = world.mirrors_differ();
 		if (!difference.empty()) {
-			failure = "after making exact copies: " + difference + "\n" + state();
+			failure = "after reverting everything: " + difference + "\n" + state();
 			return false;
 		}
 		const LocalList* own_list = world.follower_side.find("Own A");

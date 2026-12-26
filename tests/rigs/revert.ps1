@@ -14,7 +14,7 @@ $port = 48263
 function Assert-Backup($rig, [int]$count, [hashtable]$expected, [string]$what) {
     [void](Wait-RigUntil { (Find-Backups $rig $reason.Exact).Count -ge $count } 15)
     $saved = Find-Backups $rig $reason.Exact
-    Assert-Rig ($saved.Count -eq $count) "$($rig.Name): $count backup(s) before making exact copies ($(@($saved | ForEach-Object { $_.Name }) -join ', '))"
+    Assert-Rig ($saved.Count -eq $count) "$($rig.Name): $count backup(s) before reverting ($(@($saved | ForEach-Object { $_.Name }) -join ', '))"
     if ($saved.Count -lt $count) { return }
     $folder = $saved[$count - 1]
     $files = $folder.Files.ToArray()

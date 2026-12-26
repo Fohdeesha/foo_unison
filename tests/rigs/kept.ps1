@@ -99,7 +99,7 @@ try {
         Assert-List $follower 'Jazz' (Tracks 'Jazz' 1, 3, 4, 5) 'Jazz keeps the track I removed out'
     }
 
-    Write-Rig '---- Make exact copies again, after a backup'
+    Write-Rig '---- Revert all to leader, after a backup'
     $leaderLists = Get-Lists $leader
     foreach ($follower in $followers) {
         $changed = @((Get-Lists $follower) | Where-Object { $_.Mirror } | Where-Object {
@@ -107,9 +107,9 @@ try {
             $source = @($leaderLists | Where-Object { $_.Name -ceq $mirror.Name })
             $source.Count -ne 1 -or (($source[0].Paths -join '|') -cne ($mirror.Paths -join '|'))
         })
-        Note "$($follower.Name): mirrors that differ from the leader before Make exact copies again: $(@($changed | ForEach-Object { "$($_.Name) ($(Short $_.Paths))" }) -join '; ')"
+        Note "$($follower.Name): mirrors that differ from the leader before Revert all to leader: $(@($changed | ForEach-Object { "$($_.Name) ($(Short $_.Paths))" }) -join '; ')"
         if (Show-Options $follower) {
-            Assert-Rig (Push-AskingButton $follower $titleOptions $idExact) "$($follower.Name): Make exact copies again pressed"
+            Assert-Rig (Push-AskingButton $follower $titleOptions $idExact) "$($follower.Name): Revert all to leader pressed"
             $asked = Read-Question $follower 'Yes' 10
             Assert-Rig ($asked -like $say.AskExact) "$($follower.Name): the question was answered Yes: '$asked'"
             Assert-Rig (Wait-RigUntil { (Get-WindowText $follower $titleOptions $idResult) -like $say.BackToExact } 10) "$($follower.Name): the window says '$(Get-WindowText $follower $titleOptions $idResult)'"
@@ -119,7 +119,7 @@ try {
         Assert-List $follower 'Jazz' (Tracks 'Jazz' (1..5)) 'Jazz is an exact copy again'
         Assert-List $follower 'Pop' (Tracks 'Pop' 3, 2, 1) 'Pop is an exact copy again'
         $saved = Find-Backups $follower $reason.Exact
-        Assert-Rig ($saved.Count -eq 1) "$($follower.Name): one backup before making exact copies ($(@($saved | ForEach-Object { $_.Name }) -join ', '))"
+        Assert-Rig ($saved.Count -eq 1) "$($follower.Name): one backup before reverting ($(@($saved | ForEach-Object { $_.Name }) -join ', '))"
         if ($saved.Count -eq 1) {
             $files = $saved[0].Files.ToArray()
             $unread = @($files | Where-Object { $_.Problem -ne '-' } | ForEach-Object { "$($_.Name): $($_.Problem)" })

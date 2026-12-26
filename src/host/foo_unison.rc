@@ -76,10 +76,10 @@ BEGIN
 	AUTOCHECKBOX "Mo&ving tracks around in a mirror does not split it off as a local copy", IDC_OPTION_ORDER, 16, 18, 282, 10, WS_TABSTOP
 	AUTOCHECKBOX "R&emoving tracks from a mirror does not split it off as a local copy", IDC_OPTION_REMOVED, 16, 31, 282, 10, WS_TABSTOP
 	AUTOCHECKBOX "&Adding tracks to a mirror does not split it off as a local copy", IDC_OPTION_ADDED, 16, 44, 282, 10, WS_TABSTOP
-	LTEXT "Changes the mirrors keep already stay until you make exact copies again.", IDC_STATIC, 16, 59, 282, 8
+	LTEXT "Changes the mirrors keep already stay until you revert them.", IDC_STATIC, 16, 59, 282, 8
 	GROUPBOX "Right away", IDC_STATIC, 8, 80, 296, 50
 	PUSHBUTTON "Use the &leader's order", IDC_OPTION_LEADER_ORDER, 16, 91, 110, 14, WS_TABSTOP
-	PUSHBUTTON "&Make exact copies again", IDC_OPTION_EXACT, 132, 91, 110, 14, WS_TABSTOP
+	PUSHBUTTON "&Revert all to leader", IDC_OPTION_EXACT, 132, 91, 110, 14, WS_TABSTOP
 	LTEXT "", IDC_OPTION_RESULT, 16, 109, 282, 18, SS_NOPREFIX
 	DEFPUSHBUTTON "OK", IDOK, 200, 136, 50, 14, WS_TABSTOP
 	PUSHBUTTON "Cancel", IDCANCEL, 254, 136, 50, 14, WS_TABSTOP

@@ -1585,7 +1585,7 @@ void FollowerEngine::reset_step() {
 		targets.push_back(Target{*found, hash, entry_keys(entries)});
 	}
 	if (!unsaved.empty()) {
-		m_last_step = "saving a backup of mirrors before making them exact copies";
+		m_last_step = "saving a backup of mirrors before reverting them";
 		start_backup(unsaved, BackupReason::making_exact_copies, BackupFor::resets, std::move(unsaved_ids), std::move(unsaved_hashes));
 		return;
 	}
@@ -1766,7 +1766,7 @@ bool FollowerEngine::step() {
 			throw;
 		}
 	} else if (!m_resets.empty()) {
-		m_last_step = "making mirrors exact copies again";
+		m_last_step = "reverting mirrors to the leader's playlists";
 		try {
 			reset_step();
 		} catch (...) {

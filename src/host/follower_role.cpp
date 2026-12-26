@@ -761,7 +761,7 @@ std::size_t make_exact_copies() {
 		const playlists::OwnChange guard;
 		queued = g_role->engine().make_exact_copies();
 	}
-	if (queued > 0) log::line("making " + counted(queued, "mirror an exact copy", "mirrors exact copies") + " of the leader's playlists again, after a backup");
+	if (queued > 0) log::line("reverting " + counted(queued, "mirror to the leader's playlist", "mirrors to the leader's playlists") + ", after a backup");
 	g_role->after_decision();
 	return queued;
 }

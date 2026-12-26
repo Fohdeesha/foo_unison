@@ -176,8 +176,8 @@ TEST(each_kind_of_backup_keeps_its_own_thirty) {
 	names.push_back("2026-10-01 09-00-00 before following");
 	names.push_back("2026-10-02 09-00-00 before following");
 	names.push_back("2026-10-03 09-00-00 before taking over playlists");
-	names.push_back("2026-10-04 09-00-00 before making exact copies");
-	names.push_back("2026-10-04 09-00-00 before making exact copies (2)");
+	names.push_back("2026-10-04 09-00-00 before reverting");
+	names.push_back("2026-10-04 09-00-00 before reverting (2)");
 	for (int day = 1; day <= 30; ++day) names.push_back("2026-11-" + std::string(day < 10 ? "0" : "") + std::to_string(day) + " 10-00-00 before deleting mirrors");
 	const std::string written = "2026-12-01 10-00-00 before deleting mirrors";
 	names.push_back(written);
@@ -187,7 +187,7 @@ TEST(each_kind_of_backup_keeps_its_own_thirty) {
 	CHECK_EQ(plans[0].excess, std::size_t{1});
 	CHECK(!plans[0].candidates.empty());
 	if (!plans[0].candidates.empty()) CHECK_EQ(plans[0].candidates[0], std::string("2026-11-01 10-00-00 before deleting mirrors"));
-	for (const std::string& kept : {std::string("2026-10-01 09-00-00 before following"), std::string("2026-10-03 09-00-00 before taking over playlists"), std::string("2026-10-04 09-00-00 before making exact copies")}) {
+	for (const std::string& kept : {std::string("2026-10-01 09-00-00 before following"), std::string("2026-10-03 09-00-00 before taking over playlists"), std::string("2026-10-04 09-00-00 before reverting")}) {
 		CHECK(std::find(plans[0].candidates.begin(), plans[0].candidates.end(), kept) == plans[0].candidates.end());
 	}
 	std::vector<std::string> following;
@@ -202,7 +202,7 @@ TEST(each_kind_of_backup_keeps_its_own_thirty) {
 		CHECK_EQ(rotated[0].candidates.front(), std::string("2026-08-02 10-00-00 before following"));
 		CHECK(std::find(rotated[0].candidates.begin(), rotated[0].candidates.end(), std::string("2026-07-01 10-00-00 before taking over playlists")) == rotated[0].candidates.end());
 	}
-	CHECK_EQ(backup_folder_kind("2026-10-04 09-00-00 before making exact copies (2)"), std::string("before making exact copies"));
+	CHECK_EQ(backup_folder_kind("2026-10-04 09-00-00 before reverting (2)"), std::string("before reverting"));
 	CHECK_EQ(backup_folder_kind("2026-10-04 09-00-00 before following"), std::string("before following"));
 	CHECK_EQ(backup_folder_kind("2026-10-04 09-00-00 something (x)"), std::string("something (x)"));
 }
