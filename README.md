@@ -1,5 +1,10 @@
 # foo_unison
 
+<p align="center">
+  <img src="docs/images/playlist-manager.png" width="30.5%" alt="The Unison Playlist Manager with a Sync column that says synced, edited, decision or held">
+  <img src="docs/images/settings.png" width="66.8%" alt="The Unison settings page on a follower">
+</p>
+
 Keeps your foobar2000 playlists the same on all your PCs. One PC is the leader, the others follow it over your
 local network. The leader is only ever read from, never changed.
 
